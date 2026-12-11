@@ -52,7 +52,7 @@ The original design references are in Chinese. [Architecture design](docs/新一
 
 ## Getting started
 
-Use stable Rust and Cargo. The current lockfile includes dependencies that require a newer compiler than the workspace's declared Rust 1.81. These commands were verified with Rust 1.94.1. M0 tracks verification of the actual minimum supported Rust version.
+Use stable Rust and Cargo for normal development. The workspace supports Rust 1.89 or newer with the current lockfile. Verify the minimum with `cargo +1.89.0 check --workspace --locked`.
 
 ```sh
 cargo check --workspace --locked

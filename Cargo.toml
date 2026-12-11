@@ -16,8 +16,8 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Lianwenhua <lianwimham@gmail.com>"]
 license = "Apache-2.0"
-# 🔧 修正：Wasmtime 28.x 要求 MSRV 至少为 1.81.0，原 1.75 会导致依赖解析失败
-rust-version = "1.81" 
+# 锁定的传递依赖也会抬高最低 Rust 版本，更新依赖后需重新验证。
+rust-version = "1.89"
 
 # 🔑 全局依赖版本控制中心 (子 crate 通过 { workspace = true } 继承)
 [workspace.dependencies]
