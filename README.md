@@ -46,7 +46,7 @@ The repository contains a Rust workspace, a draft plugin manifest, and Tauri sca
 | M6 Plugin ecosystem | Verify plugin artifacts and support discovery, installation, updates, and revocation. |
 | M7 Distributed compute | Route and settle workloads within authorization, cost, and jurisdiction constraints. |
 
-Follow the delivery plan and acceptance criteria in the [development roadmap](docs/development-roadmap.md), [tracking issue #1](https://github.com/lamwimham/Soma/issues/1), and [GitHub milestones](https://github.com/lamwimham/Soma/milestones).
+Follow the delivery plan and acceptance criteria in the [desktop MVP scope](docs/desktop-mvp.md), [development roadmap](docs/development-roadmap.md), [tracking issue #1](https://github.com/lamwimham/Soma/issues/1), and [GitHub milestones](https://github.com/lamwimham/Soma/milestones).
 
 The original design references are in Chinese. [Architecture design](docs/新一代Personal_Agent架构设计方案.docx) · [Data model and ERD](docs/Personal_Agent数据模型与实体关系图.docx) · [Security module plan](docs/security-module-plan.md)
 

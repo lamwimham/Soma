@@ -6,6 +6,8 @@ This roadmap orders delivery by dependency and defines how to verify each milest
 
 Build a local-first Personal Agent that understands user requests, uses local memory and approved model providers, performs scoped actions through controlled tools, and preserves state across devices. Distributed execution and settlement follow once the team has validated local security, device identity, and task recovery.
 
+The macOS and Windows launch targets, packaging requirements, and desktop acceptance scenarios are recorded in the [desktop MVP scope](desktop-mvp.md).
+
 ## Milestones
 
 ### M0. Foundations and contracts
