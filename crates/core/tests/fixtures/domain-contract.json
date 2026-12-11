@@ -1,0 +1,7 @@
+{
+  "agent_did": "did:web:agent.example:users:alex",
+  "owner_user_id": "01890f15-a00f-7d14-8259-b40d66bf9512",
+  "device_id": "01890f15-a00f-7d14-8259-b40d66bf9513",
+  "task_id": "01890f15-a00f-7d14-8259-b40d66bf9514",
+  "task_statuses": ["pending", "running", "done", "failed"]
+}
