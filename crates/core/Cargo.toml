@@ -3,6 +3,7 @@
 name = "agent-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 # 只引入最基础的数据结构、序列化和错误处理

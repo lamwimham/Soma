@@ -3,6 +3,7 @@
 name = "agent-app"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 # App 层依赖 Core 层，但不直接依赖 Infra 层 (通过 trait 接口依赖)

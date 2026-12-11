@@ -3,6 +3,7 @@
 name = "agent-infra"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 # 1. 依赖内层

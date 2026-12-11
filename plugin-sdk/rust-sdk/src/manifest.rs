@@ -63,11 +63,11 @@ pub enum PluginCapability {
     // L1: 基础安全能力
     MemoryRead,
     MemoryWrite,
-    
+
     // L2: 外部交互能力
     LlmInvoke,
     NetworkOutbound,
-    
+
     // L3: 高危系统能力
     FilesystemReadWrite,
     ProcessSpawn,

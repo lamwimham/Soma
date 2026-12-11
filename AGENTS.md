@@ -64,7 +64,7 @@ Check dependency direction before adding dependencies. Keep storage, transport, 
 2. For complex changes, describe the impact, dependency flow, interfaces, configuration, and compatibility. Keep abstractions proportional to their benefit.
 3. Cover new contracts and boundary conditions in focused tests. Verify equivalent behavior across adapters and check compatibility with old data, retries, and concurrent operations.
 4. For Rust changes, run `cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo clippy --workspace --locked -- -D warnings`, and `cargo test --workspace --locked`. Validate Tauri configuration and affected target platforms separately.
-5. Keep shared dependencies in the root `Cargo.toml` and inherit them via `workspace = true`. The root manifest declares Rust 1.81. Verify the minimum against the lockfile and CI before promising support.
+5. Keep shared dependencies and the minimum Rust version in the root `Cargo.toml` and inherit them in every workspace package. Use stable for routine checks and verify the locked workspace build on Rust 1.89.0. Recheck the minimum when updating dependencies.
 6. Keep changes focused and preserve behavior callers depend on. Add interfaces when the current work needs them and preserve concurrent user edits.
 
 ## Pull request workflow
