@@ -55,12 +55,13 @@ The original design references are in Chinese. [Architecture design](docs/新一
 Use stable Rust and Cargo for normal development. The workspace supports Rust 1.89 or newer with the current lockfile. Verify the minimum with `cargo +1.89.0 check --workspace --locked`.
 
 ```sh
+cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --locked -- -D warnings
 ```
 
-These commands check the workspace scaffold. Tauri application setup and platform builds are scheduled for M2.
+GitHub Actions runs these checks on stable Rust and checks the locked build again on the minimum toolchain. The workflow covers the six crates in the root workspace. Tauri application setup and platform builds are scheduled for M2. [Rust workspace workflow](.github/workflows/rust-workspace.yml)
 
 ## Contributing and language
 
