@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "soma/example-memory",
+  "version": "0.2.1",
+  "name": "Example memory",
+  "description": "Native test fixture",
+  "runtime": {
+    "type": "native",
+    "abi_version": 1,
+    "entry_path": "lib/example-memory"
+  },
+  "capabilities": ["memory_read", "memory_write"],
+  "dependencies": {}
+}
