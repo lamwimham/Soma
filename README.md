@@ -64,7 +64,7 @@ These commands check the workspace scaffold. Tauri application setup and platfor
 
 ## Contributing and language
 
-English is the working language for maintained documentation, issue tracking, pull requests, release notes, and new code comments. For discussions that start in another language, record decisions and action items in English. Translations can link back to the English source and record which revision they cover.
+English is the working language for maintained documentation, issue tracking, pull requests, and release notes. Write essential code comments in Simplified Chinese. For discussions that start in another language, record decisions and action items in English. Translations can link back to the English source and record which revision they cover.
 
 The desktop MVP starts with English. M2 establishes message catalogs and locale fallback so later releases can add languages without changing domain rules or protocol identifiers. The first additional locale and release scope will be selected after the foundation is in place.
 
