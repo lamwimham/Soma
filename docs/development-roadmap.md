@@ -18,7 +18,7 @@ Build a maintainable Rust workspace with stable interfaces and repeatable checks
 
 - Confirm first-release scope, supported desktop platforms, and the boundary between current and planned capabilities.
 - Define core contracts for agent identity references, task state, provider requests, manifest versioning, and structured errors.
-- Document dependencies among core, app, infrastructure, the plugin SDK, and the Tauri host.
+- Document dependencies among core, app, infrastructure, the plugin SDK, and the Tauri host. [Workspace architecture](architecture.md)
 - Set up CI for formatting, builds, linting, tests, and lockfile checks. Align the minimum Rust version in the manifest, developer instructions, and CI with the locked dependencies.
 - Record open decisions on native plugin trust, approval evidence, L3 actions, audit retention, and offline revocation.
 - Use English for maintained documentation, issue tracking, and release notes. Define which presentation surfaces need localization and keep their copy independent of stored and serialized identifiers.

@@ -25,6 +25,8 @@
 
 ## Module boundaries and dependencies
 
+For current Cargo edges, planned host wiring, and ERD ownership, see the [workspace architecture](docs/architecture.md).
+
 ```text
 Tauri and other clients -> agent-app -> agent-core <- agent-infra
 Plugin implementations -> agent-plugin-sdk <- plugin host
