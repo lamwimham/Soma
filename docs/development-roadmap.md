@@ -4,7 +4,7 @@ This roadmap orders delivery by dependency and defines how to verify each milest
 
 ## Product goal
 
-Build a local-first Personal Agent that understands user requests, uses local memory and approved model providers, performs scoped actions through controlled tools, and preserves state across devices. Distributed execution and settlement follow once the team has validated local security, device identity, and task recovery.
+Build a local-first Personal Agent that understands user requests, recalls scoped local memory, loads task-specific Skills, uses approved model providers, and performs scoped actions through controlled tool calls. Distributed execution and settlement follow once the team has validated local security, device identity, and task recovery. See [Agent Memory, Skills, and Tool Integration](agent-capabilities.md).
 
 The macOS and Windows launch targets, packaging requirements, and desktop acceptance scenarios are recorded in the [desktop MVP scope](desktop-mvp.md).
 
@@ -48,15 +48,18 @@ Give the host one path for classifying and authorizing sensitive actions.
 - Tests cover default denial, hard deny precedence, expired or revoked grants, replay, and concurrent consumption.
 - Tests verify that secrets stay out of plugin I/O, ordinary logs, and audit events. Document what local audit integrity verification can detect.
 
-### M2. Local desktop workflow
+### M2. Local desktop agent, memory, and Skills
 
-Ship a desktop workflow that saves conversation state and uses a configured model provider through the application layer.
+Ship a desktop Agent that can retain and retrieve local memory and use first-class local Skills, in addition to saving conversation state and using a configured model provider through the application layer.
 
 **Deliverables**
 
 - Set up a dedicated build and platform validation workflow for the Tauri desktop host.
 - Implement use cases for conversations, messages, task state, and provider calls.
-- Persist conversations and memory in SQLite with migrations and recovery.
+- Define separate contracts for conversation history and long-term `MemoryItem` records, including owner, agent, provenance, and user inspection/deletion.
+- Persist conversations and memory locally with migrations, restart recovery, and an agent-scoped retrieval path. Record the selected local text or vector search implementation.
+- Discover project and user `SKILL.md` sources, validate metadata and paths, expose Skill summaries, and load instructions on demand through a built-in Skill capability. Skills do not load executable code or create permissions.
+- Add bounded structured model tool calls for built-in `memory_search` and `load_skill` capabilities, so the Agent can select a relevant Skill and use memory in a conversation.
 - Add the first model provider adapter and store its credentials through the M1 credential boundary using platform-protected storage.
 - Provide a minimal desktop UI, an activity timeline for model and tool events, and a clear offline path when the configured provider is unreachable.
 - Ship a catalog-backed English desktop UI. Resolve locale from the user's preference, then the platform, then English. Localize presentation of errors, accessibility labels, dates, and numbers. Keep storage, IPC codes, and action identifiers stable.
@@ -64,25 +67,30 @@ Ship a desktop workflow that saves conversation state and uses a configured mode
 **Exit criteria**
 
 - An installed desktop build can start a conversation, persist it, and restore it after restart.
+- The Agent retrieves only memory scoped to its `agent_did`. Users can inspect and delete retained items. It loads a matching local Skill on demand through the built-in capability, with path validation and duplicate-source handling.
+- The selected model completes a bounded built-in tool call and receives a correlated result before producing a final response. Unknown or malformed calls do not dispatch.
 - Users see actionable provider, credential, and database errors. Tests cover secret handling and stored-state integrity, and core application tests run without launching the UI.
 - English covers every user-facing message in the desktop workflow. Tests cover locale fallback, matching message arguments, and a pseudo-localized or second-locale smoke run.
 
 ### M3. Controlled tools, Wasm, and MCP
 
-Extend the agent through tools that operate within host-enforced permissions.
+Extend the bounded M2 tool loop to external tools that operate within host-enforced permissions. Skills remain first-class Agent instruction bundles. MCP is an external capability connector, not the Skills or plugin subsystem.
 
 **Deliverables**
 
 - Version the manifest and define how the host handles older manifests.
+- Normalize provider tool calls, validate call and result schemas, preserve call IDs, return correlated tool results, and continue the model loop within explicit limits.
 - Validate plugin identity, version, runtime, artifact digest, and requested capabilities at installation and execution.
 - Run Wasm with network, filesystem, and process access denied by default. Expose narrow host calls with per-action authorization and CPU, memory, time, and invocation limits.
-- Connect MCP through an outbound policy boundary with explicit destination restrictions.
+- Add a configured MCP client and connection state lifecycle. Discover tools under stable server namespaces and route each call through the M1 authorization gateway. Expose MCP resources, prompts, and Skills only when the connected server advertises them, with server origin and content version retained.
 - Implement one low-risk tool workflow and one external action that requires approval. Render approval and result messages from the catalog with structured action details.
 - Limit in-process native loading to built-in or explicitly trusted code pending a process isolation design.
 
 **Exit criteria**
 
 - Unauthorized Wasm modules cannot access the network, filesystem, processes, credentials, or audit storage.
+- A model-selected external tool call returns one correlated result through the M1 security gateway. Denied, changed-scope, timed-out, and stale catalog calls do not cause unauthorized effects.
+- An MCP server's available capabilities are separately cataloged with server origin and lifecycle state. Optional MCP Skills remain content, not executable authority.
 - Approval binds the exact action and plugin artifact digest. Changing the locale preserves the action details shown to the user and the approval binding.
 - Plugin crashes, timeouts, and host restarts leave tasks and grants consistent.
 

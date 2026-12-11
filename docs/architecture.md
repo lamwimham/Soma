@@ -32,15 +32,24 @@ All six crates belong to the root workspace. `src-tauri` is a platform scaffold 
 flowchart LR
     UI[Desktop UI] --> IPC[Tauri IPC and ACL]
     IPC --> App[Application use case]
+    App --> Memory[Scoped memory port]
+    Memory --> Adapter[Injected infrastructure adapter]
+    App --> Skills[Built-in Skill catalog]
+    Skills --> Builtin[load_skill capability]
+    Builtin --> App
+    App --> Provider[Model provider]
+    Provider --> App
+    App --> Registry[Tool registry]
+    Registry --> App
     App --> Policy[Host policy and scoped grant]
     Policy --> Port[Core port]
-    Port --> Adapter[Injected infrastructure adapter]
-    Adapter --> Storage[SQLite or provider boundary]
-    Adapter --> Host[Controlled tool host]
+    Port --> Host[Controlled tool host]
+    Adapter --> Storage[Local SQLite and search]
+    Host --> ToolAdapter[Wasm and MCP adapters]
     SDK[Plugin SDK contract] -.-> Host
 ```
 
-The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 wires the model and SQLite adapters into the desktop workflow. In M3 the tool host validates manifest compatibility and enforces runtime capabilities at execution. The SDK specifies what plugins declare. Authorization comes from the host. [Desktop security decisions](desktop-security.md) · [Security module plan](security-module-plan.md)
+The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 supplies local memory and Skills through built-in application capabilities and runs their bounded model tool loop. M3 adds external Wasm and MCP tools to the same dispatcher and authorization gateway. A Skill contributes instructions and safe references, not executable authority. MCP supplies configured external capabilities, not Skill or plugin identity. The SDK specifies what code plugins declare. Authorization comes from the host. [Desktop security decisions](desktop-security.md) · [Agent capability boundaries](agent-capabilities.md) · [Security module plan](security-module-plan.md)
 
 ## ERD ownership
 
