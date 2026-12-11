@@ -1,6 +1,47 @@
-# Soma
+<p align="center">
+  <img src="assets/logo.png" width="176" alt="Soma mascot">
+</p>
 
-Soma is an early-stage, local-first Personal Agent. The goal is for one agent to work across desktop, mobile, and edge devices while its owner controls its identity, memory, and sensitive actions.
+<h1 align="center">Soma</h1>
+
+<p align="center">
+  <strong>A local-first personal agent that lives on your devices, keeps its memory there,<br>
+  and asks before it acts.</strong>
+</p>
+
+<p align="center">
+  <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-C98B74?style=flat-square">
+  <img alt="Milestone: M1" src="https://img.shields.io/badge/milestone-M1-23262E?style=flat-square">
+  <img alt="Rust 1.89+" src="https://img.shields.io/badge/rust-1.89%2B-23262E?style=flat-square&logo=rust&logoColor=white">
+  <img alt="Platforms: macOS, Windows" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Windows-23262E?style=flat-square">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-23262E?style=flat-square">
+</p>
+
+## What Soma is
+
+Soma is an early-stage, local-first Personal Agent. One agent works across desktop, mobile, and edge devices while its owner controls its identity, memory, and sensitive actions. The agent keeps its state on the device it runs on, degrades to a usable local workflow when a provider is unreachable, and routes every external effect through policy, approval, and a scoped grant.
+
+## Product attributes
+
+| Attribute | Value |
+| --- | --- |
+| Product | Soma — a local-first personal agent |
+| Category | On-device AI agent with a persistent identity and local memory |
+| Form factor | Native desktop application; mobile and edge nodes follow |
+| Launch platforms | macOS 14+ on Apple silicon · Windows 11 x64 |
+| Core runtime | Rust 1.89+; one portable domain and application core behind platform clients |
+| Local data | SQLite store for conversations, memory, and task state, with migrations and restart recovery |
+| Model access | Provider-agnostic model port; DeepSeek adapter scaffold; user-supplied credentials kept out of prompts and logs |
+| Memory | Agent-scoped long-term memory with explicit retention and a local retrieval path |
+| Skills | First-class `SKILL.md` bundles, discovered from local roots and loaded lazily through a built-in `load_skill` tool |
+| Tool calling | Schema-validated model tool calls through a bounded loop; every side effect audited per action |
+| Extensibility | Wasm and configured MCP plugins; native plugins limited to reviewed code |
+| Security model | L1/L2/L3 action policy, explicit approval, single-use scoped grants, credential proxy, local audit |
+| Identity | Separate identities for the owner, the agent (DID), and each device |
+| Sync | End-to-end encrypted CRDT across devices (planned, M4) |
+| Interface language | English first; catalog-backed localization with locale fallback |
+| Status | Pre-alpha — M0 complete, M1 security kernel in progress |
+| License | Apache-2.0 |
 
 ## Design goals
 
@@ -31,7 +72,7 @@ The planned host evaluates policy, verifies approval, enforces scoped grants, is
 
 ## Project status
 
-The repository contains a Rust workspace, a draft plugin manifest, and Tauri scaffolding. Passkeys, DID/VC, CRDT sync, sandboxed plugins, credential proxying, audit-chain verification, failover, and DePIN settlement are planned capabilities. The runnable desktop application is part of M2.
+The repository contains a Rust workspace, a draft plugin manifest, and Tauri scaffolding. Passkeys, DID/VC, CRDT sync, first-class Skills, the model tool-call loop, sandboxed plugins, MCP connections, credential proxying, audit-chain verification, failover, and DePIN settlement remain planned capabilities. The runnable desktop application is part of M2.
 
 ## Roadmap
 
@@ -39,8 +80,8 @@ The repository contains a Rust workspace, a draft plugin manifest, and Tauri sca
 | --- | --- |
 | M0 Foundations and contracts | Confirm release scope, module contracts, and the CI baseline. |
 | M1 Security kernel | Define action policy, approval, scoped grants, credential protection, and local audit. |
-| M2 Local desktop workflow | Deliver a Tauri workflow with SQLite memory, a model provider, and English UI copy backed by a message catalog. |
-| M3 Controlled tools | Run Wasm and MCP tools through host-enforced permissions. Ship the desktop MVP after M0–M3 meet their exit criteria. |
+| M2 Local desktop agent | Deliver a Tauri conversation workflow with scoped local memory, first-class `SKILL.md` discovery/loading, a bounded tool loop for built-in memory and Skill actions, a model provider, and English UI copy backed by a message catalog. |
+| M3 Controlled tools | Extend tool calling to Wasm and configured MCP capabilities through host-enforced permissions. Ship the desktop MVP after M0–M3 meet their exit criteria. |
 | M4 Identity and sync | Pair devices and synchronize encrypted state using CRDTs. |
 | M5 Resilience and edge nodes | Resume eligible tasks using heartbeats, snapshots, and failover policy. |
 | M6 Plugin ecosystem | Verify plugin artifacts and support discovery, installation, updates, and revocation. |
@@ -48,7 +89,7 @@ The repository contains a Rust workspace, a draft plugin manifest, and Tauri sca
 
 Follow the delivery plan and acceptance criteria in the [desktop MVP scope](docs/desktop-mvp.md), [development roadmap](docs/development-roadmap.md), [tracking issue #1](https://github.com/lamwimham/Soma/issues/1), and [GitHub milestones](https://github.com/lamwimham/Soma/milestones).
 
-The English [workspace architecture](docs/architecture.md) records current dependencies and planned host wiring. Original references are in Chinese. [Architecture design](docs/新一代Personal_Agent架构设计方案.docx) · [Data model and ERD](docs/Personal_Agent数据模型与实体关系图.docx) · [Security module plan](docs/security-module-plan.md)
+The [Agent capability design](docs/agent-capabilities.md) distinguishes memory, Skills, tool calling, and MCP. The English [workspace architecture](docs/architecture.md) records current dependencies and planned host wiring. Original references are in Chinese. [Architecture design](docs/新一代Personal_Agent架构设计方案.docx) · [Data model and ERD](docs/Personal_Agent数据模型与实体关系图.docx) · [Security module plan](docs/security-module-plan.md)
 
 ## Getting started
 
@@ -62,6 +103,10 @@ cargo clippy --workspace --locked -- -D warnings
 ```
 
 GitHub Actions runs these checks on stable Rust and checks the locked build again on the minimum toolchain. The workflow covers the six crates in the root workspace. Tauri application setup and platform builds are scheduled for M2. [Rust workspace workflow](.github/workflows/rust-workspace.yml)
+
+## Brand assets
+
+[`assets/logo.png`](assets/logo.png) is the mark used here, cropped from the original export at [`assets/logo-source.png`](assets/logo-source.png). The character is a small bone-white body with a two-leaf sprout: a container for identity and memory, with no antenna and no device chrome.
 
 ## Contributing and language
 
