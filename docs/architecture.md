@@ -40,7 +40,7 @@ flowchart LR
     SDK[Plugin SDK contract] -.-> Host
 ```
 
-The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 wires the model and SQLite adapters into the desktop workflow. In M3 the tool host validates manifest compatibility and enforces runtime capabilities at execution. The SDK specifies what plugins declare. Authorization comes from the host. [Security module plan](security-module-plan.md)
+The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 wires the model and SQLite adapters into the desktop workflow. In M3 the tool host validates manifest compatibility and enforces runtime capabilities at execution. The SDK specifies what plugins declare. Authorization comes from the host. [Desktop security decisions](desktop-security.md) · [Security module plan](security-module-plan.md)
 
 ## ERD ownership
 
