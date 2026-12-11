@@ -1,0 +1,13 @@
+# Agent application contracts
+
+The first conversation workflow calls `generate_reply` using an injected `agent_core::model::ModelProvider`. The host supplies the agent, device, and task references in `ModelContext`. The context is an internal domain value and has no wire representation. The host authorizes the outbound action before entering the use case. The adapter selects what is sent to a provider and maps transport or credential failures to the public errors. [Desktop security decisions](../../docs/desktop-security.md)
+
+`ModelRequest` carries ordered `messages` with a `role` of `system`, `user`, or `assistant` and a `text` string. The application supplies the trusted conversation history and system role. A successful `ModelResponse` carries `text`. Requests with no messages or a whitespace-only message return `invalid_request` without calling the provider.
+
+| Error code | Details |
+| --- | --- |
+| `invalid_request` | `reason` is `missing_messages` or `empty_message`. The latter includes a zero-based `index`. |
+| `provider_unavailable` | Omitted |
+| `credential_unavailable` | Omitted |
+
+Treat these JSON shapes, role names, and error codes as compatibility boundaries. Preserve them for existing callers and add compatibility coverage before changing the contract. UI copy is localized using codes and safe structured details. Transport status text, secrets, and provider payloads remain outside the error.
