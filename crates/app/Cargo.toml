@@ -1,0 +1,14 @@
+# crates/app/Cargo.toml
+[package]
+name = "agent-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# App 层依赖 Core 层，但不直接依赖 Infra 层 (通过 trait 接口依赖)
+agent-core = { workspace = true }
+
+tokio = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

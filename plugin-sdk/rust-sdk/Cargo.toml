@@ -1,0 +1,9 @@
+[package]
+name = "agent-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# 🔧 关键：必须显式继承 workspace 的 serde 及其 derive feature
+serde = { workspace = true }
+serde_json = { workspace = true }

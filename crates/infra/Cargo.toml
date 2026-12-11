@@ -1,0 +1,18 @@
+# crates/infra/Cargo.toml
+[package]
+name = "agent-infra"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# 1. 依赖内层
+agent-core = { workspace = true }
+
+# 2. 引入真实世界的 I/O 和工具
+tokio = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+
+# 3. 引入具体技术栈 (例如 Wasm 沙箱)
+wasmtime = { workspace = true }

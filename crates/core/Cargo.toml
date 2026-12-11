@@ -1,0 +1,13 @@
+# crates/core/Cargo.toml
+[package]
+name = "agent-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# 只引入最基础的数据结构、序列化和错误处理
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }

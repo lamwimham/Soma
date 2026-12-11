@@ -1,0 +1,4 @@
+[package]
+name = "llm-deepseek"
+version.workspace = true
+edition.workspace = true
