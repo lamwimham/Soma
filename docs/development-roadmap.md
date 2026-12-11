@@ -1,171 +1,164 @@
-# Soma Personal Agent 开发路线图
+# Soma Personal Agent Development Roadmap
 
-状态：供架构评审和交付规划的建议顺序。由于团队规模、发布节奏和产品决策尚未确定，各里程碑暂不设置日历日期。
+This roadmap orders delivery by dependency and defines how to verify each milestone. Release dates are open pending agreement on staffing, cadence, and product scope.
 
-路线图把架构设计和安全策划转成按依赖交付的阶段。每个里程碑都需要通过可观察的退出条件，代码能够编译不代表阶段目标已经完成。
+## Product goal
 
-## 产品目标
+Build a local-first Personal Agent that understands user requests, uses local memory and approved model providers, performs scoped actions through controlled tools, and preserves state across devices. Distributed execution and settlement follow once the team has validated local security, device identity, and task recovery.
 
-交付一个本地优先的 Personal Agent，使其能够理解用户请求，使用本地记忆和经批准的模型服务，通过受控工具执行限定范围的动作，并在多设备间保留状态。分布式执行和结算在本地安全、身份及恢复流程得到验证后再推进。
+## Milestones
 
-## 里程碑
+### M0. Foundations and contracts
 
-### M0. 项目基础与契约
+Build a maintainable Rust workspace with stable interfaces and repeatable checks.
 
-**目标**：建立可维护的 Rust workspace、明确接口和可重复的质量检查。
+**Deliverables**
 
-**交付内容**
+- Confirm first-release scope, supported desktop platforms, and the boundary between current and planned capabilities.
+- Define core contracts for agent identity references, task state, provider requests, manifest versioning, and structured errors.
+- Document dependencies among core, app, infrastructure, the plugin SDK, and the Tauri host.
+- Set up CI for formatting, builds, linting, tests, and lockfile checks. Align the minimum Rust version in the manifest, developer instructions, and CI with the locked dependencies.
+- Record open decisions on native plugin trust, approval evidence, L3 actions, audit retention, and offline revocation.
+- Use English for maintained documentation, issue tracking, and release notes. Define which presentation surfaces need localization and keep their copy independent of stored and serialized identifiers.
 
-- 确认首发范围、支持的桌面平台，以及已实现功能与架构目标的边界。
-- 定义 Agent 身份引用、任务状态、模型请求、插件 manifest 版本和结构化错误等稳定 Core 类型。
-- 记录 `agent-core`、`agent-app`、`agent-infra`、插件 SDK 与 Tauri 宿主之间的依赖方向。
-- 建立覆盖格式、构建、lint、测试和依赖锁定检查的 CI。
-- 验证锁定依赖与最低 Rust 版本的兼容性，使 Cargo 清单、CI 和开发说明一致。
-- 记录尚待决定的安全边界，包括原生插件信任、审批证明、L3 操作、审计留存和离线撤销。
+**Exit criteria**
 
-**退出条件**
+- A clean checkout passes the agreed Rust checks in CI.
+- Public contracts have compatibility rules and focused tests.
+- Maintained architecture and roadmap documentation use consistent module and milestone names.
 
-- CI 中的干净检出能够通过已约定的 Rust 质量门禁。
-- 公共契约有兼容策略和针对性测试。
-- 架构文档、数据模型和路线图使用一致的模块及里程碑名称。
+### M1. Security kernel and credential boundary
 
-### M1. 安全内核与凭证边界
+Give the host one path for classifying and authorizing sensitive actions.
 
-**目标**：建立统一的宿主安全路径，在敏感操作执行前完成动作分类和授权。
+**Deliverables**
 
-**交付内容**
+- Define structured action context, policy decision, approval challenge, and scoped grant contracts.
+- Establish the L1/L2/L3 decision table. Deny unknown actions and policy errors by default.
+- Bind grants to the user, agent, device, task, plugin artifact, action, resource scope, expiry, and permitted use count. Support atomic consumption, revocation, and replay protection.
+- Define a credential vault port and keep secrets out of prompts, plugin payloads, ordinary logs, and sync data.
+- Append local events for decisions, approvals, grant use, execution results, and revocation.
+- Define a trusted approval flow for specific L2 actions. L3 actions require the user to act on a trusted device.
 
-- 定义结构化动作上下文、策略决定、审批挑战和范围受限授权的契约。
-- 建立 L1、L2、L3 决策表。未知动作和策略错误默认拒绝。
-- 授权绑定用户、Agent、设备、任务、插件制品、动作、资源范围、有效期和使用次数。
-- 实现授权原子消费、撤销和重放保护。
-- 定义凭证库端口，阻止密钥进入提示词、插件载荷、普通日志和同步数据。
-- 为策略决定、审批、授权使用、执行结果和撤销记录本地追加式安全事件。
-- 为特定 L2 动作建立可信审批流程。L3 操作不得由 Agent 直接执行。
+**Exit criteria**
 
-**退出条件**
+- Every implemented sensitive action goes through the same policy and grant checks.
+- Tests cover default denial, hard deny precedence, expired or revoked grants, replay, and concurrent consumption.
+- Tests verify that secrets stay out of plugin I/O, ordinary logs, and audit events. Document what local audit integrity verification can detect.
 
-- 应用中所有已实现的敏感副作用入口都通过同一策略和授权检查。
-- 测试证明未知动作默认拒绝、审批不能覆盖硬性拒绝、授权不能被重放或并发超额使用。
-- 测试证明密钥不出现在应用日志、插件输入输出和审计事件中。
-- 文档说明审计完整性校验能力及其本地威胁边界。
+### M2. Local desktop workflow
 
-### M2. 本地优先桌面纵向切片
+Ship a desktop workflow that saves conversation state and uses a configured model provider through the application layer.
 
-**目标**：用户可通过桌面 Agent 进行本地交互、保存会话状态，并通过应用层接口使用配置好的模型服务。
+**Deliverables**
 
-**交付内容**
+- Set up a dedicated build and platform validation workflow for the Tauri desktop host.
+- Implement use cases for conversations, messages, task state, and provider calls.
+- Persist conversations and memory in SQLite with migrations and recovery.
+- Add the first model provider adapter and store its credentials through the M1 credential boundary using platform-protected storage.
+- Provide a minimal desktop UI, an activity timeline for model and tool events, and a clear offline path when the configured provider is unreachable.
+- Ship a catalog-backed English desktop UI. Resolve locale from the user's preference, then the platform, then English. Localize presentation of errors, accessibility labels, dates, and numbers. Keep storage, IPC codes, and action identifiers stable.
 
-- 将 Tauri 桌面宿主纳入独立的构建和平台验证流程。
-- 实现会话、消息、任务状态和模型调用的应用用例。
-- 使用 SQLite 持久化本地会话与记忆，并添加迁移和恢复机制。
-- 定义模型供应商接口和首个供应商适配器，将 API 差异限制在基础设施层。
-- 通过 M1 凭证边界和平台保护存储保存供应商凭证。
-- 提供最小可用桌面交互流程和模型、工具活动时间线。
-- 远程模型不可达时维持明确、可理解的本地行为。
+**Exit criteria**
 
-**退出条件**
+- An installed desktop build can start a conversation, persist it, and restore it after restart.
+- Users see actionable provider, credential, and database errors. Tests cover secret handling and stored-state integrity, and core application tests run without launching the UI.
+- English covers every user-facing message in the desktop workflow. Tests cover locale fallback, matching message arguments, and a pseudo-localized or second-locale smoke run.
 
-- 打包后的桌面应用能够开始会话、保存会话，并在重启后恢复。
-- 供应商故障、凭证错误和数据库错误能够反馈给用户，且不会泄密或破坏持久化状态。
-- 核心应用行为可在不启动 UI 的情况下测试。
+### M3. Controlled tools, Wasm, and MCP
 
-### M3. 受控工具、Wasm 与 MCP
+Extend the agent through tools that operate within host-enforced permissions.
 
-**目标**：通过宿主安全控制扩展 Agent 工具能力，避免插件绕过授权边界。
+**Deliverables**
 
-**交付内容**
+- Version the manifest and define how the host handles older manifests.
+- Validate plugin identity, version, runtime, artifact digest, and requested capabilities at installation and execution.
+- Run Wasm with network, filesystem, and process access denied by default. Expose narrow host calls with per-action authorization and CPU, memory, time, and invocation limits.
+- Connect MCP through an outbound policy boundary with explicit destination restrictions.
+- Implement one low-risk tool workflow and one external action that requires approval. Render approval and result messages from the catalog with structured action details.
+- Limit in-process native loading to built-in or explicitly trusted code pending a process isolation design.
 
-- 对插件 manifest 进行版本化，并定义旧版本兼容行为。
-- 在安装和运行前校验插件身份、版本、运行时、制品摘要和能力声明。
-- 使用 Wasmtime 执行插件，默认关闭网络、文件系统和进程访问。
-- 提供范围明确的宿主调用，每次敏感操作都重新校验授权，并限制 CPU、内存、执行时长和调用次数。
-- 将 MCP 连接放在出站策略边界后，并明确限制目标服务。
-- 实现至少一个低风险插件流程和一个需审批的外部副作用流程。
-- 进程隔离设计完成前，`libloading` 原生插件仅限内置或明确受信任的代码。
+**Exit criteria**
 
-**退出条件**
+- Unauthorized Wasm modules cannot access the network, filesystem, processes, credentials, or audit storage.
+- Approval binds the exact action and plugin artifact digest. Changing the locale preserves the action details shown to the user and the approval binding.
+- Plugin crashes, timeouts, and host restarts leave tasks and grants consistent.
 
-- 未授权 Wasm 模块无法访问网络、文件系统、进程执行、凭证或审计存储。
-- 审批绑定将要执行的准确动作和插件制品摘要。
-- 插件崩溃、超时或宿主重启后，任务和授权仍保持一致状态。
+### M4. Device identity and synchronization
 
-### M4. 主权身份与多设备同步
+Enroll devices with independent keys and sync selected state online and offline.
 
-**目标**：用户可以为独立密钥设备办理入网，并在线或离线同步选定状态。
+**Deliverables**
 
-**交付内容**
+- Define device enrollment, manifests, key rotation, revocation, and recovery.
+- Add device authentication and user-approved pairing. Select a Passkey/WebAuthn path based on actual platform support.
+- Introduce DID and verifiable credentials for product flows that require them. Specify issuer and verification trust rules.
+- Use CRDT documents and device replicas for selected memory, task, and preference state.
+- Prove pairing, offline editing, and reconnect between desktop and one mobile device before expanding iOS and Android bridge and build coverage.
+- Encrypt sync payloads end to end. Keep decryption keys outside relay storage and synced document bodies.
+- Specify how revocation reaches offline devices and when disconnected grants expire.
 
-- 定义设备注册、设备清单、密钥轮换、设备撤销和恢复流程。
-- 实现设备认证与用户批准的配对。Passkey/WebAuthn 路径根据实际平台支持选型。
-- 仅在产品流程确有需要时引入 Agent DID 和可验证凭证，并明确签发方及验证信任规则。
-- 为选定的记忆、任务和偏好状态加入 CRDT 文档及设备副本。
-- 先验证桌面与一台移动设备的配对、离线编辑和重连，再扩展 iOS 与 Android 桥接和平台构建覆盖。
-- 对同步载荷端到端加密。解密密钥不得进入 Relay 或同步文档正文。
-- 规定撤销如何通知离线设备，以及设备离线时授权如何过期。
+**Exit criteria**
 
-**退出条件**
+- Two devices can edit a supported document while offline and converge after reconnect without losing changes.
+- Revoked or stale devices cannot obtain new grants when they reconnect.
+- Restoring a snapshot or enrolling a replacement device leaves existing device private keys and live grants scoped to their original devices.
 
-- 两台设备可以离线编辑受支持文档，重连后无数据丢失地收敛。
-- 被撤销或过期的设备重连后不能获得新的授权。
-- 恢复快照或注册替换设备不会复制其他设备的私钥或有效授权。
+### M5. Task resilience and edge nodes
 
-### M5. 任务容灾与边缘节点
+Pause, resume, or transfer eligible tasks when their active node disconnects.
 
-**目标**：活动节点断开时，符合条件的任务能够暂停、恢复或迁移。
+**Deliverables**
 
-**交付内容**
+- Define task queue semantics independently of a specific worker.
+- Add node registration, heartbeats, capability advertisements, and resource budgets.
+- Persist task checkpoints and CRDT snapshots with ownership and integrity metadata.
+- Define the work sentinel, resident, and burst nodes may accept.
+- Reassess policy, data residency, credentials, and node trust before failover. Preserve local workflows when relay, cloud runtime, or remote compute is unavailable.
 
-- 实现与特定工作节点解耦的任务队列语义。
-- 增加节点注册、心跳、能力声明和资源预算。
-- 持久化任务检查点和 CRDT 状态快照，并记录完整性与所有权元数据。
-- 定义 Sentinel、Resident、Burst 节点角色及各自可接收的工作。
-- 故障转移前重新评估策略、数据驻留、凭证和节点信任。
-- Relay、云端运行时或远程算力不可用时维持本地优先行为。
+**Exit criteria**
 
-**退出条件**
+- Fault-injection tests cover node loss with queued, running, approval-pending, and completed tasks.
+- Retry and failover avoid duplicate non-idempotent actions.
+- Replacement nodes operate with credentials and grants scoped to their own identity.
 
-- 故障注入测试覆盖排队中、运行中、等待审批和已完成任务时节点离线的情形。
-- 重试或故障转移不会重复执行非幂等动作。
-- 替代节点不能继承超出其身份和授权范围的凭证或权限。
+### M6. Plugin discovery and operations
 
-### M6. 插件发现与生态运营
+Review and distribute third-party plugins with traceable provenance and revocation.
 
-**目标**：第三方插件能通过可追溯来源和撤销流程进行审核与分发。
+**Deliverables**
 
-**交付内容**
+- Define artifact signing, publisher identities, provenance checks, and verification key rotation.
+- Build a registry schema and a review process that summarizes capabilities and resource requirements.
+- Show capability changes on updates and obtain renewed approval before expanding grants.
+- Add vulnerability reporting, plugin disablement, and revocation propagation.
+- Document support and isolation for Wasm, MCP, and trusted native integrations.
 
-- 定义制品签名、发布者身份、来源证明和验证密钥轮换。
-- 建立 registry schema 与插件审核流程，展示能力和资源需求摘要。
-- 更新时展示权限变化。能力扩展需重新授权。
-- 加入漏洞报告、插件禁用和撤销传播机制。
-- 记录 Wasm、MCP 与受信任原生集成之间的支持和隔离差异。
+**Exit criteria**
 
-**退出条件**
+- The host applies the selected policy to invalid signatures, digest mismatches, incompatible manifests, and revoked artifacts.
+- Updates preserve existing grant boundaries unless the user expands them through approval.
+- Users can disable or uninstall a plugin and review its recent execution and grant history.
 
-- 宿主按照已选策略拒绝无效签名、摘要不匹配、不兼容 manifest 和已撤销制品。
-- 插件更新不能静默扩大已授予的能力。
-- 用户能够禁用或卸载插件，并查看其近期执行及授权历史。
+### M7. Distributed compute and settlement
 
-### M7. 分布式算力与结算
+Dispatch eligible tasks to remote or DePIN compute within user authorization, budget, and jurisdiction limits.
 
-**目标**：在成本、司法管辖区和用户授权约束下，将符合条件的工作路由到远程或 DePIN 算力。
+**Deliverables**
 
-**交付内容**
+- Define workload classes, data sharing and residency rules, and cost ceilings.
+- Add provider adapters through a routing interface and isolate their credentials.
+- Provide user-visible estimates, execution budgets, cancellation, and settlement reconciliation.
+- Keep SaaS credits and on-chain settlement in separate implementations. Apply configured jurisdiction policy before account creation or spending.
+- Define secure provider enrollment and validate usage measurements.
 
-- 路由前定义任务类别、数据共享规则、驻留约束和成本上限。
-- 通过算力路由接口接入供应商适配器，并隔离供应商凭证。
-- 实现用户可见的费用估算、执行预算、取消和结算对账。
-- 分离 SaaS 积分和链上结算实现。创建或使用账户前执行已配置的司法管辖区策略。
-- 建立安全的算力供应商注册和计量验证。
+**Exit criteria**
 
-**退出条件**
+- Dispatch proceeds only when data, jurisdiction, budget, and provider constraints are satisfied.
+- Retry and provider failures preserve the approved jurisdiction and prevent duplicate charges.
+- Settlement can be reconciled to the authorized workload without exposing credentials.
 
-- 数据、司法管辖区、成本或供应商约束不满足时，任务无法分发。
-- 重试和供应商故障不会重复扣费，也不会静默将敏感数据迁移到其他司法管辖区。
-- 结算记录可与授权任务对账，并可审计而不泄露私密凭证。
-
-## 依赖关系
+## Dependencies
 
 ```mermaid
 flowchart LR
@@ -173,35 +166,49 @@ flowchart LR
     M3 --> M6 --> M7
 ```
 
-M0 至 M3 构成安全桌面 MVP 的主路径。M4 多端同步与 M6 插件生态可在 M3 完成后并行推进。M5 依赖 M4 的设备与同步能力。M7 需要 M5 的跨节点调度和 M6 的供应商/制品治理，并且必须通过单独的成本、隐私和司法管辖区评审。
+M0 through M3 form the desktop MVP. M4 and M6 can run in parallel after M3. M5 builds on M4 device identity and sync. M7 depends on cross-node scheduling from M5 and provenance and revocation from M6. M7 also requires cost, privacy, and jurisdiction review.
 
-## 跨阶段质量门禁
+## Internationalization rollout
 
-- **架构**：领域规则独立于 Tauri、存储引擎、网络客户端和 Wasmtime 实现。
-- **安全**：所有外部副作用共用授权路径。未知能力和缺失策略默认拒绝。
-- **隐私**：除非明确需要且获得批准，密钥和私人内容不得出现在普通日志、市场元数据或 Relay 可见载荷中。
-- **可靠性**：为数据迁移、重试、并发、进程中断和离线恢复编写针对性测试。
-- **兼容性**：公共 SDK 和 manifest 变更定义版本和迁移策略。
-- **平台**：桌面和移动平台实现分别构建测试。移动端禁用原生 `dlopen`。
-- **能效**：后台工作由事件驱动并受资源限制。长时间轮询需有明确产品理由。
+| Stage | Work |
+| --- | --- |
+| M0 | Establish English as the maintained source for docs, issues, and release notes. Define presentation and protocol boundaries. |
+| M2 | Ship English and build locale selection, fallback, and message catalogs. Exercise a pseudo-locale or second locale in tests. |
+| M3 | Verify that localized security prompts and tool results preserve structured action details. |
+| After the foundation ships | Select the first additional locale and the surfaces it will cover. Review translation quality, layout, accessibility, and regional formats before claiming support. |
 
-## 建议发布分组
+Additional locales can ship independently as their coverage is verified. Locale selection affects presentation. It does not change access decisions, data residency, or settlement policy.
 
-- **架构预览**：M0 完成。
-- **本地安全原型**：M1 和 M2 完成。
-- **桌面 MVP**：M0 至 M3 完成，包含至少一个完整的审批门控工具流程。
-- **多设备 Beta**：M4 完成，并通过撤销与离线冲突测试。
-- **容灾节点 Beta**：M5 完成，并通过故障转移与副作用去重测试。
-- **开放插件生态**：M6 完成，并具备制品来源验证和撤销流程。
-- **分布式算力发布**：M7 完成，并通过安全、成本与司法管辖区评审。
+## Cross-milestone criteria
 
-## 开始相关阶段前需要确认的决策
+- Keep domain rules independent of concrete Tauri, storage, network, and Wasmtime adapters.
+- Apply the same authorization path to external side effects. Deny unknown capabilities and missing policy by default.
+- Minimize private data in logs, marketplace metadata, and relay-visible payloads. Keep credentials within the approved credential path.
+- Test migration, retries, concurrency, process interruption, and offline recovery.
+- Version SDK and manifest contracts. Define compatibility and migration for existing plugins.
+- Build and test affected desktop and mobile targets separately. Exclude native `dlopen` from mobile builds.
+- Keep background work event-driven and resource limited. Justify sustained polling with a product need.
 
-1. 支持的桌面平台，以及首发是否包含移动构建。
-2. 原生动态库插件是仅限内置，还是禁止第三方使用。
-3. 桌面审批凭证和平台 Passkey/WebAuthn 集成方式。
-4. L3 禁止动作清单和必须由用户亲自执行的操作。
-5. 审计留存、导出格式和是否需要签名远程检查点。
-6. 离线授权最大有效期和撤销行为。
-7. 插件 manifest 版本演进和制品签名信任根。
-8. 司法管辖区路由与结算的产品和合规决策。
+## Release groups
+
+| Release | Milestones |
+| --- | --- |
+| Architecture preview | M0 |
+| Local secure prototype | M1 and M2 |
+| Desktop MVP | M0 through M3 |
+| Multi-device beta | M4 |
+| Resilient node beta | M5 |
+| Open plugin ecosystem | M6 |
+| Distributed compute release | M7 |
+
+## Decisions to make before delivery
+
+1. First-release desktop platforms and mobile scope.
+2. Which native plugins the desktop host may load.
+3. Desktop approval evidence and Passkey/WebAuthn integration.
+4. L3 action boundaries and workflows the user must perform directly.
+5. Audit retention, export format, and signed remote checkpoints.
+6. Maximum offline grant lifetime and revocation behavior.
+7. Manifest compatibility and artifact-signing trust roots.
+8. Jurisdiction routing and settlement rules.
+9. First additional locale and the translation coverage required to release it.

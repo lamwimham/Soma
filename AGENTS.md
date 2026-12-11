@@ -1,63 +1,67 @@
-# Personal Agent 开发指南
+# Soma Development Guide
 
-## 适用范围与架构现状
+## Scope and architecture
 
-- 本指南适用于整个仓库。架构背景见 `docs/新一代Personal_Agent架构设计方案.docx`，数据模型背景见 `docs/Personal_Agent数据模型与实体关系图.docx`。
-- 两份文档描述目标架构和设计建议，不代表功能已经实现。文档中标为倾向、路线图或待决策的内容，在正式确定前应视为方案。实现前核对代码、配置和测试，并在决策变化后同步本指南。
-- 仓库当前以 Rust 脚手架为主。根 `Cargo.toml` 集中管理 workspace 成员和依赖版本，`src-tauri` 尚未列为根 workspace 成员，多个 crate 的源码仍是空占位文件。
-- 架构决策优先于局部补丁。改动前先理解相关模块职责、依赖方向、调用路径和现有测试。发现职责混杂或逻辑重复时，先提出精简的重构方案，再实现需求。
+- This guide applies throughout the repository. The architecture and ERD are design references for the intended system. Check the current code, configuration, and tests before treating a design choice as implemented. Record confirmed design changes in the maintained English documentation. [Architecture design (Chinese)](docs/新一代Personal_Agent架构设计方案.docx) · [Data model and ERD (Chinese)](docs/Personal_Agent数据模型与实体关系图.docx)
+- The repository contains Rust scaffolding. The root `Cargo.toml` manages workspace membership and shared dependency versions. `src-tauri` is outside the root workspace and several crates still have placeholder sources.
+- Before modifying a module, understand its responsibility, callers, dependency direction, and tests. When responsibilities overlap or logic is duplicated, describe how to improve the structure alongside the feature or fix.
 
-## 设计原则
+## Maintenance language and internationalization
 
-- **本地优先**：核心状态和基础能力在本地可用。云端中继或远程模型不可用时，应明确降级边界，不让非必要服务成为本地流程的隐式前提。
-- **最终一致**：跨设备共享状态采用 CRDT 等可离线合并的模型。CRDT 用于确有多端同步需求的数据，不把单机关系数据默认改造成 CRDT。
-- **事件驱动与能效优先**：由消息、Webhook、定时器或状态变更唤醒工作流，避免无休止轮询。按哨兵、主力、爆发节点的能力分配负载，轻量节点不加载不需要的模型或历史数据。
-- **零信任与最小权限**：设备、插件和远程服务均按不可信边界处理。每个能力都要声明、授权并由宿主执行期校验，不能只依赖 UI 隐藏入口。
-- **意图与执行分离**：任务状态应能跨设备保存和恢复。调度、执行节点和外部副作用之间通过明确接口衔接。
+- Use English as the source language for maintained documentation, issue and pull request tracking, release notes, new code comments, and examples. Use English identifiers for public interfaces. Summarize decisions and action items in English when discussion starts in another language. Translations may supplement the English source. Name the source revision so maintainers can see when a translation needs an update.
+- Start the product with English and use it as the fallback language. As UI and CLI surfaces are built, route application-authored user-facing strings, including errors, approval prompts, and accessibility labels, through a message catalog at the presentation boundary. Use stable keys and named arguments. Keep sentence structure and plural rules inside the catalog.
+- Pass stable error codes and structured data over SDK, IPC, and storage boundaries. Keep action identities and signed approval inputs independent of locale. Localized labels can explain an action. Recipients, amounts, targets, and other facts shown for approval must come from the same structured request that will execute.
+- Resolve locale from the user's explicit preference, then the platform locale, then English (`en`). Use BCP 47 locale tags. Format dates, times, numbers, and currencies at the presentation boundary. Store timestamps in UTC and retain currency codes and numeric amounts as structured data.
+- Preserve the language of user content and model responses. Include message coverage, missing-key fallback, placeholder validation, and a pseudo-localized or second-locale smoke test when the first catalog-backed flow ships. Select additional supported locales through the [development roadmap](docs/development-roadmap.md).
 
-## 模块边界与依赖方向
+## Design principles
+
+- **Local first.** Keep core state and basic capabilities available locally. Define how workflows degrade when cloud relays or remote models are unavailable.
+- **Eventual consistency.** Use CRDTs or another offline-merge model for state that must synchronize across devices. Keep ordinary local relational data in its appropriate store.
+- **Event driven and energy efficient.** Wake workflows from messages, webhooks, timers, or state changes. Assign work to sentinel, resident, and burst nodes according to their capabilities. Limit what lightweight nodes load.
+- **Zero trust and least privilege.** Treat devices, plugins, and remote services as trust boundaries. Declare, authorize, and enforce each capability in the host at runtime.
+- **Separate intent from execution.** Design task state to be saved and recovered across devices. Use explicit interfaces for scheduling, execution nodes, and external side effects.
+
+## Module boundaries and dependencies
 
 ```text
-Tauri / 其他交互入口 -> agent-app -> agent-core <- agent-infra
-插件实现 -> agent-plugin-sdk <- 插件宿主
+Tauri and other clients -> agent-app -> agent-core <- agent-infra
+Plugin implementations -> agent-plugin-sdk <- plugin host
 ```
 
-| 模块 | 职责与边界 |
+| Module | Responsibility |
 | --- | --- |
-| `crates/core` (`agent-core`) | 领域模型、规则和值对象，以及由内层定义的稳定端口。避免依赖数据库、网络客户端、Tauri 或 Wasmtime 等具体基础设施。 |
-| `crates/app` (`agent-app`) | 应用用例和工作流编排。依赖 Core 的模型与接口，不直接构造或调用 Infra 的具体实现。 |
-| `crates/infra` (`agent-infra`) | Core 端口的技术适配器，包括持久化、运行时和外部通信。将技术错误转换为上层可处理的结果。 |
-| `plugin-sdk/rust-sdk` | 插件清单、运行时描述和宿主与插件之间的稳定契约。契约变更需考虑已有清单和插件的兼容性。 |
-| `crates/plugins/*` | 独立的插件实现。通过 SDK 契约接入宿主，不直接共享其他插件的内部状态或绕过宿主访问资源。 |
-| `src-tauri` | 桌面与移动端宿主边界，承接 IPC、ACL 和平台桥接。命令层保持薄，仅校验输入并调用应用用例。桌面原生动态库加载与移动端 Wasm/MCP 桥接应保持平台隔离，移动端禁用 native `dlopen`。 |
+| `crates/core` (`agent-core`) | Domain models, invariants, value types, and stable ports. Keep concrete database, network, Tauri, and Wasmtime dependencies in adapters. |
+| `crates/app` (`agent-app`) | Application use cases and workflow orchestration. Use core interfaces to access services. |
+| `crates/infra` (`agent-infra`) | Technical adapters for core ports, including persistence, runtimes, and external communications. Map infrastructure errors into results callers can handle. |
+| `plugin-sdk/rust-sdk` | Manifest, runtime descriptions, and stable host–plugin contracts. Consider older manifests and plugins when changing contracts. |
+| `crates/plugins/*` | Independent plugins that use SDK contracts and host-mediated resource access. Each plugin owns its internal state. |
+| `src-tauri` | Desktop and mobile IPC, access controls, and platform bridges. Tauri commands validate inputs and call application use cases. Isolate the desktop native loader from the mobile Wasm/MCP bridge, which excludes native `dlopen`. |
 
-新增依赖前检查依赖方向。领域和应用层不反向依赖具体适配器。需要替换存储、传输或执行引擎时，优先在端口与适配器边界处理。
+Check dependency direction before adding dependencies. Keep storage, transport, and runtime substitutions at the port and adapter boundary. Centralize shared business logic when it appears twice. At three uses, assess whether a broader component would simplify callers. Introduce a factory, strategy, observer, or decorator when it isolates change or reduces coupling. Document and test the contract.
 
-相同业务逻辑出现两处时抽取共享函数或服务，三处及以上再评估是否需要通用组件。工厂、策略、观察者或装饰器等模式只在能减少分支耦合或隔离变化时引入，并为新增契约补充测试。
+## Plugins, permissions, and credentials
 
-## 插件、权限与凭证
+- A manifest declares what the plugin may request. For every sensitive operation, the host checks policy, user grants, and the relevant Tauri access controls. Default to denying undeclared outbound access and provide required access through host-controlled interfaces.
+- The SDK groups `MemoryRead` and `MemoryWrite` under L1, `LlmInvoke` and `NetworkOutbound` under L2, and `FilesystemReadWrite` and `ProcessSpawn` under L3. Update serialization compatibility, policy, host enforcement, and tests when adding a capability.
+- L1 covers read-only and low-risk local actions that policy may allow and log automatically. L2 outbound or modifying actions present a plan and require explicit approval before execution under an expiring grant. L3 actions require the user to act on a trusted device.
+- Pass opaque references or substitute tokens through workflows and plugins. Keep actual credentials in protected storage. Use them only for approved requests through the credential proxy. Exclude secrets from prompts, ordinary logs, manifests, plugin outputs, and audit records.
+- Apply policy and audit checks to plugin calls. Append audit events with the approving subject, decision level, target plugin, result, and time as applicable. Preserve evidence according to the agreed retention rules.
 
-- 插件 manifest 声明能力，不代表能力已获授权。宿主必须结合权限策略、用户授权和 Tauri ACL 校验每次敏感操作。默认关闭未声明的出网能力，并通过受控宿主接口提供必要访问。
-- 当前 SDK 中的能力分组为 L1 `MemoryRead`、`MemoryWrite`，L2 `LlmInvoke`、`NetworkOutbound`，L3 `FilesystemReadWrite`、`ProcessSpawn`。新增能力时同步更新序列化兼容性、授权策略、宿主校验和相关测试。
-- L1 适用于只读或低风险的本地操作，可按策略自动执行并记录。L2 外发或修改操作先展示草稿或执行计划，获得明确授权后再执行，并使用有时效的 JIT 授权。L3 高风险操作不得由 Agent 直接执行，需交由用户在可信设备上完成。
-- 工作流和插件只传递替代令牌或不透明引用。真实凭证由受保护存储保管，仅由凭证代理在获准的出站请求中使用。禁止把密钥写入 prompt、普通日志、manifest、插件输出或审计事件明文。
-- 插件调用应经过策略和审计边界。审计记录尽量追加写入，保留授权主体、决策级别、目标插件、结果与时间等必要信息，避免覆盖或物理删除取证记录。
+## Data and synchronization
 
-## 数据与同步约定
+- The ERD uses `AgentIdentity.agent_did` as the cross-domain identity key and distinguishes the person (`User`), the agent, and its devices. Enforce `agent_did` at the data access boundary for agent-scoped records.
+- The ERD describes 30 entities across six domains. Implement the entities a feature needs and keep keys, constraints, deletion policies, and domain invariants consistent.
+- Prefer UUIDv7 for new UUIDs and retain DIDs as strings. Use SQLite for local storage and WAL when recovery requires it. Use references or dedicated storage for large bodies, ciphertext, and vectors.
+- Model synchronized documents and device replicas separately. Test offline updates, reconnect merges, and conflict policy. Preserve audit, credential, and transaction traceability when choosing deletion behavior.
+- Use `agent_did` as the leading column in common agent-scoped indexes. Add time-based indexes for conversations, devices, or accounts according to actual queries. Update serialization, storage adapters, indexes, compatibility handling, and tests with schema changes.
+- Treat jurisdiction as an input to settlement routing. Configure channels and rules from confirmed product and compliance requirements.
 
-- ERD 将 `AgentIdentity.agent_did` 作为跨域身份锚点，并区分代表自然人的 `User`、Agent 身份和具体设备。需要跨分身隔离的数据访问必须校验所属 `agent_did`，不能依赖前端过滤。
-- 30 个实体和六个业务域是概念模型，不要求一次性全部实现。按功能需要渐进建模，并保持主键、外键、唯一约束、删除策略与领域不变量一致。
-- 新 UUID 默认考虑 UUIDv7。DID 保持字符串标识，不假设能转换为 UUID。时间统一按 UTC 保存，界面负责本地化显示。
-- 本地持久化优先采用 SQLite。需要崩溃恢复时使用 WAL。大段正文、密文和向量等大对象通过引用或专用存储管理，避免不必要地膨胀关系表。
-- 同步文档与设备副本分开建模。离线更新、重连合并和冲突策略应有边界测试。审计、凭证和交易类数据需保留追溯能力，删除策略不可直接套用普通业务数据的级联删除。
-- 以 `agent_did` 为前导列设计常用复合索引，并根据实际查询添加会话时间、设备时间和账户时间索引。模式变更时同步维护序列化、持久化适配器、索引、兼容处理和测试。
-- 司法管辖区可作为结算路由输入，但具体渠道与规则须基于已确认的产品和合规要求配置，不把设计稿中的示例当成法律结论或永久硬编码规则。
+## Development and verification
 
-## 开发与验证
-
-1. 改动前阅读相关 crate、manifest、权限声明、调用方和测试，明确当前实现与设计目标的差距。
-2. 复杂改动先给出影响范围和依赖流，说明新增或调整的接口、配置与兼容策略。避免为了消除少量分支引入不必要的模式或抽象。
-3. 新增抽象时覆盖其核心契约和边界条件。对多个适配器，使用测试验证相同接口行为。持久化或异步操作要考虑旧数据、失败重试和并发状态一致性。
-4. 完成 Rust 改动后运行 `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --locked -- -D warnings` 和 `cargo test --workspace --locked`。与 Tauri 相关的改动需额外检查其独立配置和目标平台条件，因为根 workspace 当前不包含 `src-tauri`。
-5. Workspace 的 MSRV 当前声明为 Rust 1.81。公共依赖版本在根 `Cargo.toml` 管理，子 crate 优先通过 `workspace = true` 继承。
-6. 保持变更聚焦，保留调用方依赖的行为。不要覆盖无关的用户改动，也不要为未实现的路线图功能添加空壳抽象。
+1. Read the affected crates, manifests, access rules, callers, and tests. Establish how the current implementation relates to the intended design.
+2. For complex changes, describe the impact, dependency flow, interfaces, configuration, and compatibility. Keep abstractions proportional to their benefit.
+3. Cover new contracts and boundary conditions in focused tests. Verify equivalent behavior across adapters and check compatibility with old data, retries, and concurrent operations.
+4. For Rust changes, run `cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo clippy --workspace --locked -- -D warnings`, and `cargo test --workspace --locked`. Validate Tauri configuration and affected target platforms separately.
+5. Keep shared dependencies in the root `Cargo.toml` and inherit them via `workspace = true`. The root manifest declares Rust 1.81. Verify the minimum against the lockfile and CI before promising support.
+6. Keep changes focused and preserve behavior callers depend on. Add interfaces when the current work needs them and preserve concurrent user edits.
