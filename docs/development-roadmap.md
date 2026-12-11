@@ -172,6 +172,8 @@ M0 through M3 form the desktop MVP. M4 and M6 can run in parallel after M3. M5 b
 
 ## Internationalization rollout
 
+The [desktop localization contract](desktop-localization.md) defines message ownership, locale fallback, and the M2 and M3 verification criteria.
+
 | Stage | Work |
 | --- | --- |
 | M0 | Establish English as the maintained source for docs, issues, and release notes. Define presentation and protocol boundaries. |
