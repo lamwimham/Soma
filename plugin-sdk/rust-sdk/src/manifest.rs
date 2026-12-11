@@ -5,6 +5,9 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
+    /// 旧版清单省略此字段时沿用 v1 语义。重新序列化时始终写出版本。
+    #[serde(default)]
+    pub schema_version: ManifestSchemaVersion,
     /// 插件唯一标识符 (推荐格式: author/plugin-name)
     pub id: String,
     /// 语义化版本号
@@ -16,12 +19,42 @@ pub struct PluginManifest {
     pub description: Option<String>,
     /// 运行时后端配置
     pub runtime: PluginRuntime,
-    /// 声明式权限能力 (对应 Marketplace L1-L3 审核策略)
+    /// 声明插件可申请的能力。宿主在执行前仍需检查策略和授权。
     #[serde(default)]
     pub capabilities: Vec<PluginCapability>,
     /// 依赖的其他插件或宿主能力
     #[serde(default)]
     pub dependencies: HashMap<String, String>,
+}
+
+/// 清单格式与插件发布版本独立演进。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "u32", into = "u32")]
+#[non_exhaustive]
+pub enum ManifestSchemaVersion {
+    #[default]
+    V1,
+}
+
+impl TryFrom<u32> for ManifestSchemaVersion {
+    type Error = String;
+
+    fn try_from(version: u32) -> Result<Self, Self::Error> {
+        match version {
+            1 => Ok(Self::V1),
+            _ => Err(format!(
+                "unsupported plugin manifest schema version {version}"
+            )),
+        }
+    }
+}
+
+impl From<ManifestSchemaVersion> for u32 {
+    fn from(version: ManifestSchemaVersion) -> Self {
+        match version {
+            ManifestSchemaVersion::V1 => 1,
+        }
+    }
 }
 
 /// 插件运行时后端枚举

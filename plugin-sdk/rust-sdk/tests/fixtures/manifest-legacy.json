@@ -1,0 +1,9 @@
+{
+  "id": "soma/example-wasm",
+  "version": "0.1.0",
+  "name": "Example Wasm",
+  "runtime": {
+    "type": "wasm",
+    "module_path": "modules/example.wasm"
+  }
+}
