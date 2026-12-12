@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/logo.png" width="176" alt="Soma mascot">
+  <picture>
+    <source srcset="assets/logo.webp" type="image/webp">
+    <img src="assets/logo.png" width="176" alt="Soma mascot">
+  </picture>
 </p>
 
 <h1 align="center">Soma</h1>
@@ -106,7 +109,7 @@ GitHub Actions runs these checks on stable Rust and checks the locked build agai
 
 ## Brand assets
 
-[`assets/logo.png`](assets/logo.png) is the mark used here, cropped from the original export at [`assets/logo-source.png`](assets/logo-source.png). The character is a small bone-white body with a two-leaf sprout: a container for identity and memory, with no antenna and no device chrome.
+The mark ships as WebP at 768 px ([`assets/logo.webp`](assets/logo.webp), 19 KB) with a PNG fallback at 512 px ([`assets/logo.png`](assets/logo.png), 244 KB). The 1240 px master ([`assets/logo-source.webp`](assets/logo-source.webp), 61 KB) holds the cropped export. The character is a small bone-white body with a two-leaf sprout: a container for identity and memory, with no antenna and no device chrome.
 
 ## Contributing and language
 

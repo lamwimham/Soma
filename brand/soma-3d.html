@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Soma — Mark v2 · 3D anime, no core</title>
+<style>
+  :root{
+    --paper:#EFE6D8; --card:#FBF7F0; --ink:#23262E; --muted:#8A8073;
+    --bone:#F6EFE5; --sand:#E3D5C1; --blush:#EFA993; --sage:#8AA891;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--paper);color:var(--ink);
+    font-family:ui-rounded,"SF Pro Rounded",-apple-system,"Segoe UI",Inter,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:52px 44px 68px}
+  .kicker{font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted);font-weight:600;margin:0 0 14px}
+  h1{font-size:38px;line-height:1.14;letter-spacing:-.02em;margin:0 0 12px;font-weight:600}
+  .sub{font-size:15px;color:var(--muted);margin:0 0 34px;max-width:60ch;line-height:1.65}
+  .card{background:var(--card);border-radius:22px;padding:24px;box-shadow:0 10px 30px rgba(60,45,25,.06)}
+  .label{font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);font-weight:600;margin:0 0 14px}
+  .hero{display:grid;grid-template-columns:1.25fr 1fr;gap:22px}
+  .stage{
+    display:flex;align-items:center;justify-content:center;min-height:470px;border-radius:22px;
+    background:
+      radial-gradient(120% 90% at 32% 18%, #FFFDF8 0%, #F7EFE3 45%, #EADCC8 100%);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.7), 0 18px 44px rgba(80,60,35,.10);
+  }
+  .notes p{font-size:13px;line-height:1.75;color:#5E564B;margin:0 0 12px}
+  .notes b{color:var(--ink)}
+  .hr{height:1px;background:rgba(35,38,46,.09);margin:14px 0}
+  .row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:22px;margin-top:22px}
+  .tile{aspect-ratio:1;border-radius:20px;display:flex;align-items:center;justify-content:center}
+  .dark{background:#20242C}
+  .sandbg{background:#D8C2A3}
+  .bonebg{background:#FFFDF9;box-shadow:inset 0 0 0 1px rgba(35,38,46,.06)}
+  .sizes{display:flex;align-items:flex-end;gap:30px;padding:6px 0 2px}
+  .sizes div{text-align:center;color:var(--muted);font-size:10px;letter-spacing:.06em}
+  .pal{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+  .sw{border-radius:14px;overflow:hidden;border:1px solid rgba(35,38,46,.07)}
+  .sw .chip{height:74px}
+  .sw .meta{padding:9px 11px;font-size:10px;line-height:1.45;background:#fff}
+  .sw .meta b{display:block;font-size:11px}
+  .sw .meta span{color:var(--muted);font-family:ui-monospace,Menlo,monospace}
+  .two{display:grid;grid-template-columns:1.1fr 1fr;gap:22px;margin-top:22px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <p class="kicker">Soma · Mark v2</p>
+  <h1>No core. All face.<br>Soft 3D, anime grin.</h1>
+  <p class="sub">The amber orb is gone. The body itself is now the statement: a container full of memory that no longer needs to draw the memory. The accent moved from the belly to the cheeks — warmth is carried by the face, not by an organ.</p>
+
+  <div class="hero">
+    <div class="stage">
+      <img src="soma-mark-3d.svg" width="404" alt="Soma 3D anime mascot">
+    </div>
+    <div class="card notes">
+      <p class="label">Why it still works</p>
+      <p><b>Shape carries meaning.</b> "A body that keeps your mind" is legible from the silhouette alone. Drawing a literal orb made the metaphor smaller, not clearer.</p>
+      <div class="hr"></div>
+      <p><b>Face is the focus.</b> Dot eyes with one specular highlight, a single curved mouth, two low blush patches. That is the whole personality budget — spent on approachability rather than on tech iconography.</p>
+      <div class="hr"></div>
+      <p><b>3D anime treatment.</b> Key light upper-left, soft bounced shadow at the base, thin rim on the upper-right, glossy eyes, one contact shadow. Shaded, not outlined — reads as a rendered character.</p>
+      <div class="hr"></div>
+      <p><b>Small sizes get a flat cut.</b> Shading collapses below 32 px, so the reduced mark keeps only silhouette, eyes and mouth.</p>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="card" style="padding:16px">
+      <p class="label">App icon</p>
+      <div class="tile dark"><img src="soma-mark-3d.svg" width="164" alt=""></div>
+    </div>
+    <div class="card" style="padding:16px">
+      <p class="label">Warm stage</p>
+      <div class="tile sandbg"><img src="soma-mark-3d.svg" width="164" alt=""></div>
+    </div>
+    <div class="card" style="padding:16px">
+      <p class="label">Reduced · flat cut</p>
+      <div class="tile bonebg">
+        <svg width="176" height="194" viewBox="0 0 400 440">
+          <ellipse cx="166" cy="342" rx="32" ry="15" fill="#E5D6C1"/>
+          <ellipse cx="234" cy="342" rx="32" ry="15" fill="#E5D6C1"/>
+          <path d="M136 252 L107 289" stroke="#F3E7D5" stroke-width="21" stroke-linecap="round"/>
+          <path d="M264 252 L293 289" stroke="#F3E7D5" stroke-width="21" stroke-linecap="round"/>
+          <path d="M197 64 Q198 46 198 30" stroke="#7E9B84" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+          <ellipse cx="183" cy="34" rx="16" ry="7.5" transform="rotate(-28 183 34)" fill="#8AA891"/>
+          <ellipse cx="214" cy="31" rx="16" ry="7.5" transform="rotate(28 214 31)" fill="#8AA891"/>
+          <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z"
+                fill="#F5EBDB" stroke="#E2D2BB" stroke-width="3"/>
+          <ellipse cx="150" cy="199" rx="15" ry="8" fill="#EFA993" opacity=".35"/>
+          <ellipse cx="250" cy="199" rx="15" ry="8" fill="#EFA993" opacity=".35"/>
+          <ellipse cx="172" cy="170" rx="10.5" ry="12" fill="#23262E"/>
+          <ellipse cx="228" cy="170" rx="10.5" ry="12" fill="#23262E"/>
+          <circle cx="168" cy="165" r="3.2" fill="#fff" opacity=".9"/>
+          <circle cx="232" cy="165" r="3.2" fill="#fff" opacity=".9"/>
+          <path d="M184 201 Q200 215 216 201" stroke="#23262E" stroke-width="5" fill="none" stroke-linecap="round"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:22px">
+    <p class="label">Size behaviour — shaded mark needs room, flat cut survives</p>
+    <div class="sizes">
+      <div><img src="soma-mark-3d.svg" width="96" alt=""><div>96</div></div>
+      <div><img src="soma-mark-3d.svg" width="64" alt=""><div>64</div></div>
+      <div><img src="soma-mark-3d.svg" width="40" alt=""><div>40</div></div>
+      <div><img src="soma-mark-3d.svg" width="24" alt=""><div>24 · 3D</div></div>
+      <div style="width:2px"></div>
+      <div>
+        <svg width="48" height="53" viewBox="0 0 400 440"><use href="#flatcut"/></svg><div>48</div>
+      </div>
+      <div>
+        <svg width="24" height="26" viewBox="0 0 400 440"><use href="#flatcut"/></svg><div>24</div>
+      </div>
+      <div>
+        <svg width="16" height="18" viewBox="0 0 400 440"><use href="#flatcut"/></svg><div>16</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <p class="label">Palette</p>
+      <div class="pal">
+        <div class="sw"><div class="chip" style="background:#F6EFE5"></div><div class="meta"><b>Bone</b><span>#F6EFE5</span></div></div>
+        <div class="sw"><div class="chip" style="background:#E3D5C1"></div><div class="meta"><b>Sand</b><span>#E3D5C1</span></div></div>
+        <div class="sw"><div class="chip" style="background:#EFA993"></div><div class="meta"><b>Blush</b><span>#EFA993</span></div></div>
+        <div class="sw"><div class="chip" style="background:#8AA891"></div><div class="meta"><b>Sage</b><span>#8AA891</span></div></div>
+        <div class="sw"><div class="chip" style="background:#23262E"></div><div class="meta"><b>Ink</b><span>#23262E</span></div></div>
+      </div>
+    </div>
+    <div class="card">
+      <p class="label">Do / Don't</p>
+      <p style="font-size:13px;line-height:1.8;color:#5E564B;margin:0">
+        <b>Do</b> — keep one light direction; let the blush be the only warm accent.<br>
+        <b>Don't</b> — bring back a glowing orb, add a screen, antenna, or articulated joints.<br>
+        <b>Don't</b> — outline the 3D version; the shading defines the edge.<br>
+        <b>Minimum</b> — 96 px for the shaded mark, 16 px only for the flat cut.
+      </p>
+    </div>
+  </div>
+
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="flatcut" viewBox="0 0 400 440">
+    <ellipse cx="166" cy="342" rx="32" ry="15" fill="#E5D6C1"/>
+    <ellipse cx="234" cy="342" rx="32" ry="15" fill="#E5D6C1"/>
+    <path d="M136 252 L107 289" stroke="#F3E7D5" stroke-width="21" stroke-linecap="round"/>
+    <path d="M264 252 L293 289" stroke="#F3E7D5" stroke-width="21" stroke-linecap="round"/>
+    <path d="M197 64 Q198 46 198 30" stroke="#7E9B84" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <ellipse cx="183" cy="34" rx="16" ry="7.5" transform="rotate(-28 183 34)" fill="#8AA891"/>
+    <ellipse cx="214" cy="31" rx="16" ry="7.5" transform="rotate(28 214 31)" fill="#8AA891"/>
+    <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z" fill="#F5EBDB"/>
+    <ellipse cx="172" cy="170" rx="10.5" ry="12" fill="#23262E"/>
+    <ellipse cx="228" cy="170" rx="10.5" ry="12" fill="#23262E"/>
+    <path d="M184 201 Q200 215 216 201" stroke="#23262E" stroke-width="5" fill="none" stroke-linecap="round"/>
+  </symbol>
+</svg>
+
+</body>
+</html>
