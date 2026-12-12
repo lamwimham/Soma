@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 440" width="400" height="440" role="img" aria-label="Soma mascot mark">
+  <title>Soma — mascot mark</title>
+  <defs>
+    <linearGradient id="somaBody" x1="0.2" y1="0" x2="0.72" y2="1">
+      <stop offset="0" stop-color="#F8F3EB"/>
+      <stop offset="1" stop-color="#E3D5C1"/>
+    </linearGradient>
+    <radialGradient id="somaCore" cx="0.34" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#FFDD95"/>
+      <stop offset="1" stop-color="#EA9420"/>
+    </radialGradient>
+  </defs>
+
+  <!-- 投影 -->
+  <ellipse cx="200" cy="366" rx="82" ry="9" fill="#23262E" opacity=".07"/>
+  <!-- 脚 -->
+  <ellipse cx="166" cy="342" rx="32" ry="15" fill="#E3D5C1"/>
+  <ellipse cx="234" cy="342" rx="32" ry="15" fill="#E3D5C1"/>
+  <!-- 手臂（位于身体之后） -->
+  <path d="M136 252 L107 289" stroke="#F8F3EB" stroke-width="21" stroke-linecap="round"/>
+  <path d="M264 252 L293 289" stroke="#F8F3EB" stroke-width="21" stroke-linecap="round"/>
+
+  <!-- 新芽 -->
+  <path d="M197 64 Q198 46 198 30" stroke="#7E9B84" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+  <ellipse cx="183" cy="34" rx="16" ry="7.5" transform="rotate(-28 183 34)" fill="#8AA891"/>
+  <ellipse cx="214" cy="31" rx="16" ry="7.5" transform="rotate(28 214 31)" fill="#8AA891"/>
+
+  <!-- 身体 -->
+  <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z"
+        fill="url(#somaBody)" stroke="#E7D9C5" stroke-width="2.5"/>
+
+  <!-- 表情 -->
+  <ellipse cx="172" cy="168" rx="10" ry="11.5" fill="#23262E"/>
+  <ellipse cx="228" cy="168" rx="10" ry="11.5" fill="#23262E"/>
+  <path d="M183 197 Q200 212 217 197" stroke="#23262E" stroke-width="5.5" fill="none" stroke-linecap="round"/>
+
+  <!-- 腮红：唯一的暖色点缀 -->
+  <ellipse cx="150" cy="199" rx="15" ry="8" fill="#EFA993" opacity=".35"/>
+  <ellipse cx="250" cy="199" rx="15" ry="8" fill="#EFA993" opacity=".35"/>
+</svg>

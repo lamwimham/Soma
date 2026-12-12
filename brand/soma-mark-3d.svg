@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 440" width="400" height="440" role="img" aria-label="Soma mascot mark, 3D anime cel-shaded">
+  <title>Soma — 3D anime mark (no core)</title>
+  <defs>
+    <clipPath id="bc">
+      <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z"/>
+    </clipPath>
+
+    <linearGradient id="base" x1="0.22" y1="0.02" x2="0.72" y2="1">
+      <stop offset="0" stop-color="#FFFEFB"/>
+      <stop offset="0.42" stop-color="#F9EFDF"/>
+      <stop offset="0.78" stop-color="#EFDFC6"/>
+      <stop offset="1" stop-color="#E2C8A6"/>
+    </linearGradient>
+
+    <linearGradient id="rim" x1="0" y1="0.9" x2="1" y2="0.1">
+      <stop offset="0.4" stop-color="#FFF7E8" stop-opacity="0"/>
+      <stop offset="0.72" stop-color="#FFFBF2" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.95"/>
+    </linearGradient>
+
+    <radialGradient id="eye" cx="0.35" cy="0.28" r="0.95">
+      <stop offset="0" stop-color="#4C5361"/>
+      <stop offset="0.6" stop-color="#262A33"/>
+      <stop offset="1" stop-color="#15171C"/>
+    </radialGradient>
+
+    <linearGradient id="foot" x1="0.3" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#F5E9D7"/>
+      <stop offset="1" stop-color="#DCC9B0"/>
+    </linearGradient>
+
+    <linearGradient id="stem" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#6C8C75"/>
+      <stop offset="1" stop-color="#8FAE93"/>
+    </linearGradient>
+
+    <radialGradient id="leaf" cx="0.3" cy="0.2" r="0.9">
+      <stop offset="0" stop-color="#B6CDB3"/>
+      <stop offset="1" stop-color="#7C9C82"/>
+    </radialGradient>
+
+    <filter id="soft" x="-40%" y="-80%" width="180%" height="260%">
+      <feGaussianBlur stdDeviation="3.2"/>
+    </filter>
+    <filter id="ao" x="-40%" y="-80%" width="180%" height="260%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="contact" x="-50%" y="-200%" width="200%" height="500%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+
+  <!-- 接触阴影 -->
+  <ellipse cx="204" cy="369" rx="84" ry="11" fill="#5A4A36" opacity="0.26" filter="url(#contact)"/>
+
+  <!-- 脚 -->
+  <ellipse cx="166" cy="344" rx="34" ry="14" fill="#A88F6E" opacity="0.4" filter="url(#soft)"/>
+  <ellipse cx="234" cy="344" rx="34" ry="14" fill="#A88F6E" opacity="0.4" filter="url(#soft)"/>
+  <ellipse cx="166" cy="340" rx="32" ry="15" fill="url(#foot)"/>
+  <ellipse cx="234" cy="340" rx="32" ry="15" fill="url(#foot)"/>
+  <ellipse cx="159" cy="335" rx="14" ry="5" fill="#FFFCF5" opacity="0.65" filter="url(#soft)"/>
+  <ellipse cx="227" cy="335" rx="14" ry="5" fill="#FFFCF5" opacity="0.65" filter="url(#soft)"/>
+
+  <!-- 手臂 -->
+  <path d="M137 252 L110 291" stroke="#E9DAC5" stroke-width="22" stroke-linecap="round"/>
+  <path d="M263 252 L290 291" stroke="#E9DAC5" stroke-width="22" stroke-linecap="round"/>
+  <path d="M136 249 L109 288" stroke="#FBF2E4" stroke-width="14" stroke-linecap="round" opacity="0.9"/>
+  <path d="M264 249 L291 288" stroke="#FBF2E4" stroke-width="14" stroke-linecap="round" opacity="0.9"/>
+
+  <!-- 新芽 -->
+  <path d="M197 66 Q198 46 198 28" stroke="url(#stem)" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <ellipse cx="182" cy="33" rx="17" ry="8" transform="rotate(-30 182 33)" fill="url(#leaf)"/>
+  <ellipse cx="215" cy="30" rx="17" ry="8" transform="rotate(30 215 30)" fill="url(#leaf)"/>
+  <path d="M170 30 Q180 25 190 29" stroke="#D6E6D2" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <path d="M205 26 Q214 22 223 26" stroke="#D6E6D2" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.7"/>
+
+  <!-- 身体：柔和塑形 + 右缘轮廓光 -->
+  <g clip-path="url(#bc)">
+    <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z" fill="url(#base)"/>
+    <ellipse cx="204" cy="340" rx="98" ry="46" fill="#C9AC88" opacity="0.5" filter="url(#ao)"/>
+    <ellipse cx="170" cy="116" rx="52" ry="58" fill="#FFFFFF" opacity="0.55" filter="url(#ao)"/>
+    <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z"
+          fill="none" stroke="url(#rim)" stroke-width="6"/>
+  </g>
+
+  <!-- 腮红 -->
+  <ellipse cx="150" cy="199" rx="16" ry="8.5" fill="#EFA993" opacity="0.4" filter="url(#soft)"/>
+  <ellipse cx="250" cy="199" rx="16" ry="8.5" fill="#EFA993" opacity="0.4" filter="url(#soft)"/>
+
+  <!-- 眼睛：动漫高光 -->
+  <ellipse cx="172" cy="170" rx="11" ry="12.5" fill="url(#eye)"/>
+  <ellipse cx="228" cy="170" rx="11" ry="12.5" fill="url(#eye)"/>
+  <circle cx="168" cy="165" r="3.6" fill="#FFFFFF" opacity="0.95"/>
+  <circle cx="232" cy="165" r="3.6" fill="#FFFFFF" opacity="0.95"/>
+  <circle cx="176" cy="176" r="1.7" fill="#FFFFFF" opacity="0.4"/>
+  <circle cx="224" cy="176" r="1.7" fill="#FFFFFF" opacity="0.4"/>
+
+  <!-- 嘴 -->
+  <path d="M184 201 Q200 215 216 201" stroke="#23262E" stroke-width="5" fill="none" stroke-linecap="round"/>
+</svg>

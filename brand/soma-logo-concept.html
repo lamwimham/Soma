@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Soma — Brand Mark Concept</title>
+<style>
+  :root{
+    --paper:#EDE4D6;
+    --card:#FBF7F0;
+    --ink:#23262E;
+    --muted:#8A8073;
+    --amber:#F2A649;
+    --bone:#F6EFE5;
+    --sand:#E3D5C1;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background:var(--paper);
+    color:var(--ink);
+    font-family:ui-rounded,"SF Pro Rounded",-apple-system,"Segoe UI",Inter,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:54px 44px 72px}
+  .kicker{
+    font-size:11px;letter-spacing:.22em;text-transform:uppercase;
+    color:var(--muted);font-weight:600;margin:0 0 14px;
+  }
+  h1{font-size:40px;line-height:1.15;letter-spacing:-.02em;margin:0 0 12px;font-weight:600}
+  .sub{font-size:15px;color:var(--muted);margin:0 0 40px;max-width:56ch;line-height:1.6}
+  .grid{display:grid;gap:22px}
+  .card{
+    background:var(--card);border-radius:22px;padding:26px;
+    box-shadow:0 1px 0 rgba(255,255,255,.8) inset, 0 10px 30px rgba(60,45,25,.06);
+  }
+  .label{font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);font-weight:600;margin:0 0 16px}
+  .hero{display:grid;grid-template-columns:1fr 300px;gap:22px;align-items:stretch}
+  .hero-art{display:flex;align-items:center;justify-content:center;min-height:440px}
+  .note{font-size:13px;line-height:1.7;color:#5E564B;margin:0}
+  .note b{color:var(--ink);font-weight:600}
+  .rule{height:1px;background:rgba(35,38,46,.09);margin:16px 0}
+  .three{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:22px}
+  .icon-tile{
+    aspect-ratio:1;border-radius:22px;display:flex;align-items:center;justify-content:center;
+  }
+  .icon-dark{background:#20242C}
+  .icon-light{background:var(--sand)}
+  .icon-mono{background:#fff}
+  .sizes{display:flex;align-items:flex-end;gap:26px;padding:8px 0 4px}
+  .size-cell{text-align:center;color:var(--muted);font-size:10px;letter-spacing:.06em}
+  .lockup{display:flex;align-items:center;gap:22px;padding:10px 0}
+  .wordmark{font-size:62px;font-weight:600;letter-spacing:-.035em;line-height:1}
+  .tagline{
+    font-size:10.5px;letter-spacing:.3em;text-transform:uppercase;
+    color:var(--muted);font-weight:600;margin-top:10px;
+  }
+  .pal{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+  .sw{border-radius:14px;overflow:hidden;border:1px solid rgba(35,38,46,.07)}
+  .sw .chip{height:86px}
+  .sw .meta{padding:10px 12px;font-size:10.5px;line-height:1.5;background:#fff}
+  .sw .meta b{display:block;font-size:11.5px;font-weight:600;letter-spacing:.02em}
+  .sw .meta span{color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-top:22px}
+  .tight{font-size:13px;line-height:1.75;color:#5E564B;margin:0}
+  .tight li{margin-bottom:6px}
+  ul{padding-left:18px;margin:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <p class="kicker">Soma · Brand Mark Concept</p>
+  <h1>A small body that<br>keeps your mind.</h1>
+  <p class="sub">One mind, many bodies. The mascot carries its memory inside instead of asking a cloud for it — so it stays with you, quietly, on the device you are already holding.</p>
+
+  <div class="hero">
+    <div class="card hero-art">
+      <svg width="392" height="431" viewBox="0 0 400 440" aria-label="Soma mascot"><use href="#mark-full"/></svg>
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;justify-content:center">
+      <p class="label">The idea</p>
+      <p class="note"><b>Pebble body.</b> Soft, pear-shaped, no joints, no screens, no antenna. It reads as something you can pick up, not something that watches you.</p>
+      <div class="rule"></div>
+      <p class="note"><b>Amber core.</b> Local memory and identity sit in the belly, sealed by a thin ring. Visible, but contained — the opposite of a cloud icon.</p>
+      <div class="rule"></div>
+      <p class="note"><b>Sprout.</b> It grows with the owner. Added only above 48 px, removed at icon sizes to keep the silhouette clean.</p>
+    </div>
+  </div>
+
+  <div class="three">
+    <div class="card" style="padding:18px">
+      <p class="label">App icon · dark</p>
+      <div class="icon-tile icon-dark">
+        <svg width="150" height="165" viewBox="0 0 400 440"><use href="#mark"/></svg>
+      </div>
+    </div>
+    <div class="card" style="padding:18px">
+      <p class="label">App icon · light</p>
+      <div class="icon-tile icon-light">
+        <svg width="150" height="165" viewBox="0 0 400 440"><use href="#mark"/></svg>
+      </div>
+    </div>
+    <div class="card" style="padding:18px">
+      <p class="label">One color</p>
+      <div class="icon-tile icon-mono" style="color:#23262E">
+        <svg width="150" height="165" viewBox="0 0 400 440"><use href="#mark-mono"/></svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:22px">
+    <p class="label">Legibility test</p>
+    <div class="sizes">
+      <div class="size-cell"><svg width="72" height="79" viewBox="0 0 400 440"><use href="#mark"/></svg><div>72</div></div>
+      <div class="size-cell"><svg width="48" height="53" viewBox="0 0 400 440"><use href="#mark"/></svg><div>48</div></div>
+      <div class="size-cell"><svg width="32" height="35" viewBox="0 0 400 440"><use href="#mark"/></svg><div>32</div></div>
+      <div class="size-cell"><svg width="24" height="26" viewBox="0 0 400 440"><use href="#mark"/></svg><div>24</div></div>
+      <div class="size-cell"><svg width="16" height="18" viewBox="0 0 400 440"><use href="#mark"/></svg><div>16</div></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:22px">
+    <p class="label">Lockup</p>
+    <div class="lockup">
+      <svg width="104" height="114" viewBox="0 0 400 440"><use href="#mark-full"/></svg>
+      <div>
+        <div class="wordmark">soma</div>
+        <div class="tagline">One mind · many bodies</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cols">
+    <div class="card">
+      <p class="label">Palette</p>
+      <div class="pal">
+        <div class="sw"><div class="chip" style="background:#F6EFE5"></div><div class="meta"><b>Bone</b><span>#F6EFE5</span></div></div>
+        <div class="sw"><div class="chip" style="background:#E3D5C1"></div><div class="meta"><b>Sand</b><span>#E3D5C1</span></div></div>
+        <div class="sw"><div class="chip" style="background:#F2A649"></div><div class="meta"><b>Amber</b><span>#F2A649</span></div></div>
+        <div class="sw"><div class="chip" style="background:#23262E"></div><div class="meta"><b>Ink</b><span>#23262E</span></div></div>
+      </div>
+    </div>
+    <div class="card">
+      <p class="label">Rules</p>
+      <p class="tight">
+        <b>Do</b> — keep one continuous outline, one accent color, eyes as flat dots.<br>
+        <b>Don't</b> — add chrome, screens, joints, gradients behind the body, or a mouth full of teeth.<br>
+        <b>Clear space</b> — one amber-core diameter on every side.<br>
+        <b>Minimum</b> — 24 px for UI, 16 px favicon drops the ring and the sprout.
+      </p>
+    </div>
+  </div>
+
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="bodyGrad" x1="0.2" y1="0" x2="0.72" y2="1">
+      <stop offset="0" stop-color="var(--soma-body,#F8F3EB)"/>
+      <stop offset="1" stop-color="var(--soma-foot,#E3D5C1)"/>
+    </linearGradient>
+    <radialGradient id="coreGrad" cx="0.34" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#FFDD95"/>
+      <stop offset="1" stop-color="#EA9420"/>
+    </radialGradient>
+    <linearGradient id="leafGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#7E9B84"/>
+      <stop offset="1" stop-color="#A8BFA4"/>
+    </linearGradient>
+
+    <symbol id="mark" viewBox="0 0 400 440" overflow="visible">
+      <ellipse cx="200" cy="366" rx="82" ry="9" fill="#23262E" opacity=".08"/>
+      <ellipse cx="166" cy="342" rx="32" ry="15" fill="var(--soma-foot,#E3D5C1)"/>
+      <ellipse cx="234" cy="342" rx="32" ry="15" fill="var(--soma-foot,#E3D5C1)"/>
+      <path d="M136 252 L107 289" stroke="var(--soma-body,#F8F3EB)" stroke-width="21" stroke-linecap="round"/>
+      <path d="M264 252 L293 289" stroke="var(--soma-body,#F8F3EB)" stroke-width="21" stroke-linecap="round"/>
+      <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z"
+            fill="url(#bodyGrad)" stroke="#E7D9C5" stroke-width="2.5"/>
+      <ellipse cx="172" cy="168" rx="10" ry="11.5" fill="var(--soma-ink,#23262E)"/>
+      <ellipse cx="228" cy="168" rx="10" ry="11.5" fill="var(--soma-ink,#23262E)"/>
+      <path d="M183 197 Q200 212 217 197" stroke="var(--soma-ink,#23262E)" stroke-width="5.5"
+            fill="none" stroke-linecap="round"/>
+      <circle cx="200" cy="256" r="41" fill="var(--soma-core,#F2A649)" opacity=".15"/>
+      <circle cx="200" cy="256" r="30" fill="url(#coreGrad)"/>
+      <circle cx="200" cy="256" r="41" fill="none" stroke="var(--soma-core,#F2A649)" stroke-width="3" opacity=".5"/>
+      <circle cx="190" cy="246" r="5.5" fill="#fff" opacity=".5"/>
+    </symbol>
+
+    <symbol id="mark-full" viewBox="0 0 400 440" overflow="visible">
+      <path d="M197 64 Q198 46 198 30" stroke="#7E9B84" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+      <ellipse cx="183" cy="34" rx="16" ry="7.5" transform="rotate(-28 183 34)" fill="#8AA891"/>
+      <ellipse cx="214" cy="31" rx="16" ry="7.5" transform="rotate(28 214 31)" fill="#8AA891"/>
+      <use href="#mark"/>
+    </symbol>
+
+    <symbol id="mark-mono" viewBox="0 0 400 440" overflow="visible">
+      <path d="M200 62 C243 62 272 100 276 152 C281 226 258 332 200 332 C142 332 119 226 124 152 C128 100 157 62 200 62 Z"
+            fill="none" stroke="currentColor" stroke-width="9"/>
+      <ellipse cx="172" cy="168" rx="10" ry="11.5" fill="currentColor"/>
+      <ellipse cx="228" cy="168" rx="10" ry="11.5" fill="currentColor"/>
+      <path d="M183 197 Q200 212 217 197" stroke="currentColor" stroke-width="5.5" fill="none" stroke-linecap="round"/>
+      <circle cx="200" cy="256" r="31" fill="none" stroke="currentColor" stroke-width="8"/>
+      <circle cx="200" cy="256" r="9" fill="currentColor"/>
+    </symbol>
+  </defs>
+</svg>
+
+</body>
+</html>
