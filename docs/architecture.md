@@ -21,7 +21,7 @@ All six crates belong to the root workspace. `src-tauri` is a platform scaffold 
 | --- | --- |
 | `crates/core` (`agent-core`) | Owns domain identities, task invariants, desktop policy, and ports needed by the application. Policy uses the SDK's portable manifest and capability types. Core keeps platform and transport types in adapters. |
 | `crates/app` (`agent-app`) | Owns use cases and workflow coordination. Takes core ports as dependencies and calls them without constructing concrete adapters. |
-| `crates/infra` (`agent-infra`) | Implements storage, provider, runtime, communication, and transactional grant ports. Converts errors and data at the boundary and depends inward on core. |
+| `crates/infra` (`agent-infra`) | Implements storage, provider, runtime, communication, transactional grant, and trusted outbound credential ports. Converts errors and data at the boundary and depends inward on core. |
 | `plugin-sdk/rust-sdk` (`agent-plugin-sdk`) | Owns host and plugin exchange contracts, including manifest schema and compatibility rules. Keeps application internals and platform libraries outside the SDK. |
 | `crates/plugins/*` | Houses individual plugin implementations. Use the SDK where the host and plugin exchange data. The `memory-sqlite` scaffold currently depends on core. `llm-deepseek` has no internal dependencies. |
 | `src-tauri` | Will define IPC and platform adapters and assemble application services with concrete infrastructure. Keeps business decisions in application and domain code. |

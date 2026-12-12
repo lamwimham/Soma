@@ -1,0 +1,973 @@
+use std::sync::Arc;
+
+use agent_core::credentials::{
+    CredentialCatalog, CredentialError, CredentialProxy, CredentialReference, CredentialResponse,
+};
+use agent_core::security::grants::{GrantAccess, GrantError, GrantId, GrantStore};
+use agent_core::security::policy::PolicyEvaluation;
+use agent_core::security::{ActionDestination, PreparedAction};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use zeroize::Zeroizing;
+
+#[async_trait]
+trait CredentialSecretStore: Send + Sync {
+    async fn resolve(&self, id: uuid::Uuid) -> Result<Zeroizing<Vec<u8>>, CredentialError>;
+}
+
+struct CredentialTransportResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[async_trait]
+trait CredentialTransport: Send + Sync {
+    /// 一次请求只连接授权端点，适配器必须关闭自动重定向。
+    async fn send_once(
+        &self,
+        destination: &agent_core::security::HttpsEndpoint,
+        body: &[u8],
+        authorization: &[u8],
+    ) -> Result<CredentialTransportResponse, ()>;
+}
+
+// M2 会在宿主组合根注入系统密钥库和真实传输，M1 不向工作流公开秘密读取适配器。
+#[allow(dead_code)]
+pub struct HostCredentialBoundary {
+    catalog: Arc<dyn CredentialCatalog>,
+    vault: Arc<dyn CredentialSecretStore>,
+    transport: Arc<dyn CredentialTransport>,
+    clock: Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>,
+}
+
+impl HostCredentialBoundary {
+    #[allow(dead_code)]
+    fn new(
+        catalog: Arc<dyn CredentialCatalog>,
+        vault: Arc<dyn CredentialSecretStore>,
+        transport: Arc<dyn CredentialTransport>,
+        clock: Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>,
+    ) -> Self {
+        Self {
+            catalog,
+            vault,
+            transport,
+            clock,
+        }
+    }
+}
+
+#[async_trait]
+impl CredentialProxy for HostCredentialBoundary {
+    async fn execute_authorized(
+        &self,
+        grants: &dyn GrantStore,
+        grant: GrantId,
+        action: &PreparedAction,
+        policy: &PolicyEvaluation,
+        credential: &CredentialReference,
+    ) -> Result<CredentialResponse, CredentialError> {
+        let now = (self.clock)().ok_or(CredentialError::ClockUnavailable)?;
+        let scope = credential.scope();
+        if !scope.matches_action(action) {
+            return Err(CredentialError::ScopeMismatch);
+        }
+        if now < scope.valid_from() || now >= scope.expires_at() {
+            return Err(CredentialError::Expired);
+        }
+        let body = action_payload(action, credential.id())?;
+        let destination = match &action.facts().target.destination {
+            ActionDestination::Https(destination) => destination,
+            ActionDestination::Local => return Err(CredentialError::ScopeMismatch),
+        };
+
+        let access = GrantAccess::new(action, policy).map_err(|_| CredentialError::AccessDenied)?;
+        grants.consume(grant, &access).map_err(map_grant_error)?;
+
+        self.catalog.validate_reference(credential, scope)?;
+        let secret = self.vault.resolve(credential.id()).await?;
+        // 系统密钥库读取可能等待，发送前再次确认凭证未撤销且仍在有效期内。
+        let now = (self.clock)().ok_or(CredentialError::ClockUnavailable)?;
+        if now < scope.valid_from() || now >= scope.expires_at() {
+            return Err(CredentialError::Expired);
+        }
+        self.catalog.validate_reference(credential, scope)?;
+        let mut authorization = Zeroizing::new(b"Bearer ".to_vec());
+        authorization.extend_from_slice(secret.as_slice());
+        let response = self
+            .transport
+            .send_once(destination, &body, authorization.as_slice())
+            .await
+            .map_err(|_| CredentialError::OutboundUnavailable)?;
+        if (300..400).contains(&response.status) {
+            return Err(CredentialError::RedirectDenied);
+        }
+
+        let mut response_body = response.body;
+        redact(&mut response_body, secret.as_slice());
+        redact(&mut response_body, authorization.as_slice());
+        Ok(CredentialResponse::from_outbound(
+            response.status,
+            response_body,
+        ))
+    }
+}
+
+fn redact(value: &mut Vec<u8>, secret: &[u8]) {
+    if secret.is_empty() {
+        return;
+    }
+
+    let mut redacted = Vec::with_capacity(value.len());
+    let mut remaining = value.as_slice();
+    while let Some(offset) = remaining
+        .windows(secret.len())
+        .position(|candidate| candidate == secret)
+    {
+        redacted.extend_from_slice(&remaining[..offset]);
+        redacted.extend_from_slice(b"[REDACTED]");
+        remaining = &remaining[offset + secret.len()..];
+    }
+    redacted.extend_from_slice(remaining);
+    value.fill(0);
+    *value = redacted;
+}
+
+fn map_grant_error(error: GrantError) -> CredentialError {
+    match error {
+        GrantError::StalePolicy
+        | GrantError::ScopeMismatch
+        | GrantError::GrantNotFound
+        | GrantError::Expired
+        | GrantError::Revoked
+        | GrantError::Exhausted
+        | GrantError::AlreadyIssued => CredentialError::AccessDenied,
+        GrantError::ClockUnavailable => CredentialError::ClockUnavailable,
+        GrantError::StorageUnavailable => CredentialError::AuthorizationUnavailable,
+    }
+}
+
+fn action_payload(
+    action: &PreparedAction,
+    credential_id: uuid::Uuid,
+) -> Result<Vec<u8>, CredentialError> {
+    let parameters = action.parameters();
+    let reference = parameters
+        .get("credential_reference")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(CredentialError::ScopeMismatch)?;
+    if reference != credential_id.to_string() {
+        return Err(CredentialError::ScopeMismatch);
+    }
+    let payload = parameters
+        .get("payload")
+        .ok_or(CredentialError::EncodingFailed)?;
+    serde_json::to_vec(payload).map_err(|_| CredentialError::EncodingFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::num::NonZeroU64;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::grants::SqliteGrantStore;
+    use agent_core::credentials::{
+        CredentialProviderId, CredentialScope, CredentialSecret, CredentialVault,
+    };
+    use agent_core::identity::AgentDid;
+    use agent_core::security::approval::{
+        ApprovalChallenge, ApprovalVerifier, VerificationFailure,
+    };
+    use agent_core::security::grants::{GrantIssuance, GrantStore};
+    use agent_core::security::policy::{LocalPolicy, SubjectTrust};
+    use agent_core::security::{
+        ActionContext, ActionFacts, ActionId, ActionResource, ActionTarget, DataScope,
+        HttpsEndpoint, PreparedAction,
+    };
+    use async_trait::async_trait;
+    use chrono::TimeDelta;
+    use serde_json::{json, Value};
+    use uuid::Uuid;
+    use zeroize::Zeroizing;
+
+    const NOW: i64 = 1_800_000_000;
+    const REVISION: u64 = 7;
+    const OWNER: Uuid = Uuid::from_u128(1);
+    const DEVICE: Uuid = Uuid::from_u128(2);
+    const TASK: Uuid = Uuid::from_u128(3);
+    const REQUEST: Uuid = Uuid::from_u128(4);
+    const ATTEMPT: Uuid = Uuid::from_u128(5);
+    const SENTINEL: &[u8] = b"sk-test-only-never-log";
+
+    struct Database(PathBuf);
+
+    impl Database {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("soma-credentials-{}", Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn database_path(&self) -> PathBuf {
+            self.0.join("grants.sqlite")
+        }
+    }
+
+    impl Drop for Database {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Clone)]
+    struct FakeVault(Arc<FakeVaultState>);
+
+    struct FakeVaultState {
+        records: Mutex<HashMap<Uuid, VaultRecord>>,
+        validations: AtomicUsize,
+        resolutions: AtomicUsize,
+        catalog_unavailable: Mutex<bool>,
+        secret_store_unavailable: Mutex<bool>,
+    }
+
+    struct VaultRecord {
+        scope: CredentialScope,
+        secret: Zeroizing<Vec<u8>>,
+        revoked: bool,
+    }
+
+    impl FakeVault {
+        fn new() -> Self {
+            Self(Arc::new(FakeVaultState {
+                records: Mutex::new(HashMap::new()),
+                validations: AtomicUsize::new(0),
+                resolutions: AtomicUsize::new(0),
+                catalog_unavailable: Mutex::new(false),
+                secret_store_unavailable: Mutex::new(false),
+            }))
+        }
+
+        fn resolution_count(&self) -> usize {
+            self.0.resolutions.load(Ordering::Relaxed)
+        }
+
+        fn validation_count(&self) -> usize {
+            self.0.validations.load(Ordering::Relaxed)
+        }
+
+        fn set_secret_store_unavailable(&self) {
+            *self.0.secret_store_unavailable.lock().unwrap() = true;
+        }
+
+        fn insert_record(&self, id: Uuid, scope: CredentialScope, secret: CredentialSecret) {
+            let secret = secret.expose_to_vault(|bytes| Zeroizing::new(bytes.to_vec()));
+            self.0.records.lock().unwrap().insert(
+                id,
+                VaultRecord {
+                    scope: scope.clone(),
+                    secret,
+                    revoked: false,
+                },
+            );
+        }
+
+        fn remove(&self, reference: &CredentialReference) {
+            self.0.records.lock().unwrap().remove(&reference.id());
+        }
+    }
+
+    impl CredentialVault for FakeVault {
+        fn store_record(
+            &self,
+            id: Uuid,
+            scope: CredentialScope,
+            secret: CredentialSecret,
+        ) -> Result<(), CredentialError> {
+            self.insert_record(id, scope, secret);
+            Ok(())
+        }
+
+        fn replace_record(
+            &self,
+            old_id: Uuid,
+            new_id: Uuid,
+            scope: CredentialScope,
+            secret: CredentialSecret,
+        ) -> Result<(), CredentialError> {
+            let mut records = self.0.records.lock().unwrap();
+            let old_record = records
+                .get_mut(&old_id)
+                .ok_or(CredentialError::CredentialUnavailable)?;
+            if old_record.revoked {
+                return Err(CredentialError::Revoked);
+            }
+            old_record.revoked = true;
+            let secret = secret.expose_to_vault(|bytes| Zeroizing::new(bytes.to_vec()));
+            records.insert(
+                new_id,
+                VaultRecord {
+                    scope: scope.clone(),
+                    secret,
+                    revoked: false,
+                },
+            );
+            Ok(())
+        }
+
+        fn revoke_record(&self, id: Uuid) -> Result<(), CredentialError> {
+            let mut records = self.0.records.lock().unwrap();
+            let record = records
+                .get_mut(&id)
+                .ok_or(CredentialError::CredentialUnavailable)?;
+            record.revoked = true;
+            Ok(())
+        }
+    }
+
+    impl CredentialCatalog for FakeVault {
+        fn load_scope(&self, id: Uuid) -> Result<CredentialScope, CredentialError> {
+            if *self.0.catalog_unavailable.lock().unwrap() {
+                return Err(CredentialError::CredentialUnavailable);
+            }
+            let records = self.0.records.lock().unwrap();
+            let record = records
+                .get(&id)
+                .ok_or(CredentialError::CredentialUnavailable)?;
+            if record.revoked {
+                return Err(CredentialError::Revoked);
+            }
+            Ok(record.scope.clone())
+        }
+
+        fn validate_reference(
+            &self,
+            reference: &CredentialReference,
+            scope: &CredentialScope,
+        ) -> Result<(), CredentialError> {
+            self.0.validations.fetch_add(1, Ordering::Relaxed);
+            if *self.0.catalog_unavailable.lock().unwrap() {
+                return Err(CredentialError::CredentialUnavailable);
+            }
+            let records = self.0.records.lock().unwrap();
+            let record = records
+                .get(&reference.id())
+                .ok_or(CredentialError::CredentialUnavailable)?;
+            if record.revoked {
+                return Err(CredentialError::Revoked);
+            }
+            if record.scope != *scope || record.scope != *reference.scope() {
+                return Err(CredentialError::ScopeMismatch);
+            }
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl CredentialSecretStore for FakeVault {
+        async fn resolve(&self, id: Uuid) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+            self.0.resolutions.fetch_add(1, Ordering::Relaxed);
+            if *self.0.secret_store_unavailable.lock().unwrap() {
+                return Err(CredentialError::CredentialUnavailable);
+            }
+            let records = self.0.records.lock().unwrap();
+            let record = records
+                .get(&id)
+                .ok_or(CredentialError::CredentialUnavailable)?;
+            if record.revoked {
+                return Err(CredentialError::Revoked);
+            }
+            Ok(Zeroizing::new(record.secret.to_vec()))
+        }
+    }
+
+    #[derive(Clone)]
+    struct RecordingTransport(Arc<TransportState>);
+
+    struct TransportState {
+        calls: AtomicUsize,
+        requests: Mutex<Vec<RecordedRequest>>,
+        response_status: Mutex<u16>,
+        response_body: Mutex<Vec<u8>>,
+    }
+
+    struct RecordedRequest {
+        destination: String,
+        body: Vec<u8>,
+        authorization: Vec<u8>,
+    }
+
+    impl RecordingTransport {
+        fn new() -> Self {
+            Self(Arc::new(TransportState {
+                calls: AtomicUsize::new(0),
+                requests: Mutex::new(Vec::new()),
+                response_status: Mutex::new(200),
+                response_body: Mutex::new(b"ok".to_vec()),
+            }))
+        }
+
+        fn set_response(&self, status: u16, body: Vec<u8>) {
+            *self.0.response_status.lock().unwrap() = status;
+            *self.0.response_body.lock().unwrap() = body;
+        }
+
+        fn calls(&self) -> usize {
+            self.0.calls.load(Ordering::Relaxed)
+        }
+    }
+
+    #[async_trait]
+    impl CredentialTransport for RecordingTransport {
+        async fn send_once(
+            &self,
+            destination: &HttpsEndpoint,
+            body: &[u8],
+            authorization: &[u8],
+        ) -> Result<CredentialTransportResponse, ()> {
+            self.0.calls.fetch_add(1, Ordering::Relaxed);
+            self.0.requests.lock().unwrap().push(RecordedRequest {
+                destination: destination.as_str().to_owned(),
+                body: body.to_vec(),
+                authorization: authorization.to_vec(),
+            });
+            Ok(CredentialTransportResponse {
+                status: *self.0.response_status.lock().unwrap(),
+                body: self.0.response_body.lock().unwrap().clone(),
+            })
+        }
+    }
+
+    type TestGrantStore = SqliteGrantStore<Box<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>>;
+
+    struct TestSystem {
+        _database: Database,
+        clock: Arc<AtomicI64>,
+        grants: TestGrantStore,
+        vault: FakeVault,
+        transport: RecordingTransport,
+        boundary: HostCredentialBoundary,
+    }
+
+    impl TestSystem {
+        fn new() -> Self {
+            let database = Database::new();
+            let clock = Arc::new(AtomicI64::new(NOW));
+            let grant_clock = Arc::clone(&clock);
+            let grant_clock: Box<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync> =
+                Box::new(move || DateTime::from_timestamp(grant_clock.load(Ordering::Relaxed), 0));
+            let grants = SqliteGrantStore::open(&database.database_path(), grant_clock).unwrap();
+            grants
+                .activate_policy(NonZeroU64::new(REVISION).unwrap())
+                .unwrap();
+            let vault = FakeVault::new();
+            let transport = RecordingTransport::new();
+            let boundary = HostCredentialBoundary::new(
+                Arc::new(vault.clone()),
+                Arc::new(vault.clone()),
+                Arc::new(transport.clone()),
+                {
+                    let clock = Arc::clone(&clock);
+                    Arc::new(move || DateTime::from_timestamp(clock.load(Ordering::Relaxed), 0))
+                },
+            );
+            Self {
+                _database: database,
+                clock,
+                grants,
+                vault,
+                transport,
+                boundary,
+            }
+        }
+
+        fn scope(&self, destination: &str) -> CredentialScope {
+            CredentialScope::new(
+                OWNER.into(),
+                agent_did(),
+                ActionId::try_from("model.invoke".to_owned()).unwrap(),
+                CredentialProviderId::try_from("test-model".to_owned()).unwrap(),
+                HttpsEndpoint::try_from(destination).unwrap(),
+                time(NOW - 10),
+                time(NOW + 120),
+            )
+            .unwrap()
+        }
+
+        fn store_credential(&self, scope: CredentialScope) -> CredentialReference {
+            self.vault
+                .store(scope, CredentialSecret::new(SENTINEL.to_vec()).unwrap())
+                .unwrap()
+        }
+
+        fn action(
+            &self,
+            reference: &CredentialReference,
+            destination: &str,
+            agent: &AgentDid,
+        ) -> PreparedAction {
+            PreparedAction::new(
+                ActionFacts {
+                    action_id: ActionId::try_from("model.invoke".to_owned()).unwrap(),
+                    context: ActionContext {
+                        owner: OWNER.into(),
+                        agent_did: agent.clone(),
+                        device: DEVICE.into(),
+                        task: TASK.into(),
+                        request_id: REQUEST,
+                        attempt_id: ATTEMPT,
+                    },
+                    target: ActionTarget {
+                        resource: ActionResource::new(
+                            agent.clone(),
+                            "provider/test-model".to_owned(),
+                        )
+                        .unwrap(),
+                        data_scope: DataScope::Public,
+                        destination: ActionDestination::Https(
+                            HttpsEndpoint::try_from(destination).unwrap(),
+                        ),
+                        plugin: None,
+                    },
+                    policy_revision: NonZeroU64::new(REVISION).unwrap(),
+                },
+                json!({
+                    "credential_reference": reference.id().to_string(),
+                    "payload": {"messages": [{"role": "user", "text": "hello"}]}
+                }),
+            )
+            .unwrap()
+        }
+
+        fn policy(&self, action: &PreparedAction, deny: bool) -> PolicyEvaluation {
+            let facts = action.facts();
+            let mut document = json!({
+                "schema_version": 1,
+                "revision": REVISION,
+                "rules": [{
+                    "action_id": facts.action_id,
+                    "max_data_scope": "public",
+                    "destination": match &facts.target.destination {
+                        ActionDestination::Https(destination) => destination.as_str(),
+                        ActionDestination::Local => unreachable!(),
+                    },
+                    "resource": facts.target.resource.reference()
+                }]
+            });
+            if deny {
+                document["deny_actions"] = json!(["model.invoke"]);
+            }
+            let policy = LocalPolicy::load(Some(&document.to_string()));
+            policy.evaluate(action, SubjectTrust::Verified, None)
+        }
+
+        async fn issue_grant(&self, action: &PreparedAction, policy: &PolicyEvaluation) -> GrantId {
+            let challenge =
+                ApprovalChallenge::new(action, policy, time(NOW), TimeDelta::seconds(60)).unwrap();
+            let proof = challenge.signing_bytes().unwrap();
+            let approval = challenge
+                .verify(action, policy, &proof, &TestVerifier, || Some(time(NOW)))
+                .await
+                .unwrap();
+            let access = GrantAccess::new(action, policy).unwrap();
+            let issuance = GrantIssuance::new(access, approval).unwrap();
+            self.grants.issue(&issuance).unwrap()
+        }
+    }
+
+    struct TestVerifier;
+
+    #[async_trait]
+    impl ApprovalVerifier for TestVerifier {
+        async fn verify(
+            &self,
+            challenge: &ApprovalChallenge<'_>,
+            evidence: &[u8],
+        ) -> Result<Uuid, VerificationFailure> {
+            if challenge.signing_bytes().unwrap() != evidence {
+                return Err(VerificationFailure::InvalidEvidence);
+            }
+            Ok(Uuid::new_v4())
+        }
+    }
+
+    fn agent_did() -> AgentDid {
+        AgentDid::try_from("did:web:agent.example".to_owned()).unwrap()
+    }
+
+    fn time(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).unwrap()
+    }
+
+    #[tokio::test]
+    async fn authorized_request_injects_the_secret_only_at_the_approved_endpoint() {
+        let system = TestSystem::new();
+        let destination = "https://api.example.test/v1/generate";
+        let reference = system.store_credential(system.scope(destination));
+        let action = system.action(&reference, destination, &agent_did());
+        let policy = system.policy(&action, false);
+        let grant = system.issue_grant(&action, &policy).await;
+        system
+            .transport
+            .set_response(200, [b"provider echoed ".as_slice(), SENTINEL].concat());
+
+        let response = system
+            .boundary
+            .execute_authorized(&system.grants, grant, &action, &policy, &reference)
+            .await
+            .unwrap();
+
+        let requests = system.transport.0.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].destination, destination);
+        assert_eq!(
+            requests[0].authorization,
+            [b"Bearer ".as_slice(), SENTINEL].concat()
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
+            json!({"messages": [{"role":"user", "text":"hello"}]})
+        );
+        assert!(!requests[0]
+            .body
+            .windows(SENTINEL.len())
+            .any(|bytes| bytes == SENTINEL));
+        assert_eq!(system.vault.resolution_count(), 1);
+        assert_eq!(response.status(), 200);
+        assert!(!response
+            .body()
+            .windows(SENTINEL.len())
+            .any(|bytes| bytes == SENTINEL));
+        assert!(!format!("{response:?}").contains(std::str::from_utf8(SENTINEL).unwrap()));
+        assert!(
+            !format!("{:?}", CredentialSecret::new(SENTINEL.to_vec()).unwrap())
+                .contains(std::str::from_utf8(SENTINEL).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_revoked_expired_and_mismatched_requests_never_resolve_secrets() {
+        let system = TestSystem::new();
+        let destination = "https://api.example.test/v1/generate";
+        let reference = system.store_credential(system.scope(destination));
+        let action = system.action(&reference, destination, &agent_did());
+        let denied = system.policy(&action, true);
+        assert_eq!(
+            system
+                .boundary
+                .execute_authorized(
+                    &system.grants,
+                    GrantId::from(Uuid::nil()),
+                    &action,
+                    &denied,
+                    &reference,
+                )
+                .await,
+            Err(CredentialError::AccessDenied)
+        );
+        assert_eq!(system.vault.validation_count(), 0);
+        assert_eq!(system.vault.resolution_count(), 0);
+
+        let policy = system.policy(&action, false);
+        let revoked_grant = system.issue_grant(&action, &policy).await;
+        system.grants.revoke_grant(revoked_grant).unwrap();
+        assert_eq!(
+            system
+                .boundary
+                .execute_authorized(&system.grants, revoked_grant, &action, &policy, &reference,)
+                .await,
+            Err(CredentialError::AccessDenied)
+        );
+        assert_eq!(system.vault.validation_count(), 0);
+        assert_eq!(system.vault.resolution_count(), 0);
+
+        let expired = TestSystem::new();
+        let expired_reference = expired.store_credential(expired.scope(destination));
+        let expired_action = expired.action(&expired_reference, destination, &agent_did());
+        let expired_policy = expired.policy(&expired_action, false);
+        let expired_grant = expired.issue_grant(&expired_action, &expired_policy).await;
+        expired.clock.store(NOW + 60, Ordering::Relaxed);
+        assert_eq!(
+            expired
+                .boundary
+                .execute_authorized(
+                    &expired.grants,
+                    expired_grant,
+                    &expired_action,
+                    &expired_policy,
+                    &expired_reference,
+                )
+                .await,
+            Err(CredentialError::AccessDenied)
+        );
+        assert_eq!(expired.vault.resolution_count(), 0);
+        assert_eq!(expired.vault.validation_count(), 0);
+        assert_eq!(expired.transport.calls(), 0);
+
+        let credential_expired = TestSystem::new();
+        let credential_scope = CredentialScope::new(
+            OWNER.into(),
+            agent_did(),
+            ActionId::try_from("model.invoke".to_owned()).unwrap(),
+            CredentialProviderId::try_from("test-model".to_owned()).unwrap(),
+            HttpsEndpoint::try_from(destination).unwrap(),
+            time(NOW - 10),
+            time(NOW + 30),
+        )
+        .unwrap();
+        let credential_reference = credential_expired.store_credential(credential_scope);
+        let credential_action =
+            credential_expired.action(&credential_reference, destination, &agent_did());
+        let credential_policy = credential_expired.policy(&credential_action, false);
+        let credential_grant = credential_expired
+            .issue_grant(&credential_action, &credential_policy)
+            .await;
+        credential_expired.clock.store(NOW + 40, Ordering::Relaxed);
+        assert_eq!(
+            credential_expired
+                .boundary
+                .execute_authorized(
+                    &credential_expired.grants,
+                    credential_grant,
+                    &credential_action,
+                    &credential_policy,
+                    &credential_reference,
+                )
+                .await,
+            Err(CredentialError::Expired)
+        );
+        assert_eq!(credential_expired.vault.validation_count(), 0);
+        assert_eq!(credential_expired.transport.calls(), 0);
+
+        let wrong_agent = AgentDid::try_from("did:web:other.example".to_owned()).unwrap();
+        let wrong_agent_action = system.action(&reference, destination, &wrong_agent);
+        let wrong_agent_policy = system.policy(&wrong_agent_action, false);
+        assert_eq!(
+            system
+                .boundary
+                .execute_authorized(
+                    &system.grants,
+                    GrantId::from(Uuid::nil()),
+                    &wrong_agent_action,
+                    &wrong_agent_policy,
+                    &reference,
+                )
+                .await,
+            Err(CredentialError::ScopeMismatch)
+        );
+
+        let wrong_destination = "https://attacker.example.test/v1/generate";
+        let wrong_destination_action = system.action(&reference, wrong_destination, &agent_did());
+        let wrong_destination_policy = system.policy(&wrong_destination_action, false);
+        assert_eq!(
+            system
+                .boundary
+                .execute_authorized(
+                    &system.grants,
+                    GrantId::from(Uuid::nil()),
+                    &wrong_destination_action,
+                    &wrong_destination_policy,
+                    &reference,
+                )
+                .await,
+            Err(CredentialError::ScopeMismatch)
+        );
+        assert_eq!(system.vault.resolution_count(), 0);
+        assert_eq!(system.vault.validation_count(), 0);
+
+        let revoked_credential = TestSystem::new();
+        let revoked_reference =
+            revoked_credential.store_credential(revoked_credential.scope(destination));
+        revoked_credential.vault.revoke(&revoked_reference).unwrap();
+        let revoked_action =
+            revoked_credential.action(&revoked_reference, destination, &agent_did());
+        let revoked_policy = revoked_credential.policy(&revoked_action, false);
+        let active_grant = revoked_credential
+            .issue_grant(&revoked_action, &revoked_policy)
+            .await;
+        assert_eq!(
+            revoked_credential
+                .boundary
+                .execute_authorized(
+                    &revoked_credential.grants,
+                    active_grant,
+                    &revoked_action,
+                    &revoked_policy,
+                    &revoked_reference,
+                )
+                .await,
+            Err(CredentialError::Revoked)
+        );
+        assert_eq!(revoked_credential.vault.resolution_count(), 0);
+        assert_eq!(revoked_credential.vault.validation_count(), 1);
+        assert_eq!(revoked_credential.transport.calls(), 0);
+        assert_eq!(system.transport.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn device_revocation_and_missing_or_unavailable_secrets_fail_safely() {
+        let system = TestSystem::new();
+        let destination = "https://api.example.test/v1/generate";
+        let reference = system.store_credential(system.scope(destination));
+        let action = system.action(&reference, destination, &agent_did());
+        let policy = system.policy(&action, false);
+        let grant = system.issue_grant(&action, &policy).await;
+        system.grants.revoke_device(DEVICE.into()).unwrap();
+        assert_eq!(
+            system
+                .boundary
+                .execute_authorized(&system.grants, grant, &action, &policy, &reference)
+                .await,
+            Err(CredentialError::AccessDenied)
+        );
+        assert_eq!(system.vault.resolution_count(), 0);
+        assert_eq!(system.vault.validation_count(), 0);
+
+        let missing_system = TestSystem::new();
+        let missing = missing_system.store_credential(missing_system.scope(destination));
+        missing_system.vault.remove(&missing);
+        let missing_action = missing_system.action(&missing, destination, &agent_did());
+        let missing_policy = missing_system.policy(&missing_action, false);
+        let missing_grant = missing_system
+            .issue_grant(&missing_action, &missing_policy)
+            .await;
+        assert_eq!(
+            missing_system
+                .boundary
+                .execute_authorized(
+                    &missing_system.grants,
+                    missing_grant,
+                    &missing_action,
+                    &missing_policy,
+                    &missing,
+                )
+                .await,
+            Err(CredentialError::CredentialUnavailable)
+        );
+        assert_eq!(missing_system.vault.resolution_count(), 0);
+        assert_eq!(missing_system.vault.validation_count(), 1);
+        assert_eq!(missing_system.transport.calls(), 0);
+
+        let unavailable = TestSystem::new();
+        let unavailable_reference = unavailable.store_credential(unavailable.scope(destination));
+        let unavailable_action =
+            unavailable.action(&unavailable_reference, destination, &agent_did());
+        let unavailable_policy = unavailable.policy(&unavailable_action, false);
+        let unavailable_grant = unavailable
+            .issue_grant(&unavailable_action, &unavailable_policy)
+            .await;
+        unavailable.vault.set_secret_store_unavailable();
+        assert_eq!(
+            unavailable
+                .boundary
+                .execute_authorized(
+                    &unavailable.grants,
+                    unavailable_grant,
+                    &unavailable_action,
+                    &unavailable_policy,
+                    &unavailable_reference,
+                )
+                .await,
+            Err(CredentialError::CredentialUnavailable)
+        );
+        assert_eq!(unavailable.vault.resolution_count(), 1);
+        assert_eq!(unavailable.vault.validation_count(), 1);
+        assert_eq!(unavailable.transport.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn redirects_are_denied_without_a_second_credentialed_request() {
+        let system = TestSystem::new();
+        let destination = "https://api.example.test/v1/generate";
+        let reference = system.store_credential(system.scope(destination));
+        let action = system.action(&reference, destination, &agent_did());
+        let policy = system.policy(&action, false);
+        let grant = system.issue_grant(&action, &policy).await;
+        system.transport.set_response(307, Vec::new());
+
+        assert_eq!(
+            system
+                .boundary
+                .execute_authorized(&system.grants, grant, &action, &policy, &reference)
+                .await,
+            Err(CredentialError::RedirectDenied)
+        );
+        assert_eq!(system.transport.calls(), 1);
+        assert_eq!(system.vault.resolution_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn replacement_and_revocation_invalidate_previous_references() {
+        let vault = FakeVault::new();
+        let destination = "https://api.example.test/v1/generate";
+        let scope = CredentialScope::new(
+            OWNER.into(),
+            agent_did(),
+            ActionId::try_from("model.invoke".to_owned()).unwrap(),
+            CredentialProviderId::try_from("test-model".to_owned()).unwrap(),
+            HttpsEndpoint::try_from(destination).unwrap(),
+            time(NOW - 10),
+            time(NOW + 120),
+        )
+        .unwrap();
+        let original = vault
+            .store(
+                scope.clone(),
+                CredentialSecret::new(b"old-secret".to_vec()).unwrap(),
+            )
+            .unwrap();
+        let replacement = vault
+            .replace(
+                &original,
+                scope,
+                CredentialSecret::new(b"new-secret".to_vec()).unwrap(),
+            )
+            .unwrap();
+        assert_ne!(original.id(), replacement.id());
+        assert_eq!(
+            vault.resolve(original.id()).await,
+            Err(CredentialError::Revoked)
+        );
+        assert!(matches!(
+            CredentialCatalog::load_reference(&vault, original.id()),
+            Err(CredentialError::Revoked)
+        ));
+        vault.revoke(&replacement).unwrap();
+        assert_eq!(
+            vault.resolve(replacement.id()).await,
+            Err(CredentialError::Revoked)
+        );
+    }
+
+    #[test]
+    fn secret_and_reference_serialization_never_contain_secret_material() {
+        let secret = CredentialSecret::new(SENTINEL.to_vec()).unwrap();
+        assert!(!format!("{secret:?}").contains(std::str::from_utf8(SENTINEL).unwrap()));
+        let scope = CredentialScope::new(
+            OWNER.into(),
+            agent_did(),
+            ActionId::try_from("model.invoke".to_owned()).unwrap(),
+            CredentialProviderId::try_from("test-model".to_owned()).unwrap(),
+            HttpsEndpoint::try_from("https://api.example.test/v1/generate").unwrap(),
+            time(NOW - 10),
+            time(NOW + 120),
+        )
+        .unwrap();
+        let vault = FakeVault::new();
+        let reference = CredentialVault::store(
+            &vault,
+            scope,
+            CredentialSecret::new(SENTINEL.to_vec()).unwrap(),
+        )
+        .unwrap();
+        let wire = serde_json::to_string(&reference).unwrap();
+        let id = Uuid::parse_str(&wire[1..wire.len() - 1]).unwrap();
+        let restored = CredentialCatalog::load_reference(&vault, id).unwrap();
+        assert_eq!(restored.id(), reference.id());
+        assert_eq!(restored.scope(), reference.scope());
+        assert!(!wire.contains(std::str::from_utf8(SENTINEL).unwrap()));
+    }
+}

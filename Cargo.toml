@@ -50,6 +50,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # 🔧 优化：引入 v7 feature，支持时间有序的 UUIDv7，对数据库索引更友好
 uuid = { version = "1.10", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+zeroize = "1.8"
 
 # --- 本地存储 ---
 rusqlite = { version = "0.37", features = ["bundled"] }
