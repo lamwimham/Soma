@@ -4,7 +4,7 @@ Soma keeps domain rules in Rust and connects platform and service adapters at th
 
 ## Current crate dependencies
 
-An arrow points from a crate to an internal crate it directly depends on. The three unconnected crates currently have no internal Cargo dependencies.
+An arrow points from a crate to an internal crate it directly depends on.
 
 ```mermaid
 flowchart LR
@@ -12,14 +12,14 @@ flowchart LR
     Infra[agent-infra] --> Core
     Memory[memory-sqlite] --> Core
     DeepSeek[llm-deepseek]
-    SDK[agent-plugin-sdk]
+    Core --> SDK[agent-plugin-sdk]
 ```
 
 All six crates belong to the root workspace. `src-tauri` is a platform scaffold outside that workspace. Shared dependency declarations in the root manifest make versions available to crates. Actual dependency edges come from their individual manifests. [Workspace manifest](../Cargo.toml)
 
 | Module | Responsibility and permitted dependencies |
 | --- | --- |
-| `crates/core` (`agent-core`) | Owns domain identities, task invariants, and ports needed by the application. Keeps dependencies on portable domain utilities and avoids platform or transport types. |
+| `crates/core` (`agent-core`) | Owns domain identities, task invariants, desktop policy, and ports needed by the application. Policy uses the SDK's portable manifest and capability types. Core keeps platform and transport types in adapters. |
 | `crates/app` (`agent-app`) | Owns use cases and workflow coordination. Takes core ports as dependencies and calls them without constructing concrete adapters. |
 | `crates/infra` (`agent-infra`) | Implements storage, provider, runtime, and communication ports. Converts errors and data at the boundary and depends inward on core. |
 | `plugin-sdk/rust-sdk` (`agent-plugin-sdk`) | Owns host and plugin exchange contracts, including manifest schema and compatibility rules. Keeps application internals and platform libraries outside the SDK. |

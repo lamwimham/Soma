@@ -30,7 +30,8 @@
   "reasons": [
     "allowed_by_policy", "approval_required_by_policy", "unknown_action", "policy_unavailable",
     "invalid_policy", "untrusted_subject", "cross_agent_resource", "destination_not_allowed",
-    "data_scope_not_allowed", "plugin_not_allowed", "explicit_deny", "user_operation_required"
+    "data_scope_not_allowed", "plugin_not_allowed", "explicit_deny", "user_operation_required",
+    "action_not_allowed", "policy_revision_mismatch"
   ],
   "errors": [
     "invalid_action_id", "route_mismatch", "invalid_resource", "invalid_destination",

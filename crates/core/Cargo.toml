@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+agent-plugin-sdk = { workspace = true }
 async-trait = { workspace = true }
 # 只引入最基础的数据结构、序列化和错误处理
 serde = { workspace = true }

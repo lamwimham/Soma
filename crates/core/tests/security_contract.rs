@@ -81,6 +81,8 @@ fn preserves_security_wire_values_and_versioned_binding() {
         PluginNotAllowed,
         ExplicitDeny,
         UserOperationRequired,
+        ActionNotAllowed,
+        PolicyRevisionMismatch,
     ];
     let errors = [
         InvalidActionId,
