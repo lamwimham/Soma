@@ -37,6 +37,16 @@ The initial Wasm actions require an exact plugin identity and artifact digest in
 
 Every action needs a matching rule. The optional `deny_actions` list blocks an action across all rules. Catalog L3 actions and actions elevated to L3 can run only through trusted user-operated paths. A missing or invalid document, stale revision, unverified subject, mismatched scope, or unknown action denies execution. The `ActionNotAllowed` and `PolicyRevisionMismatch` reasons serialize as `action_not_allowed` and `policy_revision_mismatch`. Update consumers of policy reasons before exposing the new codes through an external interface. [Core security contract](../crates/core/README.md#security-action-contract)
 
+## L2 approval evidence contract
+
+The host starts an approval only after local policy returns `require_approval` at L2 for the prepared action and its revision. The trusted approval surface reads the operation, destination, resource, data scope, and effect details from that same immutable action. It formats expiry and any labels at display time. A user-initiated send uses the same verification path when it supplies consent for an outbound action.
+
+Challenge version 1 signs the compact JSON tuple `["soma.l2_approval",1,binding,nonce,issued_at,expires_at]`. The binding covers the complete prepared action. The nonce is a new random UUID per challenge. UTC expiry is exclusive. The host supplies a positive challenge lifetime and checks trusted time before and after platform verification. Clock failure, rollback during the observed window, or expiry prevents issuance.
+
+Only the host supplies an `ApprovalVerifier`. That adapter must verify the cryptographic proof, challenge, user verification, and credential association with the action's owner and device. Ordinary UI events may start the interaction. Verified platform evidence is required to complete it. The verifier returns a safe evidence reference or a structured failure. Platform validation is tracked separately. [Desktop approval evidence issue](https://github.com/lamwimham/Soma/issues/24)
+
+Verification consumes the challenge and yields a non-cloneable issuance input with the action binding, evidence reference, nonce, and expiry. The store must atomically finalize the nonce with grant issuance and recheck the current authorization context, revision, and expiry. It owns replay protection across duplicate requests and restarts. Raw evidence stays at the verification boundary. [Atomic grant store issue](https://github.com/lamwimham/Soma/issues/25)
+
 ## Decisions and follow-up
 
 | Decision | Scope and rationale |
