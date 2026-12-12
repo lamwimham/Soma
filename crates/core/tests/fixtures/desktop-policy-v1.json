@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "revision": 7,
+  "deny_actions": ["conversation.save"],
+  "rules": [
+    {"action_id": "conversation.open", "max_data_scope": "agent_private"},
+    {"action_id": "conversation.list", "max_data_scope": "agent_private"},
+    {"action_id": "conversation.save", "max_data_scope": "agent_private"},
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "memory.read", "resource": "memory/shared", "max_data_scope": "public", "risk_floor": "l2"},
+    {"action_id": "memory.read", "resource": "memory/manual", "max_data_scope": "agent_private", "risk_floor": "l3"},
+    {"action_id": "memory.write", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "max_data_scope": "agent_private",
+      "destination": "https://api.example.test/chat",
+      "risk_floor": "l1"
+    },
+    {
+      "action_id": "wasm.memory_read",
+      "max_data_scope": "public",
+      "plugin": {
+        "identity": "example/reader",
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "action_id": "wasm.network_outbound",
+      "max_data_scope": "public",
+      "destination": "https://api.example.test/tasks",
+      "plugin": {
+        "identity": "example/reader",
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "action_id": "mcp.invoke",
+      "destination": "https://api.example.test/mcp",
+      "resource": "servers/test/tools/status",
+      "max_data_scope": "public"
+    }
+  ]
+}

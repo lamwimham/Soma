@@ -29,6 +29,7 @@ dependencies = [
 name = "agent-core"
 version = "0.1.0"
 dependencies = [
+ "agent-plugin-sdk",
  "async-trait",
  "chrono",
  "serde",

@@ -27,6 +27,16 @@ The catalog is an allowlist. The host denies unknown actions, missing policy, an
 | Invoke a Wasm host function or MCP action that changes external state | L2 | The controlled host consumes a fresh grant for the action, target or recipients, resource, and plugin artifact. Check the same data again at the adapter. |
 | Transfer money, sign an agreement, disclose a secret, spawn an arbitrary process, or irreversibly delete critical records | L3 | The policy denies agent execution. The user performs the action directly through a trusted application or system interface. |
 
+## Local policy contract
+
+`LocalPolicy` evaluates a prepared action against a host-loaded JSON document. The host verifies the identity and device for the action's owner, agent, and task, supplies the policy revision when preparing the action, and selects the current policy when evaluating it. The result carries the action binding, decision, reason, and the available risk and policy revision. An allow or approval-required result includes the effective data limit and any required plugin capability. The application uses a decision only with its bound action and current revision. Bump the revision every time policy content changes.
+
+The code's desktop catalog defines the baseline. Policy schema version `1` requires a nonzero `revision` and a list of `rules`. Each rule specifies an `action_id` and a `max_data_scope` of `public`, `agent_private`, or `sensitive`, in that order. An omitted `destination` matches a local action. An HTTPS destination matches the exact normalized endpoint. An optional `resource` limits the rule to an exact agent-scoped reference. MCP rules require an explicit server/tool reference and an HTTPS endpoint. The v1 catalog classifies HTTP MCP calls as L2. The M3 transport work must define how configured stdio servers enter policy. [Policy fixture](../crates/core/tests/fixtures/desktop-policy-v1.json)
+
+The initial Wasm actions require an exact plugin identity and artifact digest in the rule. The host provides the SDK manifest associated with the verified artifact. The evaluator checks the Wasm runtime and the action's required capability, then enforces the policy rule. An optional `risk_floor` raises the risk for a matching rule. Where multiple rules match, the result uses the highest risk floor and the narrowest data limit.
+
+Every action needs a matching rule. The optional `deny_actions` list blocks an action across all rules. Catalog L3 actions and actions elevated to L3 can run only through trusted user-operated paths. A missing or invalid document, stale revision, unverified subject, mismatched scope, or unknown action denies execution. The `ActionNotAllowed` and `PolicyRevisionMismatch` reasons serialize as `action_not_allowed` and `policy_revision_mismatch`. Update consumers of policy reasons before exposing the new codes through an external interface. [Core security contract](../crates/core/README.md#security-action-contract)
+
 ## Decisions and follow-up
 
 | Decision | Scope and rationale |

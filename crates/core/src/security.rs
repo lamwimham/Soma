@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use crate::identity::{AgentDid, DeviceId, TaskId, UserId};
 
+pub mod policy;
+
 pub const ACTION_BINDING_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, Serialize, Deserialize)]
@@ -84,7 +86,7 @@ pub struct ActionContext {
     pub attempt_id: Uuid,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataScope {
     Public,
@@ -315,4 +317,6 @@ pub enum PolicyReason {
     PluginNotAllowed,
     ExplicitDeny,
     UserOperationRequired,
+    ActionNotAllowed,
+    PolicyRevisionMismatch,
 }
