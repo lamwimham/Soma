@@ -51,6 +51,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.10", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 
+# --- 本地存储 ---
+rusqlite = { version = "0.37", features = ["bundled"] }
+
 # --- 插件与沙箱 ---
 wasmtime = "28.0"
 # 🔧 新增：wasmtime-wasi 必须与 wasmtime 同号发布，提供 WASI p2 文件/网络能力
