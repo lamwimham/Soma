@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::identity::{AgentDid, DeviceId, TaskId, UserId};
 
 pub mod approval;
+pub mod grants;
 pub mod policy;
 
 pub const ACTION_BINDING_VERSION: u8 = 1;

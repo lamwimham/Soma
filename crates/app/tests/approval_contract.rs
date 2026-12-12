@@ -89,9 +89,10 @@ async fn verified_evidence_yields_a_bound_grant_issuance_input() {
         wire,
         json!([
             "soma.l2_approval",
-            1,
+            2,
             action.binding(),
             nonce,
+            1,
             "2026-01-02T03:04:05Z",
             "2026-01-02T03:05:35Z"
         ])
@@ -166,6 +167,10 @@ async fn changed_action_or_policy_cannot_reuse_approval() {
     assert_eq!(
         service.start(&original, &policy, TimeDelta::zero()).err(),
         Some(ApprovalError::InvalidLifetime)
+    );
+    assert_eq!(
+        ApprovalChallenge::new_with_uses(&original, &policy, start_time(), LIFETIME, 0).err(),
+        Some(ApprovalError::InvalidUseCount)
     );
 }
 

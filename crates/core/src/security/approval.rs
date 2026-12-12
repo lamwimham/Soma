@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::policy::{PolicyEvaluation, RiskLevel};
 use super::{ActionBinding, PolicyDecision, PreparedAction};
 
-const CHALLENGE_VERSION: u8 = 1;
+const CHALLENGE_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -16,6 +16,8 @@ pub enum ApprovalError {
     IneligibleAction,
     #[error("approval lifetime is invalid")]
     InvalidLifetime,
+    #[error("approval use count must be positive")]
+    InvalidUseCount,
     #[error("approval no longer matches the prepared action")]
     ActionChanged,
     #[error("approval time is unavailable or moved backwards")]
@@ -70,6 +72,7 @@ pub struct ApprovalChallenge<'a> {
     nonce: Uuid,
     issued_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
+    max_uses: u8,
 }
 
 impl<'a> ApprovalChallenge<'a> {
@@ -79,7 +82,20 @@ impl<'a> ApprovalChallenge<'a> {
         issued_at: DateTime<Utc>,
         lifetime: TimeDelta,
     ) -> Result<Self, ApprovalError> {
+        Self::new_with_uses(action, policy, issued_at, lifetime, 1)
+    }
+
+    pub fn new_with_uses(
+        action: &'a PreparedAction,
+        policy: &PolicyEvaluation,
+        issued_at: DateTime<Utc>,
+        lifetime: TimeDelta,
+        max_uses: u8,
+    ) -> Result<Self, ApprovalError> {
         check_policy(action, policy)?;
+        if max_uses == 0 {
+            return Err(ApprovalError::InvalidUseCount);
+        }
         let expires_at = issued_at
             .checked_add_signed(lifetime)
             .filter(|expiry| *expiry > issued_at)
@@ -89,6 +105,7 @@ impl<'a> ApprovalChallenge<'a> {
             nonce: Uuid::new_v4(),
             issued_at,
             expires_at,
+            max_uses,
         })
     }
 
@@ -101,8 +118,16 @@ impl<'a> ApprovalChallenge<'a> {
         self.nonce
     }
 
+    pub fn version(&self) -> u8 {
+        CHALLENGE_VERSION
+    }
+
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
+    }
+
+    pub fn max_uses(&self) -> u8 {
+        self.max_uses
     }
 
     pub fn signing_bytes(&self) -> Result<Vec<u8>, ApprovalError> {
@@ -112,6 +137,7 @@ impl<'a> ApprovalChallenge<'a> {
             CHALLENGE_VERSION,
             self.action.binding(),
             self.nonce,
+            self.max_uses,
             self.issued_at,
             self.expires_at,
         ))
@@ -136,11 +162,13 @@ impl<'a> ApprovalChallenge<'a> {
         }
         let evidence_id = verifier.verify(&self, evidence).await?;
         // 平台验证可能跨过到期时间。时钟失败或回退时拒绝交接。
-        self.check_time(&clock, started_at)?;
+        let verified_at = self.check_time(&clock, started_at)?;
         Ok(VerifiedApproval {
             nonce: self.nonce,
             evidence_id,
+            verified_at,
             expires_at: self.expires_at,
+            max_uses: self.max_uses,
             binding: self.action.binding().clone(),
         })
     }
@@ -160,7 +188,10 @@ impl<'a> ApprovalChallenge<'a> {
     }
 }
 
-fn check_policy(action: &PreparedAction, policy: &PolicyEvaluation) -> Result<(), ApprovalError> {
+pub(super) fn check_policy(
+    action: &PreparedAction,
+    policy: &PolicyEvaluation,
+) -> Result<(), ApprovalError> {
     if policy.binding() != action.binding()
         || policy.policy_revision() != Some(action.facts().policy_revision)
         || policy.risk() != Some(RiskLevel::L2)
@@ -175,7 +206,9 @@ fn check_policy(action: &PreparedAction, policy: &PolicyEvaluation) -> Result<()
 pub struct VerifiedApproval {
     nonce: Uuid,
     evidence_id: Uuid,
+    verified_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
+    max_uses: u8,
     binding: ActionBinding,
 }
 
@@ -188,8 +221,16 @@ impl VerifiedApproval {
         self.evidence_id
     }
 
+    pub fn verified_at(&self) -> DateTime<Utc> {
+        self.verified_at
+    }
+
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
+    }
+
+    pub fn max_uses(&self) -> u8 {
+        self.max_uses
     }
 
     pub fn binding(&self) -> &ActionBinding {

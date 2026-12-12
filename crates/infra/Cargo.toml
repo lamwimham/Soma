@@ -17,3 +17,11 @@ tracing = { workspace = true }
 
 # 3. 引入具体技术栈 (例如 Wasm 沙箱)
 wasmtime = { workspace = true }
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+agent-plugin-sdk = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
