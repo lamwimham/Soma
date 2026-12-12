@@ -250,6 +250,17 @@ fn overlapping_rules_raise_risk_and_explicit_denial_takes_precedence() {
     document["rules"].as_array_mut().unwrap().reverse();
     let reversed = LocalPolicy::load(Some(&document.to_string()));
     assert_eq!(reversed.evaluate(&action, VERIFIED, None), result);
+
+    let mut private = facts("memory.read");
+    resource(&mut private, "memory/shared");
+    private.target.data_scope = DataScope::AgentPrivate;
+    let private = prepare(private);
+    for candidate in [&policy, &reversed] {
+        let result = candidate.evaluate(&private, VERIFIED, None);
+        assert_eq!(result.decision(), PolicyDecision::Deny);
+        assert_eq!(result.reason(), PolicyReason::DataScopeNotAllowed);
+    }
+
     document["deny_actions"] = json!(["memory.read"]);
     let deny = LocalPolicy::load(Some(&document.to_string()));
     assert_eq!(

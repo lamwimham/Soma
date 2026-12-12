@@ -258,22 +258,19 @@ impl LoadedPolicy {
                 continue;
             }
             if rule.plugin != facts.target.plugin {
-                if reason != PolicyReason::DataScopeNotAllowed {
-                    reason = PolicyReason::PluginNotAllowed;
-                }
+                reason = PolicyReason::PluginNotAllowed;
                 continue;
             }
-            if facts.target.data_scope > rule.max_data_scope {
-                reason = PolicyReason::DataScopeNotAllowed;
-                continue;
-            }
-            // 多条规则匹配时，采用最高风险下限与最窄的数据范围。
+            // 先合并同一目标的规则，再检查数据范围，避免宽泛规则绕过较窄的限制。
             matched_risk = matched_risk.max(rule.risk_floor.unwrap_or(risk));
             data_limit = Some(
                 data_limit.map_or(rule.max_data_scope, |limit| limit.min(rule.max_data_scope)),
             );
         }
         let limit = data_limit.ok_or(reason)?;
+        if facts.target.data_scope > limit {
+            return Err(PolicyReason::DataScopeNotAllowed);
+        }
         Ok((
             matched_risk,
             PolicyConstraints {
