@@ -1,3 +1,4 @@
+pub mod credentials;
 pub mod identity;
 pub mod memory;
 pub mod model;

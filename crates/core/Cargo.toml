@@ -16,3 +16,4 @@ url = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
+zeroize = { workspace = true }

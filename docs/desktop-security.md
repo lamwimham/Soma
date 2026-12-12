@@ -51,6 +51,14 @@ The issuance input carries a bounded use count. A normal L2 request uses one. A 
 
 The local grant adapter uses SQLite WAL, full synchronous durability, and immediate transactions. Its schema version is independent from application tables. Policy revision increases monotonically. Every operation persists the last observed UTC time. A backwards or unavailable clock denies the operation, including after a process restart. Each successful use records the bound attempt and use number in the same transaction as the decrement. A SQLite busy, disk, or statement error maps to `storage_unavailable`; callers never dispatch an action after a failed consume. Local grant, device, and artifact revocations persist and apply to outstanding records.
 
+## Credential vault and authorized outbound boundary
+
+`CredentialReference` is an opaque UUID in serialized user configuration. The host restores its owner, agent, action, provider, exact HTTPS destination, and validity interval by resolving that UUID through the trusted credential catalog. A caller-supplied UUID cannot provide trusted scope metadata. The agent, model, plugin, and ordinary application workflow receive references only. User-operated host settings call the vault port to add, atomically replace, or revoke a credential. Core has no credential lookup operation that returns secret bytes.
+
+The application routes a prepared outbound action and its L2 grant through `CredentialProxy`. The trusted infrastructure boundary verifies the current action policy and atomically consumes the grant before checking the credential catalog or resolving secret material. The catalog holds only scope and revocation metadata. The separate secret vault is not queried for denied, expired, mismatched, or catalog-revoked references. Before sending, the boundary rechecks catalog state and expiry in case the secret-store read took time. It binds the prepared action to the same credential reference, owner, agent, provider resource, action, exact endpoint, and lifetime. Missing, revoked, or unavailable credentials fail with structured codes that omit provider diagnostics and secret values. Failed credential retrieval consumes the single-use authorization and requires a new approval before retry.
+
+The secret exists only as a zeroized value in the trusted connector and an authorization header for one request. The HTTP transport disables redirects and cannot change the destination after authorization. A 3xx response is denied without a follow-up request. The response type has no serialization contract or secret-bearing debug output, and the boundary removes an echoed token before returning the provider body. Credential material never enters model input, plugin calls, grant records, action logs, or audit events. Platform-protected vault implementations and provider-specific connectors are M2 integrations.
+
 ## Decisions and follow-up
 
 | Decision | Scope and rationale |
