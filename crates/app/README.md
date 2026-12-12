@@ -11,3 +11,5 @@ The first conversation workflow calls `generate_reply` using an injected `agent_
 | `credential_unavailable` | Omitted |
 
 Treat these JSON shapes, role names, and error codes as compatibility boundaries. Preserve them for existing callers and add compatibility coverage before changing the contract. UI copy is localized using codes and safe structured details. Transport status text, secrets, and provider payloads remain outside the error.
+
+The application memory service accepts an injected `MemoryStore`. It performs explicit capture, agent-scoped search, inspection, and deletion. It does not promote ordinary prompts, model responses, Skill content, or tool results to durable memory without an explicit provenance decision. See [`docs/memory-contract.md`](../../docs/memory-contract.md).
