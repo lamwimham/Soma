@@ -1,0 +1,45 @@
+{
+  "proposal": {"action_id": "model.invoke"},
+  "facts": {
+    "action_id": "model.invoke",
+    "context": {
+      "owner": "01890f15-a00f-7d14-8259-b40d66bf9512",
+      "agent_did": "did:web:agent.example:users:alex",
+      "device": "01890f15-a00f-7d14-8259-b40d66bf9513",
+      "task": "01890f15-a00f-7d14-8259-b40d66bf9514",
+      "request_id": "01890f15-a00f-7d14-8259-b40d66bf9515",
+      "attempt_id": "01890f15-a00f-7d14-8259-b40d66bf9516"
+    },
+    "target": {
+      "resource": {"agent_did": "did:web:agent.example:users:alex", "reference": "conversation/one"},
+      "data_scope": "agent_private",
+      "destination": {"kind": "https", "endpoint": "https://api.example.test/chat"},
+      "plugin": {
+        "identity": "example.model",
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "policy_revision": 7
+  },
+  "parameters": {"context": {"model": "model-1", "stream": false}, "messages": ["first", "second"]},
+  "binding": {
+    "version": 1,
+    "sha256": "e46f3ae8312f7ad0ee18e0d257aa7adc0be20dedbb4a158eeb8a587f3250846b"
+  },
+  "decisions": ["allow", "require_approval", "deny"],
+  "reasons": [
+    "allowed_by_policy", "approval_required_by_policy", "unknown_action", "policy_unavailable",
+    "invalid_policy", "untrusted_subject", "cross_agent_resource", "destination_not_allowed",
+    "data_scope_not_allowed", "plugin_not_allowed", "explicit_deny", "user_operation_required"
+  ],
+  "errors": [
+    "invalid_action_id", "route_mismatch", "invalid_resource", "invalid_destination",
+    "invalid_plugin", "invalid_parameters", "encoding_failed"
+  ],
+  "local_target": {
+    "resource": {"agent_did": "did:web:agent.example:users:alex", "reference": "conversation/one"},
+    "data_scope": "public",
+    "destination": {"kind": "local"},
+    "plugin": null
+  }
+}
