@@ -1,0 +1,525 @@
+use std::str::FromStr;
+
+use agent_core::conversation::{
+    Admission, ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError,
+    Execution, ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, TurnInput, TurnUpdate,
+    MAX_HISTORY_PAGE,
+};
+use agent_core::identity::ExecutionId;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Params, Row, TransactionBehavior};
+use uuid::Uuid;
+
+use super::{conversation_unavailable, SqliteAgentStore};
+
+type StoreError = ConversationStoreError;
+
+#[async_trait]
+impl ConversationStore for SqliteAgentStore {
+    async fn admit(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        now: DateTime<Utc>,
+    ) -> Result<Admission, StoreError> {
+        if matches!(&input, TurnInput::UserMessage(text) if text.trim().is_empty()) {
+            return Err(StoreError::InvalidInput);
+        }
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            write(connection, |tx| admit(tx, &scope, request_id, &input, now))
+        })
+        .await
+    }
+
+    async fn latest_execution(&self, scope: &ConversationScope) -> Result<Execution, StoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            latest(connection, &Keys::from(&scope))?.ok_or(StoreError::NotFound)
+        })
+        .await
+    }
+
+    async fn commit(
+        &self,
+        scope: &ConversationScope,
+        execution_id: ExecutionId,
+        expected_revision: u32,
+        update: TurnUpdate,
+        now: DateTime<Utc>,
+    ) -> Result<Execution, StoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            write(connection, |tx| {
+                commit(tx, &scope, execution_id, expected_revision, update, now)
+            })
+        })
+        .await
+    }
+
+    async fn history(
+        &self,
+        scope: &ConversationScope,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, StoreError> {
+        if !(1..=MAX_HISTORY_PAGE).contains(&limit) {
+            return Err(StoreError::InvalidInput);
+        }
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            let last = before.map_or(i64::MAX, |id| id.saturating_sub(1));
+            history(connection, &Keys::from(&scope), last, limit)
+        })
+        .await
+    }
+}
+
+fn unavailable() -> StoreError {
+    StoreError::Unavailable
+}
+
+fn write<T>(
+    connection: &mut Connection,
+    operation: impl FnOnce(&Connection) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(conversation_unavailable)?;
+    let output = operation(&tx)?;
+    tx.commit().map_err(conversation_unavailable)?;
+    Ok(output)
+}
+
+struct Keys<'a> {
+    agent: &'a str,
+    conversation: String,
+}
+
+impl<'a> From<&'a ConversationScope> for Keys<'a> {
+    fn from(scope: &'a ConversationScope) -> Self {
+        Self {
+            agent: scope.agent_did.as_str(),
+            conversation: Uuid::from(scope.conversation_id).to_string(),
+        }
+    }
+}
+
+fn admit(
+    tx: &Connection,
+    scope: &ConversationScope,
+    request_id: Uuid,
+    input: &TurnInput,
+    now: DateTime<Utc>,
+) -> Result<Admission, StoreError> {
+    let keys = &Keys::from(scope);
+    let agent = keys.agent;
+    let conversation = &keys.conversation;
+    let request = request_id.to_string();
+    let existing = tx
+        .query_row(
+            "SELECT conversation_id FROM executions WHERE agent_did = ?1 AND request_id = ?2",
+            params![agent, request],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(conversation_unavailable)?;
+    if let Some(existing_conversation) = existing {
+        if existing_conversation != *conversation {
+            return Err(StoreError::RequestConflict);
+        }
+        let execution = find_execution(
+            tx,
+            "WHERE e.agent_did = ?1 AND e.request_id = ?2",
+            params![agent, request],
+        )?
+        .ok_or(StoreError::Unavailable)?;
+        return if matches_input(tx, keys, &execution, input)? {
+            Ok(Admission::Existing(execution))
+        } else {
+            Err(StoreError::RequestConflict)
+        };
+    }
+
+    let previous = latest(tx, keys)?;
+    if previous
+        .as_ref()
+        .is_some_and(|execution| execution.state == ExecutionState::Running)
+    {
+        return Err(StoreError::ActiveExecution);
+    }
+    let execution_id = Uuid::now_v7();
+    let execution_key = execution_id.to_string();
+    let created_at = now.to_rfc3339();
+    let (task, input_message_id, previous_execution_id) = match input {
+        TurnInput::UserMessage(text) => {
+            tx.execute(
+                "INSERT INTO conversations (agent_did, conversation_id, started_at)
+                 VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+                params![agent, conversation, created_at],
+            )
+            .map_err(conversation_unavailable)?;
+            let message_id =
+                insert_message(tx, keys, &execution_key, "user", Some(text), &created_at)?;
+            let task = Uuid::now_v7();
+            tx.execute(
+                "INSERT INTO tasks (agent_did, conversation_id, task_id, input_message_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![agent, conversation, task.to_string(), message_id],
+            )
+            .map_err(conversation_unavailable)?;
+            (task, message_id, None)
+        }
+        TurnInput::Retry(id) => {
+            let execution = previous
+                .filter(|execution| {
+                    execution.execution_id == *id
+                        && matches!(
+                            execution.state,
+                            ExecutionState::Stopped(
+                                ExecutionStop::Interrupted | ExecutionStop::Failed
+                            )
+                        )
+                })
+                .ok_or(StoreError::InvalidRetry)?;
+            (
+                Uuid::from(execution.task_id),
+                execution.input_message_id,
+                Some(*id),
+            )
+        }
+    };
+
+    tx.execute(
+        "INSERT INTO executions
+            (agent_did, conversation_id, execution_id, task_id, request_id, previous_execution_id,
+             revision, state, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 'running', ?7)",
+        params![
+            agent,
+            conversation,
+            execution_key,
+            task.to_string(),
+            request,
+            previous_execution_id.map(|id| Uuid::from(id).to_string()),
+            created_at,
+        ],
+    )
+    .map_err(conversation_unavailable)?;
+    Ok(Admission::Started(Execution {
+        execution_id: execution_id.into(),
+        task_id: task.into(),
+        request_id,
+        input_message_id,
+        previous_execution_id,
+        revision: 0,
+        state: ExecutionState::Running,
+        started_at: now,
+        ended_at: None,
+    }))
+}
+
+fn matches_input(
+    connection: &Connection,
+    keys: &Keys<'_>,
+    execution: &Execution,
+    input: &TurnInput,
+) -> Result<bool, StoreError> {
+    match input {
+        TurnInput::Retry(id) => Ok(execution.previous_execution_id == Some(*id)),
+        TurnInput::UserMessage(_) if execution.previous_execution_id.is_some() => Ok(false),
+        TurnInput::UserMessage(text) => connection
+            .query_row(
+                "SELECT text = ?4 FROM conversation_messages
+                 WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id = ?3",
+                params![
+                    keys.agent,
+                    keys.conversation,
+                    execution.input_message_id,
+                    text
+                ],
+                |row| row.get(0),
+            )
+            .map_err(conversation_unavailable),
+    }
+}
+
+fn latest(connection: &Connection, keys: &Keys<'_>) -> Result<Option<Execution>, StoreError> {
+    find_execution(
+        connection,
+        "WHERE e.agent_did = ?1 AND e.conversation_id = ?2 ORDER BY e.seq DESC LIMIT 1",
+        params![keys.agent, keys.conversation],
+    )
+}
+
+fn find_execution(
+    connection: &Connection,
+    filter: &str,
+    values: impl Params,
+) -> Result<Option<Execution>, StoreError> {
+    let sql = format!(
+        "SELECT e.execution_id, e.task_id, e.request_id, t.input_message_id, e.previous_execution_id,
+                e.revision, e.state, e.started_at, e.ended_at
+         FROM executions e JOIN tasks t USING (agent_did, conversation_id, task_id) {filter}"
+    );
+    connection
+        .prepare_cached(&sql)
+        .and_then(|mut stmt| stmt.query_row(values, read_execution).optional())
+        .map_err(conversation_unavailable)
+}
+
+fn read_execution(row: &Row<'_>) -> rusqlite::Result<Execution> {
+    let previous: Option<String> = row.get(4)?;
+    let ended_at: Option<String> = row.get(8)?;
+    Ok(Execution {
+        execution_id: parse::<Uuid>(row.get(0)?)?.into(),
+        task_id: parse::<Uuid>(row.get(1)?)?.into(),
+        request_id: parse(row.get(2)?)?,
+        input_message_id: row.get(3)?,
+        previous_execution_id: previous.map(parse::<Uuid>).transpose()?.map(Into::into),
+        revision: row.get(5)?,
+        state: match row.get::<_, String>(6)?.as_str() {
+            "running" => ExecutionState::Running,
+            "completed" => ExecutionState::Completed,
+            "failed" => ExecutionState::Stopped(ExecutionStop::Failed),
+            "cancelled" => ExecutionState::Stopped(ExecutionStop::Cancelled),
+            "timed_out" => ExecutionState::Stopped(ExecutionStop::TimedOut),
+            "interrupted" => ExecutionState::Stopped(ExecutionStop::Interrupted),
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+        started_at: parse(row.get(7)?)?,
+        ended_at: ended_at.map(parse).transpose()?,
+    })
+}
+
+fn parse<T: FromStr>(text: String) -> rusqlite::Result<T> {
+    text.parse().map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn commit(
+    tx: &Connection,
+    scope: &ConversationScope,
+    id: ExecutionId,
+    revision: u32,
+    update: TurnUpdate,
+    now: DateTime<Utc>,
+) -> Result<Execution, StoreError> {
+    let keys = &Keys::from(scope);
+    let agent = keys.agent;
+    let conversation = &keys.conversation;
+    let execution_key = Uuid::from(id).to_string();
+    let mut execution = find_execution(
+        tx,
+        "WHERE e.agent_did = ?1 AND e.conversation_id = ?2 AND e.execution_id = ?3",
+        params![agent, conversation, execution_key],
+    )?
+    .ok_or(StoreError::NotFound)?;
+    if execution.state != ExecutionState::Running || execution.revision != revision {
+        return Err(StoreError::StaleExecution);
+    }
+    let created_at = now.to_rfc3339();
+    let (state, key) = match update {
+        TurnUpdate::ToolStep {
+            assistant_text,
+            calls,
+        } => {
+            if calls.is_empty()
+                || calls.iter().any(|call| {
+                    call.call_id.trim().is_empty()
+                        || call.name.trim().is_empty()
+                        || !call.arguments.is_object()
+                })
+            {
+                return Err(StoreError::InvalidInput);
+            }
+            let message_id = insert_message(
+                tx,
+                keys,
+                &execution_key,
+                "assistant",
+                assistant_text.as_deref(),
+                &created_at,
+            )?;
+            insert_calls(tx, keys, &execution_key, message_id, calls)?;
+            (ExecutionState::Running, "running")
+        }
+        TurnUpdate::Complete { reply } => {
+            if reply.trim().is_empty() {
+                return Err(StoreError::InvalidInput);
+            }
+            insert_message(
+                tx,
+                keys,
+                &execution_key,
+                "assistant",
+                Some(&reply),
+                &created_at,
+            )?;
+            (ExecutionState::Completed, "completed")
+        }
+        TurnUpdate::Stop(reason) => {
+            let key = match reason {
+                ExecutionStop::Failed => "failed",
+                ExecutionStop::Cancelled => "cancelled",
+                ExecutionStop::TimedOut => "timed_out",
+                ExecutionStop::Interrupted => "interrupted",
+            };
+            (ExecutionState::Stopped(reason), key)
+        }
+    };
+
+    let ended_at = (state != ExecutionState::Running).then_some(now);
+    execution.revision = revision.checked_add(1).ok_or(StoreError::InvalidInput)?;
+    tx.execute(
+        "UPDATE executions SET state = ?4, revision = ?5, ended_at = ?6
+         WHERE agent_did = ?1 AND conversation_id = ?2 AND execution_id = ?3",
+        params![
+            agent,
+            conversation,
+            execution_key,
+            key,
+            execution.revision,
+            ended_at.map(|time| time.to_rfc3339()),
+        ],
+    )
+    .map_err(conversation_unavailable)?;
+    execution.state = state;
+    execution.ended_at = ended_at;
+    Ok(execution)
+}
+
+fn insert_message(
+    connection: &Connection,
+    keys: &Keys<'_>,
+    execution: &str,
+    role: &str,
+    text: Option<&str>,
+    created_at: &str,
+) -> Result<i64, StoreError> {
+    connection
+        .query_row(
+            "INSERT INTO conversation_messages
+                 (agent_did, conversation_id, execution_id, role, text, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             RETURNING message_id",
+            params![
+                keys.agent,
+                keys.conversation,
+                execution,
+                role,
+                text,
+                created_at
+            ],
+            |row| row.get(0),
+        )
+        .map_err(conversation_unavailable)
+}
+
+fn insert_calls(
+    connection: &Connection,
+    keys: &Keys<'_>,
+    execution: &str,
+    message_id: i64,
+    calls: Vec<ToolCallRecord>,
+) -> Result<(), StoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "INSERT INTO tool_calls
+                 (agent_did, conversation_id, execution_id, message_id, position,
+                  call_id, tool_name, arguments, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT (agent_did, conversation_id, execution_id, call_id) DO NOTHING",
+        )
+        .map_err(conversation_unavailable)?;
+    for (position, call) in calls.into_iter().enumerate() {
+        let outcome = serde_json::to_string(&call.outcome).map_err(conversation_unavailable)?;
+        let changed = statement
+            .execute(params![
+                keys.agent,
+                keys.conversation,
+                execution,
+                message_id,
+                position,
+                call.call_id,
+                call.name,
+                call.arguments.to_string(),
+                outcome,
+            ])
+            .map_err(conversation_unavailable)?;
+        if changed == 0 {
+            return Err(StoreError::InvalidInput);
+        }
+    }
+    Ok(())
+}
+
+fn history(
+    connection: &Connection,
+    keys: &Keys<'_>,
+    last_message: i64,
+    limit: u32,
+) -> Result<Vec<ConversationMessage>, StoreError> {
+    // 先分页消息，再关联工具结果，避免跨页截断同一条消息中的调用批次。
+    let mut stmt = connection
+        .prepare_cached(
+            "WITH page AS (
+                SELECT * FROM conversation_messages
+                WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id <= ?3
+                ORDER BY message_id DESC LIMIT ?4
+             )
+             SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at,
+                    c.call_id, c.tool_name, c.arguments, c.outcome
+             FROM page p LEFT JOIN tool_calls c USING (agent_did, conversation_id, message_id)
+             ORDER BY p.message_id, c.position",
+        )
+        .map_err(conversation_unavailable)?;
+    let mut rows = stmt
+        .query(params![keys.agent, keys.conversation, last_message, limit])
+        .map_err(conversation_unavailable)?;
+
+    let mut messages = Vec::<ConversationMessage>::new();
+    while let Some(row) = rows.next().map_err(conversation_unavailable)? {
+        let message_id = row.get(0).map_err(conversation_unavailable)?;
+        if messages
+            .last()
+            .is_none_or(|message| message.message_id != message_id)
+        {
+            messages.push(read_message(row, message_id).map_err(conversation_unavailable)?);
+        }
+        if let Some(call_id) = row.get(5).map_err(conversation_unavailable)? {
+            let Some(MessageBody::Assistant { tool_calls, .. }) =
+                messages.last_mut().map(|message| &mut message.body)
+            else {
+                return Err(StoreError::Unavailable);
+            };
+            let arguments: String = row.get(7).map_err(conversation_unavailable)?;
+            let outcome: String = row.get(8).map_err(conversation_unavailable)?;
+            tool_calls.push(ToolCallRecord {
+                call_id,
+                name: row.get(6).map_err(conversation_unavailable)?,
+                arguments: serde_json::from_str(&arguments).map_err(conversation_unavailable)?,
+                outcome: serde_json::from_str(&outcome).map_err(conversation_unavailable)?,
+            });
+        }
+    }
+    Ok(messages)
+}
+
+fn read_message(row: &Row<'_>, message_id: i64) -> rusqlite::Result<ConversationMessage> {
+    let body = match row.get::<_, String>(2)?.as_str() {
+        "user" => MessageBody::User(row.get(3)?),
+        "assistant" => MessageBody::Assistant {
+            text: row.get(3)?,
+            tool_calls: Vec::new(),
+        },
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(ConversationMessage {
+        message_id,
+        execution_id: parse::<Uuid>(row.get(1)?)?.into(),
+        body,
+        created_at: parse(row.get(4)?)?,
+    })
+}

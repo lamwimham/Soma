@@ -1,0 +1,505 @@
+use std::path::{Path, PathBuf};
+
+use agent_app::memory::MemoryService;
+use agent_core::conversation::{
+    Admission, ConversationScope, ConversationStore, ConversationStoreError as StoreError,
+    Execution, ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
+    TurnUpdate, MAX_HISTORY_PAGE,
+};
+use agent_core::memory::{
+    MemoryId, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError, MemoryStore,
+    MemoryStoreError,
+};
+use agent_infra::local::SqliteAgentStore;
+use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::Connection;
+use serde_json::json;
+use uuid::Uuid;
+
+struct Database(PathBuf);
+
+impl Database {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("soma-local-test-{}", Uuid::now_v7()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("agent.db")
+    }
+
+    fn open(&self) -> SqliteAgentStore {
+        SqliteAgentStore::open(&self.path()).unwrap()
+    }
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000, 987_654_321).unwrap()
+}
+
+fn scope() -> ConversationScope {
+    ConversationScope {
+        agent_did: "did:example:agent".to_owned().try_into().unwrap(),
+        conversation_id: Uuid::now_v7().into(),
+    }
+}
+
+fn message() -> TurnInput {
+    TurnInput::UserMessage("What is the saved preference?".into())
+}
+
+async fn start(store: &dyn ConversationStore, scope: &ConversationScope) -> Execution {
+    match store
+        .admit(scope, Uuid::now_v7(), message(), now())
+        .await
+        .unwrap()
+    {
+        Admission::Started(execution) => execution,
+        Admission::Existing(_) => panic!("fresh request should start"),
+    }
+}
+
+fn tool_step(ids: &[&str]) -> TurnUpdate {
+    TurnUpdate::ToolStep {
+        assistant_text: Some("I'll look that up.".into()),
+        calls: ids
+            .iter()
+            .map(|id| ToolCallRecord {
+                call_id: (*id).into(),
+                name: "memory_search".into(),
+                arguments: json!({"query": "preference"}),
+                outcome: ToolOutcome::Result {
+                    value: json!({"source": "message:4"}),
+                },
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admission_is_atomic_across_connections_and_idempotent_after_restart() {
+    let db = Database::new();
+    let first = db.open();
+    let second = db.open();
+    let scope = scope();
+    let identifier = Uuid::now_v7();
+    let (one, two) = tokio::join!(
+        first.admit(&scope, identifier, message(), now()),
+        second.admit(&scope, identifier, message(), now()),
+    );
+    let ((Ok(Admission::Started(execution)), Ok(Admission::Existing(same)))
+    | (Ok(Admission::Existing(same)), Ok(Admission::Started(execution)))) = (one, two)
+    else {
+        panic!("exactly one new execution is required");
+    };
+    assert_eq!(same, execution);
+    assert_eq!(first.history(&scope, None, 10).await.unwrap().len(), 1);
+
+    let independent = ConversationScope {
+        conversation_id: Uuid::now_v7().into(),
+        ..scope.clone()
+    };
+    assert_ne!(
+        start(&second, &independent).await.execution_id,
+        execution.execution_id
+    );
+    assert_eq!(
+        second.admit(&scope, Uuid::now_v7(), message(), now()).await,
+        Err(StoreError::ActiveExecution)
+    );
+    assert_eq!(
+        second
+            .admit(&independent, identifier, message(), now())
+            .await,
+        Err(StoreError::RequestConflict)
+    );
+    assert_eq!(
+        second
+            .admit(
+                &scope,
+                identifier,
+                TurnInput::UserMessage("other".into()),
+                now()
+            )
+            .await,
+        Err(StoreError::RequestConflict)
+    );
+
+    let contested = ConversationScope {
+        conversation_id: Uuid::now_v7().into(),
+        ..scope.clone()
+    };
+    let (one, two) = tokio::join!(
+        first.admit(&contested, Uuid::now_v7(), message(), now()),
+        second.admit(&contested, Uuid::now_v7(), message(), now()),
+    );
+    assert!(matches!(
+        (one, two),
+        (Ok(Admission::Started(_)), Err(StoreError::ActiveExecution))
+            | (Err(StoreError::ActiveExecution), Ok(Admission::Started(_)))
+    ));
+
+    drop((first, second));
+    let reopened = db.open();
+    assert_eq!(reopened.latest_execution(&scope).await.unwrap(), execution);
+    assert_eq!(
+        reopened.admit(&scope, identifier, message(), now()).await,
+        Ok(Admission::Existing(execution))
+    );
+}
+
+#[tokio::test]
+async fn recovery_returns_only_committed_scoped_steps_and_retry_fences_stale_updates() {
+    let db = Database::new();
+    let initial = db.open();
+    let scope = scope();
+    let first = start(&initial, &scope).await;
+    let update = tool_step(&["model-call-2", "model-call-1"]);
+    let checkpoint = initial
+        .commit(&scope, first.execution_id, 0, update.clone(), now())
+        .await
+        .unwrap();
+    assert_eq!(checkpoint.revision, 1);
+
+    assert_eq!(
+        initial
+            .commit(
+                &scope,
+                first.execution_id,
+                1,
+                tool_step(&["new-call", "model-call-1"]),
+                now()
+            )
+            .await,
+        Err(StoreError::InvalidInput)
+    );
+    assert_eq!(initial.latest_execution(&scope).await.unwrap(), checkpoint);
+    drop(initial);
+
+    let reopened = db.open();
+    assert_eq!(reopened.latest_execution(&scope).await.unwrap(), checkpoint);
+    let page = reopened.history(&scope, None, 1).await.unwrap();
+    let TurnUpdate::ToolStep {
+        assistant_text,
+        calls,
+    } = update
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        page[0].body,
+        MessageBody::Assistant {
+            text: assistant_text,
+            tool_calls: calls
+        }
+    );
+    let earlier = reopened
+        .history(&scope, Some(page[0].message_id), 1)
+        .await
+        .unwrap();
+    assert_eq!(earlier[0].message_id, first.input_message_id);
+    assert!(matches!(earlier[0].body, MessageBody::User(_)));
+    assert_eq!(
+        reopened.history(&scope, None, MAX_HISTORY_PAGE + 1).await,
+        Err(StoreError::InvalidInput)
+    );
+
+    let outsider = ConversationScope {
+        agent_did: "did:example:other".to_owned().try_into().unwrap(),
+        ..scope.clone()
+    };
+    assert!(reopened
+        .history(&outsider, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        reopened.latest_execution(&outsider).await,
+        Err(StoreError::NotFound)
+    );
+    let interrupted = TurnUpdate::Stop(ExecutionStop::Interrupted);
+    assert_eq!(
+        reopened
+            .commit(&outsider, first.execution_id, 1, interrupted.clone(), now())
+            .await,
+        Err(StoreError::NotFound)
+    );
+    assert_eq!(
+        reopened
+            .commit(&scope, first.execution_id, 0, interrupted.clone(), now())
+            .await,
+        Err(StoreError::StaleExecution)
+    );
+    assert_eq!(
+        reopened
+            .commit(&scope, first.execution_id, 1, interrupted, now())
+            .await
+            .unwrap()
+            .state,
+        ExecutionState::Stopped(ExecutionStop::Interrupted)
+    );
+    let retry_id = Uuid::now_v7();
+    let retry = TurnInput::Retry(first.execution_id);
+    let Admission::Started(second) = reopened
+        .admit(&scope, retry_id, retry.clone(), now())
+        .await
+        .unwrap()
+    else {
+        panic!("retry should start a new execution");
+    };
+    assert_eq!(second.task_id, first.task_id);
+    assert_eq!(second.input_message_id, first.input_message_id);
+    assert_ne!(second.execution_id, first.execution_id);
+    assert_eq!(second.previous_execution_id, Some(first.execution_id));
+    assert_eq!(
+        reopened.admit(&scope, retry_id, retry, now()).await,
+        Ok(Admission::Existing(second.clone()))
+    );
+
+    let reply = TurnUpdate::Complete {
+        reply: "Preference found".into(),
+    };
+    assert_eq!(
+        reopened
+            .commit(&scope, first.execution_id, 2, reply.clone(), now())
+            .await,
+        Err(StoreError::StaleExecution)
+    );
+    let completed = reopened
+        .commit(&scope, second.execution_id, 0, reply, now())
+        .await
+        .unwrap();
+    assert_eq!(completed.state, ExecutionState::Completed);
+    assert_eq!(completed.ended_at, Some(now()));
+    drop(reopened);
+
+    let reopened = db.open();
+    assert_eq!(reopened.latest_execution(&scope).await.unwrap(), completed);
+    let history = reopened.history(&scope, None, 10).await.unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(
+        history[2].body,
+        MessageBody::Assistant {
+            text: Some("Preference found".into()),
+            tool_calls: vec![]
+        }
+    );
+    assert_eq!(
+        reopened
+            .admit(
+                &scope,
+                Uuid::now_v7(),
+                TurnInput::Retry(first.execution_id),
+                now()
+            )
+            .await,
+        Err(StoreError::InvalidRetry)
+    );
+}
+
+#[tokio::test]
+async fn confirmed_memory_reopens_searches_in_stable_order_and_deletes_in_scope() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = scope();
+    let source = start(&store, &scope).await;
+    let memory = MemoryService::new(&store);
+    let retained = memory
+        .capture(
+            scope.agent_did.clone(),
+            MemoryKind::Preference,
+            "Green TEA 绿茶 %_".into(),
+            MemoryProvenance::AgentConfirmed,
+            Some(format!("message:{}", source.input_message_id)),
+            now(),
+        )
+        .await
+        .unwrap();
+    let mut tie = retained.clone();
+    tie.memory_id = MemoryId::from(Uuid::from_u128(1));
+    store.upsert(tie.clone()).await.unwrap();
+    let mut older = retained.clone();
+    older.memory_id = MemoryId::from(Uuid::from_u128(2));
+    older.updated_at = now() - TimeDelta::nanoseconds(1);
+    store.upsert(older).await.unwrap();
+    let other_agent = "did:example:other".to_owned().try_into().unwrap();
+    assert!(matches!(
+        store.get(&other_agent, retained.memory_id).await,
+        Err(MemoryStoreError::NotFound)
+    ));
+    assert!(matches!(
+        store.delete(&other_agent, retained.memory_id).await,
+        Err(MemoryStoreError::NotFound)
+    ));
+    let mut private = retained.clone();
+    private.agent_did = other_agent.clone();
+    private.content = "Private tea".into();
+    store.upsert(private.clone()).await.unwrap();
+    drop(store);
+
+    let reopened = db.open();
+    let later = ConversationScope {
+        conversation_id: Uuid::now_v7().into(),
+        ..scope.clone()
+    };
+    let later_turn = start(&reopened, &later).await;
+    assert_ne!(later_turn.input_message_id, source.input_message_id);
+    let memory = MemoryService::new(&reopened);
+    let query = MemoryQuery::new(" tea ".into(), 2).unwrap();
+    let hits = memory
+        .search(&later.agent_did, query.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        hits.iter().map(|hit| &hit.item).collect::<Vec<_>>(),
+        vec![&tie, &retained]
+    );
+    assert_eq!(
+        reopened.search(&other_agent, &query).await.unwrap()[0].item,
+        private
+    );
+    for literal in ["绿茶", "%_"] {
+        let query = MemoryQuery::new(literal.into(), 5).unwrap();
+        assert_eq!(
+            reopened
+                .search(&scope.agent_did, &query)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(reopened
+            .search(&other_agent, &query)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    assert!(matches!(
+        reopened
+            .search(
+                &scope.agent_did,
+                &MemoryQuery {
+                    text: "tea".into(),
+                    limit: 0
+                }
+            )
+            .await,
+        Err(MemoryStoreError::InvalidQuery(
+            MemoryQueryError::InvalidLimit
+        ))
+    ));
+    assert_eq!(
+        memory
+            .inspect(&scope.agent_did, retained.memory_id)
+            .await
+            .unwrap(),
+        retained
+    );
+    memory
+        .delete(&scope.agent_did, retained.memory_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        reopened.get(&scope.agent_did, retained.memory_id).await,
+        Err(MemoryStoreError::NotFound)
+    ));
+    assert_eq!(
+        reopened
+            .get(&other_agent, retained.memory_id)
+            .await
+            .unwrap(),
+        private
+    );
+}
+
+#[tokio::test]
+async fn failed_admission_leaves_no_partial_input_and_the_request_can_be_retried() {
+    let db = Database::new();
+    let store = db.open();
+    let connection = Connection::open(db.path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail_execution BEFORE INSERT ON executions
+         BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+        )
+        .unwrap();
+    let scope = scope();
+    let id = Uuid::now_v7();
+    assert_eq!(
+        store.admit(&scope, id, message(), now()).await,
+        Err(StoreError::Unavailable)
+    );
+    drop(store);
+
+    for table in [
+        "conversations",
+        "conversation_messages",
+        "tasks",
+        "executions",
+    ] {
+        let count: u32 = connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    connection
+        .execute_batch("DROP TRIGGER fail_execution")
+        .unwrap();
+    drop(connection);
+    let reopened = db.open();
+    assert!(matches!(
+        reopened.admit(&scope, id, message(), now()).await,
+        Ok(Admission::Started(_))
+    ));
+}
+
+#[test]
+fn rejects_foreign_future_corrupt_and_unavailable_databases() {
+    fn unavailable(path: &Path) {
+        assert!(matches!(
+            SqliteAgentStore::open(path),
+            Err(StoreError::Unavailable)
+        ));
+    }
+
+    let db = Database::new();
+    unavailable(&db.0.join("missing/agent.db"));
+
+    let foreign = db.0.join("foreign.db");
+    let connection = Connection::open(&foreign).unwrap();
+    connection
+        .execute_batch("CREATE TABLE unrelated (id INTEGER)")
+        .unwrap();
+    unavailable(&foreign);
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+
+    let path = db.path();
+    std::fs::write(&path, b"not a sqlite database").unwrap();
+    unavailable(&path);
+
+    let future = db.0.join("future.db");
+    drop(SqliteAgentStore::open(&future).unwrap());
+    let connection = Connection::open(&future).unwrap();
+    connection.pragma_update(None, "user_version", 2).unwrap();
+    unavailable(&future);
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        2
+    );
+}

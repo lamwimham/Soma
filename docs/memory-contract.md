@@ -10,8 +10,8 @@ Only `user_authored`, `agent_confirmed`, or `imported` items become durable memo
 
 Every store operation receives the active `agent_did`. The adapter must enforce this predicate before returning, updating, or deleting a row. `MemoryQuery` rejects blank text and limits each request to at most 100 results. `MemoryMatch` includes the stored item and a backend-provided relevance score.
 
-The first M2 implementation will use a local SQLite adapter with a deterministic text-search path. The `MemoryStore` port remains independent of that choice so a later vector or embedding index can replace the retrieval backend without changing application contracts. Search results retain source references for inspection and explanation.
+The built-in `SqliteAgentStore` adapter in `agent-infra` implements `MemoryStore`. It trims the query and matches a literal substring within the active Agent's retained content. Matching ignores ASCII letter case and preserves other Unicode characters. Matches have equal relevance and sort by most recently updated first, then ascending memory UUID. A scoped index supplies that order. Text matching can scan the active Agent's retained items. Search results preserve the source reference for inspection.
 
 ## User boundary and migration
 
-The application exposes inspect and delete operations for user-confirmed memory. Deletion is agent-scoped and must not affect another Agent identity. Schema migrations preserve `agent_did`, provenance, source references, and UTC timestamps. Interrupted migrations or writes fail without exposing partial memory to a query.
+The application exposes inspect and delete operations for user-confirmed memory. The SQLite key includes `agent_did` and the memory UUID. The stored payload preserves provenance, source references, and UTC timestamps. Memory and conversation storage share the [local database lifecycle](architecture.md#local-conversation-and-execution-storage).

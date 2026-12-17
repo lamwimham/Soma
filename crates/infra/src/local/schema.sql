@@ -1,0 +1,84 @@
+CREATE TABLE conversations (
+    agent_did TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    PRIMARY KEY (agent_did, conversation_id)
+) STRICT;
+
+CREATE TABLE tasks (
+    agent_did TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    input_message_id INTEGER NOT NULL,
+    PRIMARY KEY (agent_did, conversation_id, task_id),
+    FOREIGN KEY (agent_did, conversation_id) REFERENCES conversations,
+    FOREIGN KEY (agent_did, conversation_id, input_message_id)
+        REFERENCES conversation_messages (agent_did, conversation_id, message_id)
+) STRICT;
+
+CREATE TABLE executions (
+    seq INTEGER PRIMARY KEY,
+    agent_did TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    execution_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    previous_execution_id TEXT,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 0 AND 4294967295),
+    state TEXT NOT NULL CHECK (state IN ('running', 'completed', 'failed', 'cancelled', 'timed_out', 'interrupted')),
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    CHECK ((state = 'running') = (ended_at IS NULL)),
+    UNIQUE (agent_did, conversation_id, execution_id),
+    UNIQUE (agent_did, request_id),
+    FOREIGN KEY (agent_did, conversation_id, task_id) REFERENCES tasks,
+    FOREIGN KEY (agent_did, conversation_id, previous_execution_id)
+        REFERENCES executions (agent_did, conversation_id, execution_id)
+) STRICT;
+
+CREATE UNIQUE INDEX executions_one_active
+    ON executions (agent_did, conversation_id) WHERE state = 'running';
+CREATE INDEX executions_latest ON executions (agent_did, conversation_id, seq DESC);
+
+CREATE TABLE conversation_messages (
+    message_id INTEGER PRIMARY KEY,
+    agent_did TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    execution_id TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    text TEXT,
+    created_at TEXT NOT NULL,
+    CHECK (role <> 'user' OR text IS NOT NULL),
+    UNIQUE (agent_did, conversation_id, message_id),
+    UNIQUE (agent_did, conversation_id, execution_id, message_id),
+    FOREIGN KEY (agent_did, conversation_id, execution_id)
+        REFERENCES executions (agent_did, conversation_id, execution_id)
+        DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+
+CREATE TABLE tool_calls (
+    agent_did TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    execution_id TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    position INTEGER NOT NULL CHECK (position >= 0),
+    call_id TEXT NOT NULL CHECK (length(call_id) > 0),
+    tool_name TEXT NOT NULL CHECK (length(tool_name) > 0),
+    arguments TEXT NOT NULL CHECK (json_type(arguments) = 'object'),
+    outcome TEXT NOT NULL CHECK (json_type(outcome) = 'object'),
+    PRIMARY KEY (agent_did, conversation_id, message_id, position),
+    UNIQUE (agent_did, conversation_id, execution_id, call_id),
+    FOREIGN KEY (agent_did, conversation_id, execution_id, message_id)
+        REFERENCES conversation_messages (agent_did, conversation_id, execution_id, message_id)
+) STRICT;
+
+CREATE TABLE memory_items (
+    agent_did TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, memory_id)
+) STRICT;
+CREATE INDEX memory_by_recency
+    ON memory_items (agent_did, updated_seconds DESC, updated_nanos DESC, memory_id);

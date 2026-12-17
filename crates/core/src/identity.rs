@@ -69,7 +69,7 @@ fn valid_method_identifier(identifier: &str) -> bool {
     true
 }
 
-// 三类 UUID 共享表示，独立类型阻止调用者混用持有者、设备和任务。
+// UUID 共享存储表示，独立类型阻止调用方混用不同领域标识。
 macro_rules! uuid_id {
     ($name:ident) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -93,3 +93,5 @@ macro_rules! uuid_id {
 uuid_id!(UserId);
 uuid_id!(DeviceId);
 uuid_id!(TaskId);
+uuid_id!(ConversationId);
+uuid_id!(ExecutionId);
