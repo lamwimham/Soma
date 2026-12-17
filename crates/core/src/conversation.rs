@@ -1,0 +1,155 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::identity::{AgentDid, ConversationId, ExecutionId, TaskId};
+
+pub const MAX_HISTORY_PAGE: u32 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationScope {
+    pub agent_did: AgentDid,
+    pub conversation_id: ConversationId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnInput {
+    UserMessage(String),
+    Retry(ExecutionId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    Started(Execution),
+    Existing(Execution),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStop {
+    Failed,
+    Cancelled,
+    TimedOut,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionState {
+    Running,
+    Completed,
+    Stopped(ExecutionStop),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Execution {
+    pub execution_id: ExecutionId,
+    pub task_id: TaskId,
+    pub request_id: Uuid,
+    pub input_message_id: i64,
+    pub previous_execution_id: Option<ExecutionId>,
+    pub revision: u32,
+    pub state: ExecutionState,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolOutcome {
+    Result { value: Value },
+    Error { code: String },
+}
+
+/// 每条记录拥有一个已完成的调用和结果。供应商的调用 ID 在同一次执行内唯一。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCallRecord {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub outcome: ToolOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageBody {
+    User(String),
+    Assistant {
+        text: Option<String>,
+        tool_calls: Vec<ToolCallRecord>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationMessage {
+    pub message_id: i64,
+    pub execution_id: ExecutionId,
+    pub body: MessageBody,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnUpdate {
+    ToolStep {
+        assistant_text: Option<String>,
+        calls: Vec<ToolCallRecord>,
+    },
+    Complete {
+        reply: String,
+    },
+    Stop(ExecutionStop),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ConversationStoreError {
+    #[error("conversation or execution was not found")]
+    NotFound,
+    #[error("conversation already has an active execution")]
+    ActiveExecution,
+    #[error("request ID was already used for different input")]
+    RequestConflict,
+    #[error("execution revision is stale or the execution has stopped")]
+    StaleExecution,
+    #[error("execution cannot be retried")]
+    InvalidRetry,
+    #[error("turn input, update, or history limit is invalid")]
+    InvalidInput,
+    #[error("local conversation storage is unavailable")]
+    Unavailable,
+}
+
+#[async_trait]
+pub trait ConversationStore: Send + Sync {
+    /// 接纳输入和启动执行原子提交。同一 Agent 下的请求 ID 可重放，必须对应原输入。
+    async fn admit(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        now: DateTime<Utc>,
+    ) -> Result<Admission, ConversationStoreError>;
+
+    async fn latest_execution(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Execution, ConversationStoreError>;
+
+    /// 仅当前运行中的版本可推进。每一步原子提交，提交结果用于模型续跑和本地恢复。
+    async fn commit(
+        &self,
+        scope: &ConversationScope,
+        execution_id: ExecutionId,
+        expected_revision: u32,
+        update: TurnUpdate,
+        now: DateTime<Utc>,
+    ) -> Result<Execution, ConversationStoreError>;
+
+    /// 读取游标之前最近的一页，按消息 ID 正序返回，调用与结果始终成对。
+    async fn history(
+        &self,
+        scope: &ConversationScope,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, ConversationStoreError>;
+}

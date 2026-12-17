@@ -1,7 +1,6 @@
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use agent_core::identity::DeviceId;
 use agent_core::security::grants::{GrantAccess, GrantError, GrantId, GrantIssuance, GrantStore};
@@ -21,22 +20,7 @@ where
 {
     /// 使用专用数据库。授权状态、消费记录和撤销标记在同一写事务内校验。
     pub fn open(path: &Path, clock: C) -> Result<Self, GrantError> {
-        let mut connection = Connection::open(path).map_err(storage_unavailable)?;
-        connection
-            .pragma_update(None, "foreign_keys", "ON")
-            .map_err(storage_unavailable)?;
-        connection
-            .busy_timeout(Duration::from_secs(5))
-            .map_err(storage_unavailable)?;
-        let journal: String = connection
-            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
-            .map_err(storage_unavailable)?;
-        if journal != "wal" {
-            return Err(GrantError::StorageUnavailable);
-        }
-        connection
-            .pragma_update(None, "synchronous", "FULL")
-            .map_err(storage_unavailable)?;
+        let mut connection = crate::sqlite::open_durable(path).map_err(storage_unavailable)?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_unavailable)?;

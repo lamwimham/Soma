@@ -81,17 +81,7 @@ impl MemoryItem {
         source_ref: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<Self, MemoryItemError> {
-        if content.trim().is_empty() {
-            return Err(MemoryItemError::EmptyContent);
-        }
-        if source_ref
-            .as_ref()
-            .is_some_and(|value| value.trim().is_empty())
-        {
-            return Err(MemoryItemError::EmptySourceRef);
-        }
-
-        Ok(Self {
+        let item = Self {
             memory_id: MemoryId::new(),
             agent_did,
             kind,
@@ -100,7 +90,23 @@ impl MemoryItem {
             source_ref,
             created_at: now,
             updated_at: now,
-        })
+        };
+        item.validate()?;
+        Ok(item)
+    }
+
+    pub fn validate(&self) -> Result<(), MemoryItemError> {
+        if self.content.trim().is_empty() {
+            return Err(MemoryItemError::EmptyContent);
+        }
+        if self
+            .source_ref
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(MemoryItemError::EmptySourceRef);
+        }
+        Ok(())
     }
 }
 
@@ -120,13 +126,19 @@ pub enum MemoryQueryError {
 
 impl MemoryQuery {
     pub fn new(text: String, limit: usize) -> Result<Self, MemoryQueryError> {
-        if text.trim().is_empty() {
+        let query = Self { text, limit };
+        query.validate()?;
+        Ok(query)
+    }
+
+    pub fn validate(&self) -> Result<(), MemoryQueryError> {
+        if self.text.trim().is_empty() {
             return Err(MemoryQueryError::EmptyText);
         }
-        if !(1..=MAX_MEMORY_QUERY_LIMIT).contains(&limit) {
+        if !(1..=MAX_MEMORY_QUERY_LIMIT).contains(&self.limit) {
             return Err(MemoryQueryError::InvalidLimit);
         }
-        Ok(Self { text, limit })
+        Ok(())
     }
 }
 
@@ -138,6 +150,10 @@ pub struct MemoryMatch {
 
 #[derive(Debug, Error)]
 pub enum MemoryStoreError {
+    #[error(transparent)]
+    InvalidItem(#[from] MemoryItemError),
+    #[error(transparent)]
+    InvalidQuery(#[from] MemoryQueryError),
     #[error("memory item was not found")]
     NotFound,
     #[error("memory storage is unavailable: {0}")]
