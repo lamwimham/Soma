@@ -58,7 +58,8 @@ Model provider -- final text --> conversation response
 
 ## Tool calling
 
-- The provider contract represents a final assistant message or structured tool calls. Each call has a stable call ID, tool name, and JSON arguments. Provider-specific naming and streaming formats are normalized in `agent-infra`.
+- The provider contract represents an assistant turn as text plus zero or more structured tool calls and a stop reason. Each call has a stable call ID, tool name, and JSON arguments. Provider-specific encodings are parsed in `agent-infra`; core and application contracts stay provider-neutral. Assistant text is data: a JSON-looking text value never becomes an executable call or argument.
+- A provider that does not report tool-call support still serves text-only requests. Offering it tools fails the request as an unsupported capability before any provider call, so callers can degrade to a text-only turn.
 - The application supplies only tools available to the current user, agent, task, and model. Validate tool name and input against the registry schema before dispatch. Validate and normalize executor output against the declared result schema before adding it to history.
 - For every tool call, retain the call ID, action, and result/error in conversation history so the provider can continue with the correct call/result pairing. Tool errors are safe, structured results when recovery is appropriate. They do not expose credentials or raw transport secrets.
 - M2 implements the bounded loop for built-in memory and Skill tools. M3 adds sandboxed Wasm and configured MCP tools to the same dispatcher. Bound model rounds, total tool count, execution time and outputs by policy/configuration. Cancellation stops outstanding calls. Defaults are configurable rather than embedded in handlers.

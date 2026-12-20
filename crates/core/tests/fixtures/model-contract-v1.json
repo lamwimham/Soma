@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "m0": {
+    "request": "{\"messages\":[{\"role\":\"user\",\"text\":\"Hello\"}]}",
+    "response": "{\"text\":\"Welcome\"}",
+    "errors": {
+      "missing_messages": "{\"code\":\"invalid_request\",\"details\":{\"reason\":\"missing_messages\"}}",
+      "empty_message": "{\"code\":\"invalid_request\",\"details\":{\"reason\":\"empty_message\",\"index\":2}}",
+      "provider_unavailable": "{\"code\":\"provider_unavailable\"}",
+      "credential_unavailable": "{\"code\":\"credential_unavailable\"}"
+    }
+  },
+  "structured": {
+    "request": "{\"messages\":[{\"role\":\"user\",\"text\":\"Check the weather\"}],\"tools\":[{\"name\":\"get_weather\",\"description\":\"Read the current weather\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}]}",
+    "assistant_tool_message": "{\"role\":\"assistant\",\"text\":\"\",\"tool_calls\":[{\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}]}",
+    "tool_result_message": "{\"role\":\"tool\",\"text\":\"18 C\",\"tool_call_id\":\"call_1\"}",
+    "response": "{\"text\":\"\",\"tool_calls\":[{\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}],\"stop_reason\":\"tool_calls\"}",
+    "errors": {
+      "invalid_response": "{\"code\":\"invalid_response\",\"details\":{\"reason\":\"malformed_protocol\"}}",
+      "invalid_response_arguments": "{\"code\":\"invalid_response\",\"details\":{\"reason\":\"malformed_arguments\",\"index\":0}}",
+      "unsupported_capability": "{\"code\":\"unsupported_capability\"}"
+    }
+  }
+}
