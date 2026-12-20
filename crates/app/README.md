@@ -1,10 +1,10 @@
 # Agent application contracts
 
-The first conversation workflow calls `generate_reply` using an injected `agent_core::model::ModelProvider`. The host supplies the agent, device, and task references in `ModelContext`. The context is an internal domain value and has no wire representation. The host authorizes the outbound action before entering the use case. The adapter selects what is sent to a provider and maps transport or credential failures to the public errors. [Desktop security decisions](../../docs/desktop-security.md)
+The agent loop calls a crate-private provider dispatch after the host authorizer permits the outbound request. Hosts must not call the provider seam directly; sensitive effects go through the authorization gateway below. The host supplies the agent, device, and task references in `ModelContext`. The context is an internal domain value and has no wire representation. The host authorizes the outbound action before entering the use case. The adapter selects what is sent to a provider and maps transport or credential failures to the public errors. [Desktop security decisions](../../docs/desktop-security.md)
 
 `ModelRequest` carries ordered `messages` and the request-scoped `tools` available for this turn. The application supplies the trusted conversation history. A message has a provider-neutral `role` (`system`, `user`, `assistant`, or `tool`), `text`, an optional `tool_call_id`, and zero or more structured `tool_calls`. An assistant message that carries tool calls may have empty text. A tool result must correlate to a tool call from an earlier assistant message. A successful `ModelResponse` carries `text`, zero or more tool calls, and a stop reason.
 
-`generate_reply` validates message roles, tool definitions, and call/result correlation before invoking the provider. When the request offers tools but the provider does not report support through `supports_tool_calls`, it returns `unsupported_capability` without calling the provider. It also validates responses: call IDs and names must be non-empty and unique, arguments must be JSON objects, and the stop reason must agree with the calls, so truncated or incomplete call sets are rejected. Assistant text is never parsed into arguments. Requests with no messages or a whitespace-only message return `invalid_request` without calling the provider.
+The provider dispatch validates message roles, tool definitions, and call/result correlation before invoking the provider. When the request offers tools but the provider does not report support through `supports_tool_calls`, it returns `unsupported_capability` without calling the provider. It also validates responses: call IDs and names must be non-empty and unique, arguments must be JSON objects, and the stop reason must agree with the calls, so truncated or incomplete call sets are rejected. Assistant text is never parsed into arguments. Requests with no messages or a whitespace-only message return `invalid_request` without calling the provider.
 
 | Error code | Details |
 | --- | --- |
@@ -35,3 +35,37 @@ The application memory service accepts an injected `MemoryStore`. It performs ex
 The application flow verifies an approval before passing its private, non-cloneable issuance value to `issue_grant`. The use case matches that value to the same prepared action and current policy. `consume_grant` then performs a new policy check and atomically reserves one permitted execution against that action. The dispatcher may execute a side effect only after consumption returns success. Treat an uncertain or failed consume as denied, including after process restart.
 
 Credentialed outbound requests go through `execute_credentialed_action`. The application provides a scoped opaque reference and the same prepared action, current policy, and local grant. It never receives secret material from the vault. A failed credential lookup consumes the single-use grant, so retrying needs a new approval. Provider-specific parsing and the OS-protected vault remain M2 integrations.
+
+## Sensitive execution gateway
+
+`AuthorizationGateway` is the single host-facing use case for an action with an external or
+privileged effect. The host prepares the action, then calls `authorize` with the trusted subject
+trust and any verified plugin facts. `authorize` evaluates the current local policy, appends the
+policy-decision audit record, and either returns an `Allow` authorization, returns an
+`Authorization` carrying an L2 approval challenge, or denies the action. Denied and L3 actions
+never reach an executor.
+
+After trusted user verification, the host calls `execute` with the evidence and an
+`EffectExecutor`. `execute` re-evaluates the same action and policy, rejects binding or decision
+changes, verifies the evidence against the same challenge, issues and consumes a single-use
+grant, appends the mandatory pre-execution audit records, and only then calls the executor.
+Approval, grant, or audit failures before dispatch return a typed error with zero executor
+calls. A failed consume is terminal: retrying needs a new approval.
+
+`EffectFailure::UnknownOutcome` and `ExecutionError::AuditUnavailableAfterDispatch` mean the
+effect may have reached the target. The host must reconcile by request/attempt correlation and
+must not automatically retry the side effect. Status, redacted response bytes, and stable error
+codes are the only values returned to the host; provider bodies, credentials, and parameters
+stay out of errors, diagnostics, and audit records.
+
+### Call-site review
+
+| Entry point | Enforcement | Notes |
+| --- | --- | --- |
+| Model request inside `AgentLoop` | `AgentAuthorizer::authorize_model_request` before every call; the provider dispatch is crate-private. | The desktop host implements the port with the policy engine and audit sink. The runtime hands this to the gateway/policy composition in #36. |
+| Read-only built-in tools (`memory_search`, `load_skill`) | `AgentAuthorizer::authorize_tool_call` before each dispatch; `agent_did` scoping and Skill path/digest checks in the handlers. | No side effects; L1 only. |
+| External or credentialed effects | `AuthorizationGateway::execute` plus an `EffectExecutor`. | `execute_credentialed_action` and the host credential boundary remain inner adapters: they recheck policy and consume the grant, and the desktop composition root wraps them as the gateway executor in #36. M3 Wasm/MCP executors implement the same `EffectExecutor` port. |
+
+The desktop composition root (#36) supplies `SqliteGrantStore`, `SqliteAuditLog`, the platform
+approval verifier, the current policy document, and the effect executors. No host surface should
+call the grant store, credential boundary, or provider adapter directly.
