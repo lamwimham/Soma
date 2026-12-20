@@ -51,6 +51,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.10", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 zeroize = "1.8"
+# 仅性能基线测试用于读取进程峰值 RSS（macOS/Linux 的 getrusage）；无其它用途。
+libc = "0.2"
 
 # --- 本地存储 ---
 rusqlite = { version = "0.37", features = ["bundled"] }

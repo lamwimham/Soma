@@ -1,5 +1,8 @@
+pub mod agent;
+pub mod authorization;
 pub mod credentials;
 pub mod memory;
 pub mod model;
 pub mod security;
 pub mod skill;
+mod tools;
