@@ -1,3 +1,4 @@
+pub mod conversation;
 pub mod credentials;
 pub mod identity;
 pub mod memory;

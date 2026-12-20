@@ -1,0 +1,81 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use agent_core::conversation::ConversationStoreError;
+
+mod conversation;
+mod memory;
+
+const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone)]
+pub struct SqliteAgentStore {
+    connection: Arc<Mutex<Connection>>,
+}
+
+impl SqliteAgentStore {
+    /// 会话和记忆共用本地数据库。授权数据库有独立的生命周期和版本。
+    pub fn open(path: &Path) -> Result<Self, ConversationStoreError> {
+        let mut connection = crate::sqlite::open_durable(path).map_err(conversation_unavailable)?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(conversation_unavailable)?;
+        let application_id: u32 = tx
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .map_err(conversation_unavailable)?;
+        let version: u32 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(conversation_unavailable)?;
+        match (application_id, version) {
+            (0, 0) => {
+                let empty: bool = tx
+                    .query_row(
+                        "SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(conversation_unavailable)?;
+                if !empty {
+                    return Err(ConversationStoreError::Unavailable);
+                }
+                tx.execute_batch(include_str!("schema.sql"))
+                    .map_err(conversation_unavailable)?;
+                tx.pragma_update(None, "application_id", APPLICATION_ID)
+                    .map_err(conversation_unavailable)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(conversation_unavailable)?;
+            }
+            (APPLICATION_ID, SCHEMA_VERSION) => (),
+            _ => return Err(ConversationStoreError::Unavailable),
+        }
+        tx.commit().map_err(conversation_unavailable)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+        })
+    }
+
+    async fn run<T, E>(
+        &self,
+        unavailable: fn() -> E,
+        operation: impl FnOnce(&mut Connection) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+    {
+        let connection = Arc::clone(&self.connection);
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connection.lock().map_err(|_| unavailable())?;
+            operation(&mut connection)
+        })
+        .await
+        .map_err(|_| unavailable())?
+    }
+}
+
+fn conversation_unavailable(_: impl std::fmt::Debug) -> ConversationStoreError {
+    ConversationStoreError::Unavailable
+}

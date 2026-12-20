@@ -45,6 +45,7 @@ dependencies = [
 name = "agent-infra"
 version = "0.1.0"
 dependencies = [
+ "agent-app",
  "agent-core",
  "agent-plugin-sdk",
  "anyhow",

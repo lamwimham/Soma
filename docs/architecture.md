@@ -56,6 +56,18 @@ The Tauri command validates the request and calls the application use case. M1 i
 | ERD concept | Domain and application boundary | Adapter responsibility |
 | --- | --- | --- |
 | `User`, `AgentIdentity`, `Device` | Core represents the distinct owner, agent DID, and executing device references. Application use cases use the trusted identity context when evaluating a task. | Load identity records, enforce agent scope in persistence, and later adapt device credentials and sync. |
-| `Task`, `SubTask`, `Execution`, `ToolCall` | Core owns task identities and permitted transitions. The application coordinates execution, grants, and outcomes through ports. M0 defines the contract needed by the desktop flow. | Persist records and translate provider or tool outcomes. Checkpoints and failover are introduced in M5. |
+| `Conversation`, `Message` | Core owns the scoped history port. The application decides which committed messages and tool results enter the model context. | Store ordered user and assistant messages. Page history before joining tool calls and results. |
+| `Task`, `Execution`, `ToolCall` | A task links accepted input to its executions. The application decides when to commit a step, end an execution, or retry. | Persist execution revisions, terminal outcomes, and ordered tool records. M2 links execution directly to task. Cross-device ownership and handoff are planned for M5. |
 
 The original architecture and ERD remain the references for entity relationships and long-term scope. [Architecture design](新一代Personal_Agent架构设计方案.docx) · [Data model and ERD](Personal_Agent数据模型与实体关系图.docx)
+
+## Local conversation and execution storage
+
+`ConversationStore` and `MemoryStore` are core ports. `SqliteAgentStore` implements both for the local runtime. The application supplies the trusted Agent and conversation scope. The host chooses a database path in local application data and uses a separate file for security grants.
+
+- Initial admission commits the user message, task and running execution together. Identical submissions under one Agent and request ID return the existing execution including its current state. Reusing that ID for different input or a different conversation returns a conflict. Each conversation can have one running execution.
+- The application supplies the expected execution revision on each commit. A tool step commits the assistant message, ordered call IDs, arguments and outcomes in one transaction. Completion commits the final reply and terminal state together. History pages include whole call and result groups.
+- Reopen preserves the last committed state including running executions. Once the application establishes that the previous runner has stopped, it can record an interruption using the expected revision. An explicit retry of the latest failed or interrupted execution uses a fresh request ID, retains the original message and task, and starts a new execution linked to the previous one. The application resumes using the committed history. If a caller stops waiting for a SQLite operation, it reads back the committed state before deciding whether to resubmit.
+- The adapter initializes an empty database at schema version 1 and rejects an unrecognized schema. Migration and multirecord writes run in transactions with foreign keys and WAL enabled. Failed writes leave the previous state readable when storage is available. Storage failures expose a stable error without SQLite details. The application can surface that error and retry admission with the original request ID once storage is available.
+
+[Local memory contract](memory-contract.md) · [M2 storage issue](https://github.com/lamwimham/Soma/issues/32)
