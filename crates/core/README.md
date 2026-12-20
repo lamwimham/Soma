@@ -43,7 +43,9 @@ Records form a SHA-256 hash chain with domain-separated canonical input
 records and, against a trusted checkpoint held outside the database, truncation or a rewritten
 prefix. Without a checkpoint, a full local rewrite cannot be ruled out. Implementations live in
 `agent-infra`; the append/query/verify behavior and its limits are recorded in
-[`docs/audit-log.md`](../../docs/audit-log.md).
+[`docs/audit-log.md`](../../docs/audit-log.md). `AuditLifecycle` adds the host-only retention
+status and whole-chain erase operations; retention thresholds, export format, and verification
+limits are recorded in [`docs/audit-retention.md`](../../docs/audit-retention.md).
 
 ## Grant store port
 

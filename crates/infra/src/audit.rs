@@ -4,13 +4,14 @@
 //! 删除、插入、乱序与相对可信检查点的截断，但无法阻止拥有完整本地写权限的攻击者
 //! 重写整条链——这一点在 `docs/audit-log.md` 中明确说明。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use agent_core::audit::{
     AuditCheckpoint, AuditCheckpointStatus, AuditEvent, AuditEventDraft, AuditIntegrity,
-    AuditQuery, AuditRecord, AuditSink, AuditStore, AuditStoreError, AuditVerification,
-    AUDIT_RECORD_VERSION, GENESIS_PREVIOUS_HASH, MAX_AUDIT_PAGE,
+    AuditLifecycle, AuditQuery, AuditRecord, AuditRetentionStatus, AuditSink, AuditStore,
+    AuditStoreError, AuditVerification, AUDIT_RECORD_VERSION, GENESIS_PREVIOUS_HASH,
+    MAX_AUDIT_PAGE,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -21,7 +22,22 @@ const SCHEMA_VERSION: u32 = 1;
 pub struct SqliteAuditLog<C> {
     connection: Mutex<Connection>,
     clock: C,
+    path: PathBuf,
 }
+
+/// 应用路径只能追加；整链显式删除后立即恢复触发器。
+const APPEND_ONLY_TRIGGERS: &str = "
+CREATE TRIGGER IF NOT EXISTS audit_record_append_only_update
+BEFORE UPDATE ON audit_record
+BEGIN
+    SELECT RAISE(ABORT, 'audit records are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS audit_record_append_only_delete
+BEFORE DELETE ON audit_record
+BEGIN
+    SELECT RAISE(ABORT, 'audit records are append-only');
+END;
+";
 
 impl<C> SqliteAuditLog<C>
 where
@@ -56,6 +72,7 @@ where
         let store = Self {
             connection: Mutex::new(connection),
             clock,
+            path: path.to_owned(),
         };
         store.verify(None)?;
         Ok(store)
@@ -308,6 +325,71 @@ where
                 AuditCheckpointStatus::NotProvided
             },
         })
+    }
+}
+
+impl<C> AuditLifecycle for SqliteAuditLog<C>
+where
+    C: Fn() -> Option<DateTime<Utc>> + Send + Sync,
+{
+    fn retention_status(&self) -> Result<AuditRetentionStatus, AuditStoreError> {
+        let connection = self.lock()?;
+        let (count, oldest, head_hash): (i64, Option<i64>, Option<String>) = connection
+            .query_row(
+                "SELECT COUNT(*), MIN(recorded_at_micros),
+                        (SELECT hash FROM audit_record ORDER BY seq DESC LIMIT 1)
+                 FROM audit_record",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        let record_count = u64::try_from(count).map_err(|_| AuditStoreError::Unavailable)?;
+        let oldest_recorded_at = match oldest {
+            Some(micros) => {
+                Some(DateTime::from_timestamp_micros(micros).ok_or(AuditStoreError::Unavailable)?)
+            }
+            None => None,
+        };
+        let page_count: i64 = connection
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        let page_size: i64 = connection
+            .pragma_query_value(None, "page_size", |row| row.get(0))
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        let mut estimated_bytes = u64::try_from(page_count.saturating_mul(page_size))
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        let wal = self.path.with_extension("sqlite-wal");
+        if let Ok(metadata) = std::fs::metadata(&wal) {
+            estimated_bytes = estimated_bytes.saturating_add(metadata.len());
+        }
+        Ok(AuditRetentionStatus {
+            record_count,
+            head_hash: head_hash.unwrap_or_else(|| GENESIS_PREVIOUS_HASH.to_owned()),
+            oldest_recorded_at,
+            estimated_bytes,
+        })
+    }
+
+    fn erase_all(&self) -> Result<(), AuditStoreError> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        // 部分删除会破坏哈希链，因此整链一次性清除并在同一事务内恢复追加保护。
+        transaction
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS audit_record_append_only_update;
+                 DROP TRIGGER IF EXISTS audit_record_append_only_delete;
+                 DELETE FROM audit_record;",
+            )
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        transaction
+            .execute_batch(APPEND_ONLY_TRIGGERS)
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        transaction
+            .commit()
+            .map_err(|_| AuditStoreError::Unavailable)?;
+        Ok(())
     }
 }
 

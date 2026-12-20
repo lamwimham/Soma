@@ -3,8 +3,9 @@
 This page records the M1 local audit contract: what an event contains, how records are
 chained, what verification can establish, and how callers must behave when audit storage is
 unavailable. Issue [#27](https://github.com/lamwimham/Soma/issues/27) implements the contracts
-and the SQLite adapter. Retention, removal, and export policy are tracked separately in
-[#28](https://github.com/lamwimham/Soma/issues/28).
+and the SQLite adapter. Retention, removal, and scoped export are recorded in
+[Local audit retention, removal, and export](audit-retention.md)
+([#28](https://github.com/lamwimham/Soma/issues/28)).
 
 ## Ownership
 
@@ -104,4 +105,4 @@ host can lie at write time. Audit records make later tampering detectable, not i
 
 - [Desktop security decisions](desktop-security.md#decisions-and-follow-up)
 - [Development roadmap](development-roadmap.md#m1-security-kernel-and-credential-boundary)
-- Audit retention and export: [#28](https://github.com/lamwimham/Soma/issues/28)
+- [Audit retention, removal, and export](audit-retention.md) ([#28](https://github.com/lamwimham/Soma/issues/28))

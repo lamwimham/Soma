@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod audit_maintenance;
 pub mod authorization;
 pub mod credentials;
 pub mod execution;
