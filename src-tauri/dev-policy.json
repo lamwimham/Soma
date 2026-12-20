@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    }
+  ]
+}
