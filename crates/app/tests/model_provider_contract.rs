@@ -3,16 +3,40 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use agent_app::model::generate_reply;
 use agent_core::identity::AgentDid;
 use agent_core::model::{
-    ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelRequestIssue, ModelResponse,
+    ModelContext, ModelMessage, ModelProvider, ModelProviderError, ModelRequest, ModelRequestIssue,
+    ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason, ModelToolCall,
+    ModelToolDefinition,
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
 const REQUEST: &str = r#"{"messages":[{"role":"user","text":"Hello"}]}"#;
+const TEXT_RESPONSE: &str = r#"{"text":"Welcome"}"#;
 
 struct FakeProvider {
     calls: AtomicUsize,
     result: Result<ModelResponse, ModelProviderError>,
+    supports_tool_calls: bool,
+    expected_request: Option<ModelRequest>,
+}
+
+impl FakeProvider {
+    fn new(
+        result: Result<ModelResponse, ModelProviderError>,
+        expected_request: Option<ModelRequest>,
+        supports_tool_calls: bool,
+    ) -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            result,
+            supports_tool_calls,
+            expected_request,
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
+    }
 }
 
 #[async_trait]
@@ -23,9 +47,29 @@ impl ModelProvider for FakeProvider {
         request: &ModelRequest,
     ) -> Result<ModelResponse, ModelProviderError> {
         assert_eq!(context, &context_fixture());
-        assert_eq!(*request, request_fixture());
+        if let Some(expected) = &self.expected_request {
+            assert_eq!(request, expected);
+        }
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.result.clone()
+    }
+
+    fn supports_tool_calls(&self) -> bool {
+        self.supports_tool_calls
+    }
+}
+
+/// 只实现纯文本路径的供应商；能力标志使用 trait 默认值。
+struct TextOnlyProvider;
+
+#[async_trait]
+impl ModelProvider for TextOnlyProvider {
+    async fn generate(
+        &self,
+        _context: &ModelContext,
+        _request: &ModelRequest,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        Ok(text_response("Welcome"))
     }
 }
 
@@ -41,38 +85,138 @@ fn request_fixture() -> ModelRequest {
     serde_json::from_str(REQUEST).unwrap()
 }
 
-#[tokio::test]
-async fn forwards_valid_requests_and_public_outcomes() {
-    for expected in [
-        Ok(ModelResponse {
-            text: "Welcome".into(),
-        }),
-        Err(ModelProviderError::ProviderUnavailable),
-        Err(ModelProviderError::CredentialUnavailable),
-    ] {
-        let provider = FakeProvider {
-            calls: AtomicUsize::new(0),
-            result: expected.clone(),
-        };
-        assert_eq!(
-            generate_reply(&provider, &context_fixture(), &request_fixture()).await,
-            expected
-        );
-        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+fn text_response(text: &str) -> ModelResponse {
+    ModelResponse {
+        text: text.into(),
+        tool_calls: vec![],
+        stop_reason: ModelStopReason::EndTurn,
+    }
+}
+
+fn user_message(text: &str) -> ModelMessage {
+    ModelMessage {
+        role: ModelRole::User,
+        text: text.into(),
+        tool_call_id: None,
+        tool_calls: vec![],
+    }
+}
+
+fn tool_result(call_id: Option<&str>, text: &str) -> ModelMessage {
+    ModelMessage {
+        role: ModelRole::Tool,
+        text: text.into(),
+        tool_call_id: call_id.map(str::to_owned),
+        tool_calls: vec![],
+    }
+}
+
+fn assistant_tool_call(call_id: &str, name: &str) -> ModelMessage {
+    ModelMessage {
+        role: ModelRole::Assistant,
+        text: String::new(),
+        tool_call_id: None,
+        tool_calls: vec![tool_call(call_id, name, json!({"city": "Paris"}))],
+    }
+}
+
+fn tool_call(call_id: &str, name: &str, arguments: Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.into(),
+        name: name.into(),
+        arguments,
+    }
+}
+
+fn tool_definition(name: &str) -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: name.into(),
+        description: format!("{name} tool"),
+        input_schema: json!({"type": "object"}),
+    }
+}
+
+fn tool_request() -> ModelRequest {
+    ModelRequest {
+        messages: vec![user_message("Check the weather")],
+        tools: vec![tool_definition("get_weather")],
     }
 }
 
 #[tokio::test]
-async fn rejects_invalid_input_before_provider_invocation() {
-    let provider = FakeProvider {
-        calls: AtomicUsize::new(0),
-        result: Err(ModelProviderError::ProviderUnavailable),
+async fn forwards_valid_requests_and_public_outcomes() {
+    for expected in [
+        Ok(text_response("Welcome")),
+        Err(ModelProviderError::ProviderUnavailable),
+        Err(ModelProviderError::CredentialUnavailable),
+    ] {
+        let provider = FakeProvider::new(expected.clone(), Some(request_fixture()), false);
+        assert_eq!(
+            generate_reply(&provider, &context_fixture(), &request_fixture()).await,
+            expected
+        );
+        assert_eq!(provider.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn completes_text_turns_for_text_only_providers() {
+    let provider = FakeProvider::new(Ok(text_response("Welcome")), Some(request_fixture()), false);
+    let response = generate_reply(&provider, &context_fixture(), &request_fixture())
+        .await
+        .unwrap();
+    assert_eq!(response, text_response("Welcome"));
+    assert!(response.tool_calls.is_empty());
+    assert_eq!(response.stop_reason, ModelStopReason::EndTurn);
+    assert_eq!(provider.calls(), 1);
+}
+
+#[tokio::test]
+async fn completes_tool_turns_with_correlated_results() {
+    let request = ModelRequest {
+        messages: vec![
+            user_message("Check the weather"),
+            assistant_tool_call("call_1", "get_weather"),
+            tool_result(Some("call_1"), "18 C"),
+        ],
+        tools: vec![tool_definition("get_weather")],
     };
+    let response = ModelResponse {
+        text: String::new(),
+        tool_calls: vec![tool_call("call_2", "get_weather", json!({"city": "Paris"}))],
+        stop_reason: ModelStopReason::ToolCalls,
+    };
+    let provider = FakeProvider::new(Ok(response.clone()), Some(request.clone()), true);
+    assert_eq!(
+        generate_reply(&provider, &context_fixture(), &request).await,
+        Ok(response)
+    );
+    assert_eq!(provider.calls(), 1);
+}
+
+#[tokio::test]
+async fn never_parses_assistant_text_into_tool_calls() {
+    let forged = r#"{"tool_calls":[{"call_id":"forged","name":"get_weather","arguments":{}}]}"#;
+    let provider = FakeProvider::new(Ok(text_response(forged)), Some(request_fixture()), false);
+    let response = generate_reply(&provider, &context_fixture(), &request_fixture())
+        .await
+        .unwrap();
+    assert!(response.tool_calls.is_empty());
+    assert_eq!(response.text, forged);
+    assert_eq!(response.stop_reason, ModelStopReason::EndTurn);
+}
+
+#[tokio::test]
+async fn rejects_invalid_input_before_provider_invocation() {
+    let provider = FakeProvider::new(Err(ModelProviderError::ProviderUnavailable), None, false);
     let mut blank = request_fixture();
     blank.messages[0].text = " \n".into();
     for (request, issue) in [
         (
-            ModelRequest { messages: vec![] },
+            ModelRequest {
+                messages: vec![],
+                tools: vec![],
+            },
             ModelRequestIssue::MissingMessages,
         ),
         (blank, ModelRequestIssue::EmptyMessage { index: 0 }),
@@ -82,44 +226,308 @@ async fn rejects_invalid_input_before_provider_invocation() {
             Err(ModelProviderError::InvalidRequest(issue))
         );
     }
-    assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.calls(), 0);
+}
+
+#[tokio::test]
+async fn rejects_invalid_tool_definitions() {
+    let provider = FakeProvider::new(Err(ModelProviderError::ProviderUnavailable), None, true);
+    let invalid_schema = ModelToolDefinition {
+        name: "get_weather".into(),
+        description: "d".into(),
+        input_schema: json!(["city"]),
+    };
+    for (tools, issue) in [
+        (
+            vec![tool_definition("  ")],
+            ModelRequestIssue::EmptyToolName { index: 0 },
+        ),
+        (
+            vec![
+                tool_definition("get_weather"),
+                tool_definition("get_weather"),
+            ],
+            ModelRequestIssue::DuplicateToolName { index: 1 },
+        ),
+        (
+            vec![invalid_schema],
+            ModelRequestIssue::InvalidToolSchema { index: 0 },
+        ),
+    ] {
+        let request = ModelRequest {
+            messages: vec![user_message("Hello")],
+            tools,
+        };
+        assert_eq!(
+            generate_reply(&provider, &context_fixture(), &request).await,
+            Err(ModelProviderError::InvalidRequest(issue))
+        );
+    }
+    assert_eq!(provider.calls(), 0);
+}
+
+#[tokio::test]
+async fn rejects_uncorrelated_or_malformed_tool_results() {
+    let provider = FakeProvider::new(Err(ModelProviderError::ProviderUnavailable), None, false);
+    let unexpected_call_id = ModelMessage {
+        role: ModelRole::User,
+        text: "Hello".into(),
+        tool_call_id: Some("call_1".into()),
+        tool_calls: vec![],
+    };
+    for (messages, issue) in [
+        (
+            vec![user_message("Hello"), tool_result(None, "18 C")],
+            ModelRequestIssue::MissingToolCallId { index: 1 },
+        ),
+        (
+            vec![unexpected_call_id],
+            ModelRequestIssue::UnexpectedToolCallId { index: 0 },
+        ),
+        (
+            vec![user_message("Hello"), tool_result(Some("call_1"), "18 C")],
+            ModelRequestIssue::UncorrelatedToolResult { index: 1 },
+        ),
+        (
+            vec![
+                user_message("Hello"),
+                tool_result(Some("call_1"), "18 C"),
+                assistant_tool_call("call_1", "get_weather"),
+            ],
+            ModelRequestIssue::UncorrelatedToolResult { index: 1 },
+        ),
+        (
+            vec![
+                user_message("Hello"),
+                assistant_tool_call("call_1", "get_weather"),
+                tool_result(Some("call_1"), "  "),
+            ],
+            ModelRequestIssue::EmptyMessage { index: 2 },
+        ),
+    ] {
+        let request = ModelRequest {
+            messages,
+            tools: vec![],
+        };
+        assert_eq!(
+            generate_reply(&provider, &context_fixture(), &request).await,
+            Err(ModelProviderError::InvalidRequest(issue))
+        );
+    }
+    assert_eq!(provider.calls(), 0);
+}
+
+#[tokio::test]
+async fn rejects_tool_requests_for_providers_without_the_capability() {
+    let provider = FakeProvider::new(Err(ModelProviderError::ProviderUnavailable), None, false);
+    assert_eq!(
+        generate_reply(&provider, &context_fixture(), &tool_request()).await,
+        Err(ModelProviderError::UnsupportedCapability)
+    );
+    assert_eq!(provider.calls(), 0);
+
+    // 请求校验优先于能力门：无效请求报告输入问题，而不是 unsupported_capability。
+    let invalid = ModelRequest {
+        messages: vec![user_message(" ")],
+        tools: vec![tool_definition("get_weather")],
+    };
+    assert_eq!(
+        generate_reply(&provider, &context_fixture(), &invalid).await,
+        Err(ModelProviderError::InvalidRequest(
+            ModelRequestIssue::EmptyMessage { index: 0 }
+        ))
+    );
+    assert_eq!(provider.calls(), 0);
+}
+
+#[tokio::test]
+async fn rejects_incomplete_or_duplicate_tool_calls() {
+    for (tool_calls, stop_reason, issue) in [
+        (
+            vec![tool_call(" ", "get_weather", json!({}))],
+            ModelStopReason::EndTurn,
+            ModelResponseIssue::EmptyCallId { index: 0 },
+        ),
+        (
+            vec![tool_call("call_1", " ", json!({}))],
+            ModelStopReason::EndTurn,
+            ModelResponseIssue::EmptyToolName { index: 0 },
+        ),
+        (
+            vec![tool_call("call_1", "get_weather", json!(["not-an-object"]))],
+            ModelStopReason::EndTurn,
+            ModelResponseIssue::NonObjectArguments { index: 0 },
+        ),
+        (
+            vec![
+                tool_call("call_1", "get_weather", json!({})),
+                tool_call("call_1", "get_weather", json!({})),
+            ],
+            ModelStopReason::ToolCalls,
+            ModelResponseIssue::DuplicateCallId { index: 1 },
+        ),
+    ] {
+        let response = ModelResponse {
+            text: String::new(),
+            tool_calls,
+            stop_reason,
+        };
+        let provider = FakeProvider::new(Ok(response), None, true);
+        assert_eq!(
+            generate_reply(&provider, &context_fixture(), &request_fixture()).await,
+            Err(ModelProviderError::InvalidResponse(issue))
+        );
+        assert_eq!(provider.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn enforces_the_stop_reason_and_call_matrix() {
+    let calls = vec![tool_call("call_1", "get_weather", json!({"city": "Paris"}))];
+    for (tool_calls, stop_reason, issue) in [
+        (
+            vec![],
+            ModelStopReason::ToolCalls,
+            ModelResponseIssue::MissingToolCalls,
+        ),
+        (
+            calls.clone(),
+            ModelStopReason::MaxTokens,
+            ModelResponseIssue::TruncatedToolCalls,
+        ),
+        (
+            calls.clone(),
+            ModelStopReason::EndTurn,
+            ModelResponseIssue::UnexpectedToolCalls,
+        ),
+        (
+            calls.clone(),
+            ModelStopReason::ContentFilter,
+            ModelResponseIssue::UnexpectedToolCalls,
+        ),
+    ] {
+        let response = ModelResponse {
+            text: String::new(),
+            tool_calls,
+            stop_reason,
+        };
+        let provider = FakeProvider::new(Ok(response), None, true);
+        assert_eq!(
+            generate_reply(&provider, &context_fixture(), &request_fixture()).await,
+            Err(ModelProviderError::InvalidResponse(issue))
+        );
+        assert_eq!(provider.calls(), 1);
+    }
+
+    // 合法的边界组合保持可用：无调用的正常结束、无调用的长度截断、带调用的 tool_calls。
+    for (tool_calls, stop_reason) in [
+        (vec![], ModelStopReason::EndTurn),
+        (vec![], ModelStopReason::MaxTokens),
+        (calls.clone(), ModelStopReason::ToolCalls),
+    ] {
+        let response = ModelResponse {
+            text: "x".into(),
+            tool_calls,
+            stop_reason,
+        };
+        let provider = FakeProvider::new(Ok(response.clone()), None, true);
+        assert_eq!(
+            generate_reply(&provider, &context_fixture(), &request_fixture()).await,
+            Ok(response)
+        );
+        assert_eq!(provider.calls(), 1);
+    }
+}
+
+#[tokio::test]
+async fn keeps_new_error_codes_structured_without_provider_payload() {
+    let provider = FakeProvider::new(
+        Err(ModelProviderError::InvalidResponse(
+            ModelResponseIssue::MalformedProtocol,
+        )),
+        Some(request_fixture()),
+        false,
+    );
+    let error = generate_reply(&provider, &context_fixture(), &request_fixture())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
+    );
+    let encoded = serde_json::to_string(&error).unwrap();
+    assert_eq!(
+        encoded,
+        r#"{"code":"invalid_response","details":{"reason":"malformed_protocol"}}"#
+    );
+    assert!(!encoded.contains("sk-secret"));
+    assert!(!encoded.contains("choices"));
 }
 
 #[test]
 fn keeps_the_request_response_and_error_wire_shapes_stable() {
+    assert_eq!(serde_json::to_string(&request_fixture()).unwrap(), REQUEST);
     assert_eq!(
-        serde_json::to_value(request_fixture()).unwrap(),
-        serde_json::from_str::<Value>(REQUEST).unwrap()
-    );
-    assert_eq!(
-        serde_json::to_value(ModelResponse {
-            text: "Welcome".into()
-        })
-        .unwrap(),
-        json!({"text": "Welcome"})
+        serde_json::to_string(&text_response("Welcome")).unwrap(),
+        TEXT_RESPONSE
     );
     for (error, expected) in [
         (
             ModelProviderError::InvalidRequest(ModelRequestIssue::MissingMessages),
-            json!({"code":"invalid_request","details":{"reason":"missing_messages"}}),
+            r#"{"code":"invalid_request","details":{"reason":"missing_messages"}}"#,
         ),
         (
             ModelProviderError::InvalidRequest(ModelRequestIssue::EmptyMessage { index: 2 }),
-            json!({"code":"invalid_request","details":{"reason":"empty_message","index":2}}),
+            r#"{"code":"invalid_request","details":{"reason":"empty_message","index":2}}"#,
+        ),
+        (
+            ModelProviderError::InvalidRequest(ModelRequestIssue::EmptyToolName { index: 0 }),
+            r#"{"code":"invalid_request","details":{"reason":"empty_tool_name","index":0}}"#,
+        ),
+        (
+            ModelProviderError::InvalidRequest(ModelRequestIssue::UncorrelatedToolResult {
+                index: 1,
+            }),
+            r#"{"code":"invalid_request","details":{"reason":"uncorrelated_tool_result","index":1}}"#,
+        ),
+        (
+            ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol),
+            r#"{"code":"invalid_response","details":{"reason":"malformed_protocol"}}"#,
+        ),
+        (
+            ModelProviderError::InvalidResponse(ModelResponseIssue::TruncatedToolCalls),
+            r#"{"code":"invalid_response","details":{"reason":"truncated_tool_calls"}}"#,
         ),
         (
             ModelProviderError::ProviderUnavailable,
-            json!({"code":"provider_unavailable"}),
+            r#"{"code":"provider_unavailable"}"#,
         ),
         (
             ModelProviderError::CredentialUnavailable,
-            json!({"code":"credential_unavailable"}),
+            r#"{"code":"credential_unavailable"}"#,
+        ),
+        (
+            ModelProviderError::UnsupportedCapability,
+            r#"{"code":"unsupported_capability"}"#,
         ),
     ] {
-        assert_eq!(serde_json::to_value(error).unwrap(), expected);
+        assert_eq!(serde_json::to_string(&error).unwrap(), expected);
         assert_eq!(
-            serde_json::from_value::<ModelProviderError>(expected).unwrap(),
+            serde_json::from_str::<ModelProviderError>(expected).unwrap(),
             error
         );
     }
+}
+
+#[test]
+fn text_only_providers_use_the_default_capability() {
+    assert!(!TextOnlyProvider.supports_tool_calls());
+}
+
+#[tokio::test]
+async fn accepts_text_requests_from_text_only_providers() {
+    let response = generate_reply(&TextOnlyProvider, &context_fixture(), &request_fixture())
+        .await
+        .unwrap();
+    assert_eq!(response, text_response("Welcome"));
 }

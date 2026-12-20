@@ -1,4 +1,5 @@
 pub mod credentials;
 pub mod grants;
 pub mod local;
+pub mod model;
 mod sqlite;

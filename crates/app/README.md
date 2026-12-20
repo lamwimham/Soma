@@ -2,13 +2,17 @@
 
 The first conversation workflow calls `generate_reply` using an injected `agent_core::model::ModelProvider`. The host supplies the agent, device, and task references in `ModelContext`. The context is an internal domain value and has no wire representation. The host authorizes the outbound action before entering the use case. The adapter selects what is sent to a provider and maps transport or credential failures to the public errors. [Desktop security decisions](../../docs/desktop-security.md)
 
-`ModelRequest` carries ordered `messages` with a `role` of `system`, `user`, or `assistant` and a `text` string. The application supplies the trusted conversation history and system role. A successful `ModelResponse` carries `text`. Requests with no messages or a whitespace-only message return `invalid_request` without calling the provider.
+`ModelRequest` carries ordered `messages` and the request-scoped `tools` available for this turn. The application supplies the trusted conversation history. A message has a provider-neutral `role` (`system`, `user`, `assistant`, or `tool`), `text`, an optional `tool_call_id`, and zero or more structured `tool_calls`. An assistant message that carries tool calls may have empty text. A tool result must correlate to a tool call from an earlier assistant message. A successful `ModelResponse` carries `text`, zero or more tool calls, and a stop reason.
+
+`generate_reply` validates message roles, tool definitions, and call/result correlation before invoking the provider. When the request offers tools but the provider does not report support through `supports_tool_calls`, it returns `unsupported_capability` without calling the provider. It also validates responses: call IDs and names must be non-empty and unique, arguments must be JSON objects, and the stop reason must agree with the calls, so truncated or incomplete call sets are rejected. Assistant text is never parsed into arguments. Requests with no messages or a whitespace-only message return `invalid_request` without calling the provider.
 
 | Error code | Details |
 | --- | --- |
-| `invalid_request` | `reason` is `missing_messages` or `empty_message`. The latter includes a zero-based `index`. |
+| `invalid_request` | `reason` is `missing_messages`, `empty_message`, `empty_tool_name`, `duplicate_tool_name`, `invalid_tool_schema`, `missing_tool_call_id`, `unexpected_tool_call_id`, or `uncorrelated_tool_result`. All reasons except `missing_messages` include a zero-based `index`. |
+| `invalid_response` | `reason` is `malformed_protocol`, `unsupported_stop_reason`, `empty_call_id`, `empty_tool_name`, `malformed_arguments`, `non_object_arguments`, `duplicate_call_id`, `missing_tool_calls`, `unexpected_tool_calls`, or `truncated_tool_calls`. Indexed reasons include a zero-based `index`. |
 | `provider_unavailable` | Omitted |
 | `credential_unavailable` | Omitted |
+| `unsupported_capability` | Omitted. Returned before calling a provider that does not support the offered tools. |
 
 Treat these JSON shapes, role names, and error codes as compatibility boundaries. Preserve them for existing callers and add compatibility coverage before changing the contract. UI copy is localized using codes and safe structured details. Transport status text, secrets, and provider payloads remain outside the error.
 

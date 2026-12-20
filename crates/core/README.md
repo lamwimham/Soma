@@ -8,6 +8,16 @@ Treat emitted identifier shapes and status names as compatibility boundaries. Ad
 
 Memory contracts follow the same boundary. `MemoryItem` carries an Agent DID, kind, provenance, optional source reference, and UTC timestamps. `MemoryStore` receives the active Agent DID on every operation, so adapters can enforce tenant isolation before returning data. Search is bounded by `MAX_MEMORY_QUERY_LIMIT` and remains independent of SQLite, FTS, or vector implementations. See [`docs/memory-contract.md`](../../docs/memory-contract.md).
 
+## Model provider contract
+
+`agent_core::model` defines provider-neutral request, response, message, tool, and error types. A request carries ordered `messages` and the `tools` available for this turn. A message has a `role` (`system`, `user`, `assistant`, or `tool`), a `text` string, an optional `tool_call_id`, and zero or more structured `tool_calls`. Each call has a stable `call_id`, a tool `name`, and JSON `arguments`. A response carries `text`, zero or more `tool_calls`, and a `stop_reason`.
+
+The wire keys are `messages`, `tools`, `role`, `text`, `tool_call_id`, `tool_calls`, `call_id`, `name`, `description`, `input_schema`, `arguments`, `stop_reason`, `code`, and `details`. Treat them as compatibility boundaries and add fixture coverage before changing them. See the [compatibility fixture](tests/fixtures/model-contract-v1.json).
+
+When no tools are available, `tools`, `tool_calls`, and `tool_call_id` are omitted, `text` is always serialized, and `stop_reason` defaults to `end_turn` and is omitted. A text-only request therefore remains `{"messages":[{"role":"user","text":"Hello"}]}` and a text-only response remains `{"text":"Welcome"}`. New fields are additive, defaulted, and omitted when empty so older consumers can ignore them. The `ModelStopReason` values are `end_turn`, `tool_calls`, `max_tokens`, and `content_filter`.
+
+`ModelProvider::supports_tool_calls` defaults to `false`, so text-only adapters need no change. A provider that reports the capability must return only complete calls: the application validates call IDs, names, argument objects, duplicates, and the stop reason before returning a response. Provider-specific protocol structures and argument-string parsing belong to `agent-infra`; core never holds vendor types or parses transport payloads. Assistant text is data and never becomes executable arguments.
+
 ## Security action contract
 
 An `ActionProposal` accepts only a stable action ID such as `model.invoke`. The host supplies `ActionFacts` from its authenticated session, task, action catalog, endpoint and artifact configuration, and active policy. Facts identify the owner, agent, device, task, request, and attempt. They also include the resource and its owning agent, data scope, destination, optional plugin identity and SHA-256 artifact digest, and a nonzero policy revision. Preparation establishes one action for policy, approval, and execution to reference. Policy evaluation must still decide whether that action may proceed.

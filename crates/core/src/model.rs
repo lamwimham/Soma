@@ -12,15 +12,37 @@ pub struct ModelContext {
     pub task_id: TaskId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 一次模型调用的输入。
+///
+/// 兼容性不变量：`tools` 只在本次请求提供工具时出现；未提供工具时字段省略，
+/// 因此 M0 的纯文本请求仍逐字节保持 `{"messages":[...]}` 形状。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRequest {
     pub messages: Vec<ModelMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ModelToolDefinition>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 本次请求作用域内的工具声明。它不是持久注册表；调用方只提供当前可用工具。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+}
+
+/// 对话历史中的一条消息。
+///
+/// 兼容性不变量：`tool_call_id` 与 `tool_calls` 只在工具调用流量中出现，
+/// 纯文本消息仍逐字节保持 `{"role":...,"text":...}` 形状。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelMessage {
     pub role: ModelRole,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ModelToolCall>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,18 +51,112 @@ pub enum ModelRole {
     System,
     User,
     Assistant,
+    /// 工具执行结果消息，通过 `tool_call_id` 关联此前 assistant 消息中的调用。
+    Tool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// 模型要求执行的一次工具调用。参数是未执行、未校验的 JSON 值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelToolCall {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+/// 模型停止生成的原因。
+///
+/// 兼容性不变量：`EndTurn` 是默认值且不序列化，纯文本响应仍保持 `{"text":"..."}`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelStopReason {
+    #[default]
+    EndTurn,
+    ToolCalls,
+    MaxTokens,
+    ContentFilter,
+}
+
+fn is_end_turn(reason: &ModelStopReason) -> bool {
+    matches!(reason, ModelStopReason::EndTurn)
+}
+
+/// 一次模型输出：文本、零或多个结构化工具调用，以及停止原因。
+///
+/// `text` 始终序列化（纯工具调用时为空串）；新增字段一律默认省略，
+/// 以维持 M0 的 `{"text":"..."}` 形状。`arguments` 保持原样，绝不由文本推断。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelResponse {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ModelToolCall>,
+    #[serde(default, skip_serializing_if = "is_end_turn")]
+    pub stop_reason: ModelStopReason,
 }
 
+/// 供应商请求违反中性契约时的结构化原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum ModelRequestIssue {
     MissingMessages,
-    EmptyMessage { index: usize },
+    EmptyMessage {
+        index: usize,
+    },
+    /// 工具定义名称为空或仅含空白。
+    EmptyToolName {
+        index: usize,
+    },
+    DuplicateToolName {
+        index: usize,
+    },
+    /// 工具输入 schema 必须是 JSON object。
+    InvalidToolSchema {
+        index: usize,
+    },
+    /// `role=tool` 的消息缺少关联调用 ID。
+    MissingToolCallId {
+        index: usize,
+    },
+    /// 非 `role=tool` 的消息携带了关联调用 ID。
+    UnexpectedToolCallId {
+        index: usize,
+    },
+    /// 工具结果无法关联到更早出现的 assistant 工具调用。
+    UncorrelatedToolResult {
+        index: usize,
+    },
+}
+
+/// 供应商输出违反中性契约时的结构化原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum ModelResponseIssue {
+    /// 供应商信封、`choices` 或 `message` 缺失或不可解析。
+    MalformedProtocol,
+    /// `finish_reason` 不在已知映射内。
+    UnsupportedStopReason,
+    EmptyCallId {
+        index: usize,
+    },
+    EmptyToolName {
+        index: usize,
+    },
+    /// 参数字符串在协议层无法解析，或解析后不是 JSON object。
+    MalformedArguments {
+        index: usize,
+    },
+    /// 中性契约要求工具参数是 JSON object。
+    NonObjectArguments {
+        index: usize,
+    },
+    DuplicateCallId {
+        index: usize,
+    },
+    /// 停止原因声明有工具调用，但响应未提供任何调用。
+    MissingToolCalls,
+    /// 停止原因不允许工具调用，但响应携带了调用。
+    UnexpectedToolCalls,
+    /// 输出因长度上限被截断，调用不可执行。
+    TruncatedToolCalls,
 }
 
 /// 对外仅传安全的错误码与结构化参数，不携带供应商错误正文或凭证。
@@ -49,10 +165,14 @@ pub enum ModelRequestIssue {
 pub enum ModelProviderError {
     #[error("invalid model request")]
     InvalidRequest(ModelRequestIssue),
+    #[error("model provider returned an invalid response")]
+    InvalidResponse(ModelResponseIssue),
     #[error("model provider is unavailable")]
     ProviderUnavailable,
     #[error("model provider credential is unavailable")]
     CredentialUnavailable,
+    #[error("model provider does not support the requested capability")]
+    UnsupportedCapability,
 }
 
 #[async_trait]
@@ -62,4 +182,9 @@ pub trait ModelProvider: Send + Sync {
         context: &ModelContext,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ModelProviderError>;
+
+    /// 默认不支持工具调用；纯文本适配器无需实现此方法。
+    fn supports_tool_calls(&self) -> bool {
+        false
+    }
 }
