@@ -69,3 +69,13 @@ stay out of errors, diagnostics, and audit records.
 The desktop composition root (#36) supplies `SqliteGrantStore`, `SqliteAuditLog`, the platform
 approval verifier, the current policy document, and the effect executors. No host surface should
 call the grant store, credential boundary, or provider adapter directly.
+
+## Audit maintenance
+
+`audit_maintenance` exposes the host-only audit lifecycle: `retention_report` reads the local
+record count, oldest timestamp, and storage size and reports whether the configured threshold is
+exceeded without deleting anything; `export_audit` first verifies the whole chain, then returns
+an Agent-scoped, versioned export document with a chain attestation, and fails closed when the
+chain is broken or the export would exceed 10,000 records; `erase_audit` removes the whole local
+chain in one transaction and restores the append-only triggers. None of these are Agent tools or
+plugin capabilities. See [`docs/audit-retention.md`](../../docs/audit-retention.md).

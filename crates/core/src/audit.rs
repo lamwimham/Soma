@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU64;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -673,4 +673,102 @@ mod tests {
             assert_eq!(body.kind(), kind);
         }
     }
+}
+
+/// 单次本地导出的记录上限。超过时提示用户缩小范围，而不是无界占用内存。
+pub const MAX_EXPORT_RECORDS: usize = 10_000;
+
+/// M1 本地保留策略。达到上限只提示用户导出并显式清除，不自动裁剪哈希链。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditRetentionPolicy {
+    pub max_records: u64,
+    pub max_age: TimeDelta,
+}
+
+impl Default for AuditRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_records: 100_000,
+            max_age: TimeDelta::days(90),
+        }
+    }
+}
+
+impl AuditRetentionPolicy {
+    pub fn new(max_records: u64, max_age: TimeDelta) -> Result<Self, AuditEventError> {
+        if max_records == 0 || max_age <= TimeDelta::zero() {
+            return Err(AuditEventError::InvalidEvent);
+        }
+        Ok(Self {
+            max_records,
+            max_age,
+        })
+    }
+
+    /// 记录数或最早记录年龄任一超限即提示维护；不会自动删除任何记录。
+    pub fn exceeded(&self, status: &AuditRetentionStatus, now: DateTime<Utc>) -> bool {
+        status.record_count > self.max_records
+            || status
+                .oldest_recorded_at
+                .is_some_and(|oldest| now - oldest > self.max_age)
+    }
+}
+
+/// 保留维护所需的本地状态。字节数包含主库与 WAL 的当前大小。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditRetentionStatus {
+    pub record_count: u64,
+    pub head_hash: String,
+    pub oldest_recorded_at: Option<DateTime<Utc>>,
+    pub estimated_bytes: u64,
+}
+
+/// 只统计当前 Agent 的导出范围，但链证明属于整条本地链。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditChainAttestation {
+    pub checkpoint: AuditCheckpoint,
+    pub verification: AuditVerification,
+}
+
+/// 版本化导出文档。记录已按 Agent 范围过滤；链证明说明导出时的整链校验结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditExportDocument {
+    pub schema_version: u8,
+    pub agent_did: AgentDid,
+    pub generated_at: DateTime<Utc>,
+    pub records: Vec<AuditRecord>,
+    pub chain: AuditChainAttestation,
+}
+
+impl AuditExportDocument {
+    pub fn new(
+        agent_did: AgentDid,
+        generated_at: DateTime<Utc>,
+        records: Vec<AuditRecord>,
+        chain: AuditChainAttestation,
+    ) -> Result<Self, AuditEventError> {
+        if records.len() > MAX_EXPORT_RECORDS {
+            return Err(AuditEventError::InvalidEvent);
+        }
+        if records
+            .iter()
+            .any(|record| record.event.subject.agent_did != agent_did)
+        {
+            return Err(AuditEventError::InvalidEvent);
+        }
+        Ok(Self {
+            schema_version: 1,
+            agent_did,
+            generated_at,
+            records,
+            chain,
+        })
+    }
+}
+
+/// 用户操作的本地审计生命周期端口。应用层只通过宿主调用，不注册 Agent 工具能力。
+pub trait AuditLifecycle: AuditStore {
+    fn retention_status(&self) -> Result<AuditRetentionStatus, AuditStoreError>;
+    /// 整条本地链一次性删除。部分删除会破坏哈希链，因此不支持按条裁剪。
+    fn erase_all(&self) -> Result<(), AuditStoreError>;
 }
