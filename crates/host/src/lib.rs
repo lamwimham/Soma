@@ -1,0 +1,528 @@
+//! 桌面宿主的组合根：把应用用例接到本地 SQLite、审计、授权、技能与模型适配器上。
+//!
+//! Tauri 或其它本地宿主只依赖本 crate，不直接访问存储、授权或供应商适配器。授权策略由
+//! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agent_app::agent::{AgentLoop, AgentLoopConfig, Cancellation, TurnOutcome, TurnRequest};
+use agent_app::authorization::{
+    AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
+};
+use agent_app::memory::{MemoryService, MemoryServiceError};
+use agent_app::security::prepare_action;
+use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
+use agent_core::audit::{
+    AuditApprovalOutcome, AuditCorrelation, AuditEventBody, AuditEventDraft, AuditEventError,
+    AuditSink, AuditStoreError, AuditSubject,
+};
+use agent_core::conversation::{
+    ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError, Execution,
+    TurnInput,
+};
+use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
+use agent_core::memory::{
+    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
+};
+use agent_core::model::{ModelProvider, ModelRequest};
+use agent_core::security::approval::{ApprovalError, VerifiedApproval};
+use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
+use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust};
+use agent_core::security::{
+    ActionContext, ActionDestination, ActionFacts, ActionId, ActionProposal, ActionResource,
+    ActionTarget, DataScope, HttpsEndpoint, PolicyDecision, PreparedAction,
+};
+use agent_core::skill::{SkillMetadata, SkillScope};
+use agent_infra::audit::SqliteAuditLog;
+use agent_infra::grants::SqliteGrantStore;
+use agent_infra::local::SqliteAgentStore;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use thiserror::Error;
+use uuid::Uuid;
+
+type Clock = Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
+type StoreClock = Box<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
+
+#[derive(Debug, Error)]
+pub enum HostError {
+    #[error(transparent)]
+    Conversation(#[from] ConversationStoreError),
+    #[error(transparent)]
+    Loop(#[from] agent_app::agent::AgentLoopError),
+    #[error(transparent)]
+    Memory(#[from] MemoryServiceError),
+    #[error(transparent)]
+    SkillDiscovery(#[from] SkillDiscoveryError),
+    #[error(transparent)]
+    Audit(#[from] AuditStoreError),
+    #[error(transparent)]
+    Grants(#[from] agent_core::security::grants::GrantError),
+    #[error("trusted time is unavailable")]
+    ClockUnavailable,
+    #[error("the host policy is unavailable or invalid")]
+    PolicyUnavailable,
+    #[error("the host configuration is invalid")]
+    InvalidConfig,
+}
+
+/// 可信审批端口。桌面宿主用平台 verifier 与界面实现；测试用本地 fake 实现。
+///
+/// 端口只返回已绑定同一动作与当前策略的 `VerifiedApproval`；宿主随后签发并消费一次性
+/// 授权。每次 L2 请求都需要一次有效审批（后续可扩展为有界次数的会话审批）。
+#[async_trait]
+pub trait ActionApprover: Send + Sync {
+    async fn verify(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+        lifetime: chrono::TimeDelta,
+        max_uses: u8,
+    ) -> Result<VerifiedApproval, ApprovalError>;
+}
+
+/// 宿主的本地配置。每个数据库使用独立文件；技能根由宿主显式给出。
+pub struct HostConfig {
+    pub agent_did: AgentDid,
+    pub owner: UserId,
+    pub device_id: DeviceId,
+    pub conversation_database: PathBuf,
+    pub audit_database: PathBuf,
+    pub grant_database: PathBuf,
+    pub skill_roots: Vec<SkillRoot>,
+    pub policy_document: Option<String>,
+    /// L2 模型请求的目标端点；进入动作绑定与策略评估。
+    pub model_destination: HttpsEndpoint,
+    pub instructions: String,
+    pub loop_config: AgentLoopConfig,
+    pub approver: Arc<dyn ActionApprover>,
+}
+
+pub struct DesktopHost {
+    config: HostConfig,
+    store: SqliteAgentStore,
+    audit: SqliteAuditLog<StoreClock>,
+    grants: SqliteGrantStore<StoreClock>,
+    skills: SkillCatalog,
+    policy: LocalPolicy,
+    provider: Arc<dyn ModelProvider>,
+    clock: Clock,
+    approver: Arc<dyn ActionApprover>,
+}
+
+impl DesktopHost {
+    pub fn open(
+        config: HostConfig,
+        provider: Arc<dyn ModelProvider>,
+        clock: Clock,
+    ) -> Result<Self, HostError> {
+        let policy = LocalPolicy::load(config.policy_document.as_deref());
+        if policy.revision().is_none() {
+            return Err(HostError::PolicyUnavailable);
+        }
+        let store = SqliteAgentStore::open(&config.conversation_database)?;
+        let audit = SqliteAuditLog::open(&config.audit_database, store_clock(&clock))?;
+        let grants = SqliteGrantStore::open(&config.grant_database, store_clock(&clock))?;
+        grants
+            .activate_policy(policy.revision().ok_or(HostError::PolicyUnavailable)?)
+            .map_err(|_| HostError::PolicyUnavailable)?;
+        let skills = SkillCatalog::discover(config.skill_roots.clone())?;
+        let approver = Arc::clone(&config.approver);
+        Ok(Self {
+            config,
+            store,
+            audit,
+            grants,
+            skills,
+            policy,
+            provider,
+            clock,
+            approver,
+        })
+    }
+
+    pub fn agent_did(&self) -> &AgentDid {
+        &self.config.agent_did
+    }
+
+    pub fn skill_summaries(&self) -> &[SkillMetadata] {
+        self.skills.summaries()
+    }
+
+    /// 一次完整的回合：接纳输入、策略授权、模型/工具循环、提交与审计。
+    pub async fn run_turn(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        cancellation: &Cancellation,
+    ) -> Result<TurnOutcome, HostError> {
+        let now = self.now()?;
+        let authorizer = PolicyAuthorizer {
+            policy: &self.policy,
+            audit: &self.audit,
+            grants: &self.grants,
+            approver: self.approver.as_ref(),
+            config: &self.config,
+        };
+        let agent_loop = AgentLoop::new(
+            self.provider.as_ref(),
+            &self.store,
+            &self.store,
+            &self.skills,
+            &authorizer,
+            self.config.loop_config.clone(),
+        );
+        Ok(agent_loop
+            .run_turn(
+                TurnRequest {
+                    scope,
+                    device_id: self.config.device_id,
+                    request_id,
+                    input,
+                    instructions: &self.config.instructions,
+                    now,
+                },
+                cancellation,
+            )
+            .await?)
+    }
+
+    pub async fn history(
+        &self,
+        scope: &ConversationScope,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<ConversationMessage>, HostError> {
+        Ok(self.store.history(scope, before, limit).await?)
+    }
+
+    pub async fn latest_execution(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Execution, HostError> {
+        Ok(self.store.latest_execution(scope).await?)
+    }
+
+    pub async fn capture_memory(
+        &self,
+        kind: MemoryKind,
+        content: String,
+        provenance: MemoryProvenance,
+        source_ref: Option<String>,
+    ) -> Result<MemoryItem, HostError> {
+        let now = self.now()?;
+        Ok(MemoryService::new(&self.store)
+            .capture(
+                self.config.agent_did.clone(),
+                kind,
+                content,
+                provenance,
+                source_ref,
+                now,
+            )
+            .await?)
+    }
+
+    pub async fn search_memory(&self, query: MemoryQuery) -> Result<Vec<MemoryMatch>, HostError> {
+        Ok(MemoryService::new(&self.store)
+            .search(&self.config.agent_did, query)
+            .await?)
+    }
+
+    pub async fn inspect_memory(&self, memory_id: MemoryId) -> Result<MemoryItem, HostError> {
+        Ok(MemoryService::new(&self.store)
+            .inspect(&self.config.agent_did, memory_id)
+            .await?)
+    }
+
+    pub async fn delete_memory(&self, memory_id: MemoryId) -> Result<(), HostError> {
+        Ok(MemoryService::new(&self.store)
+            .delete(&self.config.agent_did, memory_id)
+            .await?)
+    }
+
+    fn now(&self) -> Result<DateTime<Utc>, HostError> {
+        (self.clock)().ok_or(HostError::ClockUnavailable)
+    }
+}
+
+/// 宿主策略授权：为每次出站模型请求和工具调用构造动作事实，评估本地策略并写入审计。
+struct PolicyAuthorizer<'a> {
+    policy: &'a LocalPolicy,
+    audit: &'a dyn AuditSink,
+    config: &'a HostConfig,
+    grants: &'a dyn GrantStore,
+    approver: &'a dyn ActionApprover,
+}
+
+impl<'a> PolicyAuthorizer<'a> {
+    fn evaluate<'b>(
+        &self,
+        facts: AuthFacts<'b>,
+    ) -> Result<(PreparedAction, PolicyEvaluation), AuthorizationError> {
+        let revision = self
+            .policy
+            .revision()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let (action_id, resource, destination, data_scope, parameters) = match facts.kind {
+            AuthKind::Model(request) => {
+                let bytes =
+                    serde_json::to_vec(request).map_err(|_| AuthorizationError::Unavailable)?;
+                (
+                    "model.invoke",
+                    format!("conversation/{}", Uuid::from(facts.conversation)),
+                    ActionDestination::Https(self.config.model_destination.clone()),
+                    DataScope::AgentPrivate,
+                    json!({
+                        "request_bytes": bytes.len(),
+                        "tools": request.tools.len(),
+                        "messages": request.messages.len(),
+                    }),
+                )
+            }
+            AuthKind::Tool(tool) => {
+                let (action, resource) = match tool.tool {
+                    "memory_search" => ("memory.read", "memory/query"),
+                    "load_skill" => ("skill.load", "skill/catalog"),
+                    _ => return Err(AuthorizationError::Denied),
+                };
+                (
+                    action,
+                    resource.to_owned(),
+                    ActionDestination::Local,
+                    DataScope::AgentPrivate,
+                    tool.arguments.clone(),
+                )
+            }
+        };
+        let action_id = ActionId::try_from(action_id.to_owned())
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let context = ActionContext {
+            owner: self.config.owner,
+            agent_did: self.config.agent_did.clone(),
+            device: self.config.device_id,
+            task: facts.task,
+            request_id: Uuid::from(facts.execution),
+            attempt_id: Uuid::now_v7(),
+        };
+        let resource = ActionResource::new(self.config.agent_did.clone(), resource)
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let facts = ActionFacts {
+            action_id: action_id.clone(),
+            context,
+            target: ActionTarget {
+                resource,
+                data_scope,
+                destination,
+                plugin: None,
+            },
+            policy_revision: revision,
+        };
+        let proposal: ActionProposal =
+            serde_json::from_value(json!({ "action_id": action_id.as_str() }))
+                .map_err(|_| AuthorizationError::Unavailable)?;
+        let action = prepare_action(proposal, facts, parameters)
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        let evaluation = self.policy.evaluate(&action, SubjectTrust::Verified, None);
+        if evaluation.policy_revision() != Some(revision) {
+            return Err(AuthorizationError::Unavailable);
+        }
+        // 决策审计失败时拒绝出站：审计是强制证据，不是尽力而为。
+        self.audit_decision(&action, &evaluation)?;
+        Ok((action, evaluation))
+    }
+
+    fn audit_decision(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+    ) -> Result<(), AuthorizationError> {
+        let revision = evaluation
+            .policy_revision()
+            .ok_or(AuthorizationError::Unavailable)?;
+        let draft = AuditEventDraft {
+            subject: AuditSubject::for_action(action),
+            correlation: AuditCorrelation::for_action(action),
+            body: AuditEventBody::PolicyDecision {
+                decision: evaluation.decision(),
+                reason: evaluation.reason(),
+                policy_revision: revision,
+            },
+        };
+        self.audit
+            .append(draft)
+            .map(|_| ())
+            .map_err(|_| AuthorizationError::Unavailable)
+    }
+
+    async fn decide(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+    ) -> Result<(), AuthorizationError> {
+        match evaluation.decision() {
+            PolicyDecision::Allow => Ok(()),
+            PolicyDecision::Deny => Err(AuthorizationError::Denied),
+            PolicyDecision::RequireApproval => {
+                let lifetime = chrono::TimeDelta::seconds(90);
+                let verified = self
+                    .approver
+                    .verify(action, evaluation, lifetime, 1)
+                    .await
+                    .map_err(|_| AuthorizationError::Denied)?;
+                self.audit_approval(action, &verified)?;
+                let access = GrantAccess::new(action, evaluation)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+                let issuance = GrantIssuance::new(access, verified)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+                let grant = self
+                    .grants
+                    .issue(&issuance)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+                self.audit_grant_issued(action, grant, &issuance)?;
+                self.grants
+                    .consume(
+                        grant,
+                        &GrantAccess::new(action, evaluation)
+                            .map_err(|_| AuthorizationError::Unavailable)?,
+                    )
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+                self.audit_grant_used(action, grant)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn audit_approval(
+        &self,
+        action: &PreparedAction,
+        verified: &VerifiedApproval,
+    ) -> Result<(), AuthorizationError> {
+        self.audit_event(
+            action,
+            AuditEventBody::ApprovalOutcome {
+                outcome: AuditApprovalOutcome::Approved,
+                evidence_id: Some(verified.evidence_id()),
+                expires_at: Some(verified.expires_at()),
+                max_uses: Some(verified.max_uses()),
+            },
+        )
+    }
+
+    fn audit_grant_issued(
+        &self,
+        action: &PreparedAction,
+        grant: GrantId,
+        issuance: &GrantIssuance<'_>,
+    ) -> Result<(), AuthorizationError> {
+        self.audit_event(
+            action,
+            AuditEventBody::GrantIssued {
+                grant_id: grant,
+                evidence_id: issuance.evidence_id(),
+                expires_at: issuance.expires_at(),
+                max_uses: issuance.max_uses(),
+            },
+        )
+    }
+
+    fn audit_grant_used(
+        &self,
+        action: &PreparedAction,
+        grant: GrantId,
+    ) -> Result<(), AuthorizationError> {
+        self.audit_event(
+            action,
+            AuditEventBody::GrantUsed {
+                grant_id: grant,
+                use_number: 1,
+            },
+        )
+    }
+
+    fn audit_event(
+        &self,
+        action: &PreparedAction,
+        body: AuditEventBody,
+    ) -> Result<(), AuthorizationError> {
+        let draft = AuditEventDraft {
+            subject: AuditSubject::for_action(action),
+            correlation: AuditCorrelation::for_action(action),
+            body,
+        };
+        self.audit
+            .append(draft)
+            .map(|_| ())
+            .map_err(|_| AuthorizationError::Unavailable)
+    }
+}
+
+enum AuthKind<'a> {
+    Model(&'a ModelRequest),
+    Tool(&'a ToolCallAuthorization<'a>),
+}
+
+struct AuthFacts<'a> {
+    task: TaskId,
+    conversation: ConversationId,
+    execution: ExecutionId,
+    kind: AuthKind<'a>,
+}
+
+#[async_trait::async_trait]
+impl AgentAuthorizer for PolicyAuthorizer<'_> {
+    async fn authorize_model_request(
+        &self,
+        facts: ModelRequestAuthorization<'_>,
+    ) -> Result<(), AuthorizationError> {
+        let (action, evaluation) = self.evaluate(AuthFacts {
+            task: facts.task_id,
+            conversation: facts.conversation_id,
+            execution: facts.execution_id,
+            kind: AuthKind::Model(facts.request),
+        })?;
+        self.decide(&action, &evaluation).await
+    }
+
+    async fn authorize_tool_call(
+        &self,
+        facts: ToolCallAuthorization<'_>,
+    ) -> Result<(), AuthorizationError> {
+        let (action, evaluation) = self.evaluate(AuthFacts {
+            task: facts.task_id,
+            conversation: facts.conversation_id,
+            execution: facts.execution_id,
+            kind: AuthKind::Tool(&facts),
+        })?;
+        self.decide(&action, &evaluation).await
+    }
+}
+
+fn store_clock(clock: &Clock) -> StoreClock {
+    let clock = Arc::clone(clock);
+    Box::new(move || clock())
+}
+
+/// 把审计事件转换成稳定的宿主错误码，供后续 IPC 展示。
+pub fn audit_event_error(error: AuditEventError) -> &'static str {
+    match error {
+        AuditEventError::InvalidEvent
+        | AuditEventError::EncodingFailed
+        | AuditEventError::UnsupportedVersion
+        | AuditEventError::InvalidSequence
+        | AuditEventError::InvalidHash
+        | AuditEventError::InvalidBinding
+        | AuditEventError::InvalidCode => "audit_invalid_event",
+    }
+}
+
+/// 暴露给宿主的技能作用域名称，供 IPC 与消息目录使用。
+pub fn skill_scope_name(scope: SkillScope) -> &'static str {
+    match scope {
+        SkillScope::User => "user",
+        SkillScope::Project => "project",
+    }
+}

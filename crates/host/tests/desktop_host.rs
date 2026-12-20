@@ -1,0 +1,514 @@
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use agent_app::agent::{Cancellation, TurnOutcome};
+use agent_app::security::ApprovalService;
+use agent_app::skill::SkillRoot;
+use agent_core::conversation::{ConversationScope, ExecutionState, ExecutionStop, TurnInput};
+use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
+use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery};
+use agent_core::model::{
+    ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelStopReason,
+    ModelToolCall,
+};
+use agent_core::security::approval::{
+    ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
+};
+use agent_core::security::policy::PolicyEvaluation;
+use agent_core::security::PreparedAction;
+use agent_core::skill::SkillScope;
+use agent_host::{ActionApprover, DesktopHost, HostConfig, HostError};
+use agent_infra::audit::SqliteAuditLog;
+use async_trait::async_trait;
+use chrono::TimeDelta;
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use uuid::Uuid;
+
+const POLICY: &str = r#"{
+  "schema_version": 1,
+  "revision": 7,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    }
+  ]
+}"#;
+const START_SECONDS: i64 = 1_800_000_000;
+
+struct TempDirectory(PathBuf);
+
+impl TempDirectory {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("soma-host-{label}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn did(value: &str) -> AgentDid {
+    AgentDid::try_from(value.to_owned()).unwrap()
+}
+
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp(START_SECONDS, 0).unwrap()
+}
+
+struct Clock(AtomicI64);
+
+impl Clock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self(AtomicI64::new(START_SECONDS)))
+    }
+
+    fn now(&self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(self.0.load(Ordering::SeqCst), 0)
+    }
+}
+
+struct FakeVerifier;
+
+#[async_trait]
+impl ApprovalVerifier for FakeVerifier {
+    async fn verify(
+        &self,
+        challenge: &agent_core::security::approval::ApprovalChallenge<'_>,
+        evidence: &[u8],
+    ) -> Result<Uuid, VerificationFailure> {
+        if challenge.signing_bytes().unwrap() != evidence {
+            return Err(VerificationFailure::InvalidEvidence);
+        }
+        Ok(Uuid::from_u128(42))
+    }
+}
+
+struct FakeApprover {
+    clock: Arc<Clock>,
+}
+
+impl FakeApprover {
+    fn new(clock: &Arc<Clock>) -> Self {
+        Self {
+            clock: Arc::clone(clock),
+        }
+    }
+}
+
+#[async_trait]
+impl ActionApprover for FakeApprover {
+    async fn verify(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+        lifetime: TimeDelta,
+        _max_uses: u8,
+    ) -> Result<VerifiedApproval, ApprovalError> {
+        let clock = Arc::clone(&self.clock);
+        let service = ApprovalService::new(FakeVerifier, move || clock.now());
+        let challenge = service.start(action, evaluation, lifetime)?;
+        let evidence = challenge.signing_bytes()?;
+        service
+            .verify(challenge, action, evaluation, &evidence)
+            .await
+    }
+}
+
+#[derive(Default)]
+struct ScriptedProvider {
+    script: Mutex<VecDeque<Result<ModelResponse, ModelProviderError>>>,
+    requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl ScriptedProvider {
+    fn scripted(script: Vec<Result<ModelResponse, ModelProviderError>>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(script.into()),
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn requests(&self) -> Vec<ModelRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl ModelProvider for ScriptedProvider {
+    async fn generate(
+        &self,
+        _context: &ModelContext,
+        request: &ModelRequest,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        self.requests.lock().unwrap().push(request.clone());
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Err(ModelProviderError::ProviderUnavailable))
+    }
+
+    fn supports_tool_calls(&self) -> bool {
+        true
+    }
+}
+
+fn text_response(text: &str) -> ModelResponse {
+    ModelResponse {
+        text: text.to_owned(),
+        tool_calls: Vec::new(),
+        stop_reason: ModelStopReason::EndTurn,
+    }
+}
+
+fn tool_response(call: ModelToolCall) -> ModelResponse {
+    ModelResponse {
+        text: String::new(),
+        tool_calls: vec![call],
+        stop_reason: ModelStopReason::ToolCalls,
+    }
+}
+
+fn memory_search(call_id: &str, query: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "memory_search".to_owned(),
+        arguments: json!({"query": query}),
+    }
+}
+
+fn load_skill(call_id: &str, id: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "load_skill".to_owned(),
+        arguments: json!({"id": id}),
+    }
+}
+
+fn scope() -> ConversationScope {
+    ConversationScope {
+        agent_did: did("did:web:agent.example"),
+        conversation_id: ConversationId::from(Uuid::from_u128(10)),
+    }
+}
+
+fn host_config(
+    directory: &TempDirectory,
+    agent: &AgentDid,
+    skills: Vec<SkillRoot>,
+    clock: &Arc<Clock>,
+) -> HostConfig {
+    HostConfig {
+        agent_did: agent.clone(),
+        owner: UserId::from(Uuid::from_u128(1)),
+        device_id: DeviceId::from(Uuid::from_u128(2)),
+        conversation_database: directory.path().join("conversation.sqlite"),
+        audit_database: directory.path().join("audit.sqlite"),
+        grant_database: directory.path().join("grants.sqlite"),
+        skill_roots: skills,
+        policy_document: Some(POLICY.to_owned()),
+        model_destination: agent_core::security::HttpsEndpoint::try_from(
+            "https://provider.example/chat",
+        )
+        .unwrap(),
+        instructions: "You are a local test agent.".to_owned(),
+        loop_config: Default::default(),
+        approver: Arc::new(FakeApprover::new(clock)),
+    }
+}
+
+fn open_host(
+    config: HostConfig,
+    provider: Arc<ScriptedProvider>,
+    clock: &Arc<Clock>,
+) -> DesktopHost {
+    let clock = Arc::clone(clock);
+    DesktopHost::open(config, provider, Arc::new(move || clock.now())).expect("open host")
+}
+
+async fn run_turn(host: &DesktopHost, input: TurnInput) -> Result<TurnOutcome, HostError> {
+    host.run_turn(&scope(), Uuid::now_v7(), input, &Cancellation::new())
+        .await
+}
+
+#[tokio::test]
+async fn restores_the_conversation_after_reopening_the_host() {
+    let directory = TempDirectory::new("restore");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![Ok(text_response("Hello back"))]);
+    {
+        let host = open_host(
+            host_config(&directory, &agent, Vec::new(), &clock),
+            provider,
+            &clock,
+        );
+        let outcome = run_turn(&host, TurnInput::UserMessage("Hello".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(outcome.reply.as_deref(), Some("Hello back"));
+        assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    }
+
+    let reopened = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        ScriptedProvider::scripted(vec![Ok(text_response("Second reply"))]),
+        &clock,
+    );
+    let history = reopened.history(&scope(), None, 10).await.unwrap();
+    assert_eq!(history.len(), 2);
+    let execution = reopened.latest_execution(&scope()).await.unwrap();
+    assert_eq!(execution.state, ExecutionState::Completed);
+
+    let outcome = run_turn(&reopened, TurnInput::UserMessage("Again".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Second reply"));
+    assert_eq!(reopened.history(&scope(), None, 10).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn memory_search_is_agent_scoped_and_survives_restart() {
+    let directory = TempDirectory::new("memory");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("You like tea.")),
+    ]);
+    let item = {
+        let host = open_host(
+            host_config(&directory, &agent, Vec::new(), &clock),
+            Arc::clone(&provider),
+            &clock,
+        );
+        let item = host
+            .capture_memory(
+                MemoryKind::Fact,
+                "Tea is preferred.".to_owned(),
+                MemoryProvenance::UserAuthored,
+                Some("turn:1".to_owned()),
+            )
+            .await
+            .unwrap();
+        let outcome = run_turn(&host, TurnInput::UserMessage("What do I like?".to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(outcome.reply.as_deref(), Some("You like tea."));
+
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1]
+            .messages
+            .iter()
+            .any(|message| message.text.contains("Tea is preferred.")));
+        item
+    };
+
+    let provider = ScriptedProvider::scripted(vec![Ok(text_response("Recovered"))]);
+    let reopened = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        Arc::clone(&provider),
+        &clock,
+    );
+    let matches = reopened
+        .search_memory(MemoryQuery::new("tea".to_owned(), 5).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].item.content, "Tea is preferred.");
+    assert_eq!(matches[0].item.memory_id, item.memory_id);
+
+    // 另一个 Agent 身份看不到这条记忆。
+    let other = did("did:web:other.example");
+    let other_host = open_host(
+        host_config(&directory, &other, Vec::new(), &clock),
+        provider,
+        &clock,
+    );
+    assert!(other_host
+        .search_memory(MemoryQuery::new("tea".to_owned(), 5).unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+
+    // 用户检查并删除后不再可检索。
+    let inspected = reopened.inspect_memory(item.memory_id).await.unwrap();
+    assert_eq!(inspected.content, "Tea is preferred.");
+    reopened.delete_memory(item.memory_id).await.unwrap();
+    assert!(reopened
+        .search_memory(MemoryQuery::new("tea".to_owned(), 5).unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn loads_a_skill_on_demand_and_not_for_unrelated_turns() {
+    let directory = TempDirectory::new("skill");
+    let skills = TempDirectory::new("skill-root");
+    let skill_directory = skills.path().join("cite");
+    std::fs::create_dir_all(&skill_directory).unwrap();
+    std::fs::write(
+        skill_directory.join("SKILL.md"),
+        "---\nname: Cite\ndescription: Cite sources\nversion: '1'\n---\nAlways cite sources.\n",
+    )
+    .unwrap();
+    let root = SkillRoot {
+        scope: SkillScope::Project,
+        directory: skills.path().to_owned(),
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(load_skill("call-1", "cite"))),
+        Ok(text_response("Done with citation.")),
+    ]);
+    let host = open_host(
+        host_config(
+            &directory,
+            &did("did:web:agent.example"),
+            vec![root.clone()],
+            &Clock::new(),
+        ),
+        Arc::clone(&provider),
+        &Clock::new(),
+    );
+    assert_eq!(host.skill_summaries().len(), 1);
+    assert_eq!(host.skill_summaries()[0].id.as_str(), "cite");
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Cite this.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Done with citation."));
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let tool_result = requests[1]
+        .messages
+        .iter()
+        .find(|message| message.role == agent_core::model::ModelRole::Tool)
+        .expect("tool result message");
+    assert!(tool_result.text.contains("Always cite sources."));
+
+    // 无关回合不加载技能正文：请求里只应出现摘要。
+    let unrelated = ScriptedProvider::scripted(vec![Ok(text_response("Plain reply"))]);
+    let unrelated_host = open_host(
+        host_config(
+            &directory,
+            &did("did:web:agent.example"),
+            vec![root],
+            &Clock::new(),
+        ),
+        Arc::clone(&unrelated),
+        &Clock::new(),
+    );
+    // 用新的会话确保历史里没有上一回合已加载的技能正文。
+    let unrelated_scope = ConversationScope {
+        agent_did: did("did:web:agent.example"),
+        conversation_id: ConversationId::from(Uuid::from_u128(11)),
+    };
+    unrelated_host
+        .run_turn(
+            &unrelated_scope,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("Say hi.".to_owned()),
+            &Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    let requests = unrelated.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0]
+        .messages
+        .iter()
+        .any(|message| message.text.contains("Always cite sources.")));
+}
+
+#[tokio::test]
+async fn provider_failure_preserves_input_for_an_explicit_retry() {
+    let directory = TempDirectory::new("retry");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![
+        Err(ModelProviderError::ProviderUnavailable),
+        Ok(text_response("Recovered")),
+    ]);
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        provider,
+        &clock,
+    );
+
+    let error = run_turn(&host, TurnInput::UserMessage("Keep this input".to_owned()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HostError::Loop(_)));
+    let history = host.history(&scope(), None, 10).await.unwrap();
+    assert_eq!(history.len(), 1, "accepted input stays committed");
+    let stopped = host.latest_execution(&scope()).await.unwrap();
+    assert!(matches!(
+        stopped.state,
+        ExecutionState::Stopped(ExecutionStop::Failed)
+    ));
+
+    let outcome = run_turn(&host, TurnInput::Retry(stopped.execution_id))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Recovered"));
+    assert!(matches!(
+        outcome.execution.previous_execution_id,
+        Some(previous) if previous == stopped.execution_id
+    ));
+    assert_eq!(host.history(&scope(), None, 10).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn writes_policy_decisions_to_the_audit_chain() {
+    let directory = TempDirectory::new("audit");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![Ok(text_response("Audited"))]);
+    {
+        let host = open_host(
+            host_config(&directory, &agent, Vec::new(), &clock),
+            provider,
+            &clock,
+        );
+        run_turn(&host, TurnInput::UserMessage("Audit me".to_owned()))
+            .await
+            .unwrap();
+    }
+
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let verification = agent_core::audit::AuditStore::verify(&audit, None).unwrap();
+    assert!(verification.record_count >= 1);
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 10).unwrap(),
+    )
+    .unwrap();
+    assert!(records
+        .iter()
+        .any(|record| record.event.body.kind() == "policy_decision"));
+    for record in &records {
+        assert!(record.hash_matches());
+    }
+}

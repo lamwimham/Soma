@@ -6,6 +6,7 @@ members = [
     "crates/core",
     "crates/app",
     "crates/infra",
+    "crates/host",
     "crates/plugins/memory-sqlite",
     "crates/plugins/llm-deepseek",
     "plugin-sdk/rust-sdk",
