@@ -26,3 +26,10 @@ Format times, numbers, and currencies using the selected locale at display time.
 - M2 ships English messages for the desktop conversation, settings, accessibility, activity timeline, and error paths. Check catalog coverage, missing-key fallback, matching argument names, and layout with a pseudo-locale or a second catalog.
 - M3 localizes approval explanations and tool results. Compare the same structured request in two locales and verify that the visible destination, resource, recipient, and exact amount still match the action. Switching language leaves the canonical request, digest, grant scope, and approval binding identical. An action change requires fresh approval.
 - Select the first additional production locale after the catalog-backed product is available and its translation and release coverage can be reviewed. [Internationalization rollout](development-roadmap.md#internationalization-rollout)
+
+## Implementation note
+
+`agent_app::catalog` implements the presentation-boundary contract: strict BCP 47 locale tags,
+explicit-then-platform-then-English resolution, named-argument templates with validation, a
+missing-key fallback to English and then to the stable key, and a pseudo-localized catalog used
+to verify key coverage and placeholder parity. The desktop shell renders only catalog output.
