@@ -1,0 +1,23 @@
+name: Tauri desktop
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tauri desktop (macOS)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - name: Check the locked desktop host
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked

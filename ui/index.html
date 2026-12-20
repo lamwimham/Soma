@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Soma</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <section>
+          <h2 data-i18n="memory.scope">Agent-scoped memory</h2>
+          <div class="row">
+            <input id="memory-query" type="search" placeholder="Search retained memory" />
+            <button id="memory-search" data-i18n="action.inspect">Inspect</button>
+          </div>
+          <div class="row">
+            <input id="memory-capture" type="text" placeholder="Save a memory item" />
+            <button id="memory-save" data-i18n="action.approve">Approve</button>
+          </div>
+          <ul id="memory-list" class="list"></ul>
+        </section>
+        <section>
+          <h2 data-i18n="a11y.skill_list">Available skills</h2>
+          <ul id="skill-list" class="list"></ul>
+        </section>
+      </aside>
+      <main class="main">
+        <header class="header">
+          <div>
+            <h1 data-i18n="app.title">Soma</h1>
+            <p id="agent-did" class="muted"></p>
+          </div>
+          <div class="header-actions">
+            <span id="status" class="status"></span>
+            <button id="retry" data-i18n="action.retry">Retry</button>
+            <button id="cancel" data-i18n="action.cancel">Cancel</button>
+          </div>
+        </header>
+        <section id="timeline" class="timeline" aria-label="Activity timeline"></section>
+        <footer class="composer">
+          <textarea id="input" rows="3" placeholder="Message Soma"></textarea>
+          <button id="send" data-i18n="action.send">Send</button>
+        </footer>
+      </main>
+    </div>
+    <script src="main.js"></script>
+  </body>
+</html>

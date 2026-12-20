@@ -15,7 +15,7 @@ flowchart LR
     Core --> SDK[agent-plugin-sdk]
 ```
 
-All six crates belong to the root workspace. `src-tauri` is a platform scaffold outside that workspace. Shared dependency declarations in the root manifest make versions available to crates. Actual dependency edges come from their individual manifests. [Workspace manifest](../Cargo.toml)
+The workspace crates share the root manifest; `src-tauri` is a standalone desktop host outside that workspace. Shared dependency declarations in the root manifest make versions available to crates. Actual dependency edges come from their individual manifests. [Workspace manifest](../Cargo.toml)
 
 | Module | Responsibility and permitted dependencies |
 | --- | --- |
