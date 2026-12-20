@@ -70,4 +70,18 @@ The original architecture and ERD remain the references for entity relationships
 - Reopen preserves the last committed state including running executions. Once the application establishes that the previous runner has stopped, it can record an interruption using the expected revision. An explicit retry of the latest failed or interrupted execution uses a fresh request ID, retains the original message and task, and starts a new execution linked to the previous one. The application resumes using the committed history. If a caller stops waiting for a SQLite operation, it reads back the committed state before deciding whether to resubmit.
 - The adapter initializes an empty database at schema version 1 and rejects an unrecognized schema. Migration and multirecord writes run in transactions with foreign keys and WAL enabled. Failed writes leave the previous state readable when storage is available. Storage failures expose a stable error without SQLite details. The application can surface that error and retry admission with the original request ID once storage is available.
 
+## Local audit storage
+
+`audit_record` is a separate local SQLite database owned by `agent-infra`. `agent-core` defines
+the typed event vocabulary, the versioned canonical record, and the append/query/verification
+ports. Each record stores the event, its sequence, a SHA-256 hash over the domain-separated
+canonical input, and the previous hash. The adapter allocates the next sequence and reads the
+head in the same immediate transaction as the insert, rejects updates and deletes with
+triggers, and verifies the whole chain when it opens the database. Queries are scoped to one
+`agent_did`. A trusted checkpoint stored outside the database detects truncation or a rewritten
+prefix; without one, full local rewrites remain undetectable. Callers must not dispatch an L2 or
+L3 side effect after a failed append. Retention, removal, and export are tracked separately.
+
+[Audit log contract](audit-log.md) · [M1 audit issue](https://github.com/lamwimham/Soma/issues/27)
+
 [Local memory contract](memory-contract.md) · [M2 storage issue](https://github.com/lamwimham/Soma/issues/32)

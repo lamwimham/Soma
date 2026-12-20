@@ -30,6 +30,21 @@ The stable decision codes are `allow`, `require_approval`, and `deny`. `PolicyRe
 
 `ActionPreparationError` uses `invalid_action_id`, `route_mismatch`, `invalid_resource`, `invalid_destination`, `invalid_plugin`, `invalid_parameters`, or `encoding_failed`. Use these codes to select localized copy. Keep provider diagnostics, private payloads, and credentials out of error details. Preserve published code meanings and use an explicit compatibility update before emitting codes an existing consumer cannot read.
 
+## Audit contract
+
+`agent_core::audit` owns the local security event vocabulary, the versioned record format, and
+the append-only sink and query/verification ports. Events carry only stable references: owner,
+agent DID, optional device and task, correlation IDs, the action binding digest, and a typed
+body with stable decision and result codes. They never carry prompts, request bodies, provider
+payloads, credential material, or free-form text.
+
+Records form a SHA-256 hash chain with domain-separated canonical input
+(`soma.audit.record.v1`). Verification detects modified, removed, inserted, or reordered local
+records and, against a trusted checkpoint held outside the database, truncation or a rewritten
+prefix. Without a checkpoint, a full local rewrite cannot be ruled out. Implementations live in
+`agent-infra`; the append/query/verify behavior and its limits are recorded in
+[`docs/audit-log.md`](../../docs/audit-log.md).
+
 ## Grant store port
 
 Only a `VerifiedApproval` can be wrapped in `GrantIssuance`. Its constructor checks the approval's action digest against a fresh `GrantAccess`. The store activates a nonzero policy revision before any grant operation. Issue finalizes the approval nonce and execution attempt in one transaction. Consume accepts only a freshly evaluated L2 approval-required decision for the same action. It permits up to the positive bounded use count signed into the challenge. The default L2 challenge requests one use.
