@@ -13,6 +13,7 @@ use agent_core::credentials::{
 };
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery};
+use agent_core::model::ModelToolDefinition;
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelStopReason,
     ModelToolCall,
@@ -22,11 +23,15 @@ use agent_core::security::approval::{
 };
 use agent_core::security::grants::{GrantAccess, GrantId, GrantStore};
 use agent_core::security::policy::PolicyEvaluation;
+use agent_core::security::ActionPlugin;
 use agent_core::security::PreparedAction;
 use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_core::skill::SkillScope;
-use agent_host::{ActionApprover, DesktopHost, HostConfig, HostError, ModelCredential};
+use agent_host::{
+    ActionApprover, DesktopHost, HostConfig, HostError, ModelCredential, WasmToolSetup,
+};
 use agent_infra::audit::SqliteAuditLog;
+use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest, PluginRuntime};
 use async_trait::async_trait;
 use chrono::TimeDelta;
 use chrono::{DateTime, Utc};
@@ -237,6 +242,7 @@ fn host_config(
         loop_config: Default::default(),
         approver: Arc::new(FakeApprover::new(clock)),
         model_credential: None,
+        wasm_tools: Vec::new(),
     }
 }
 
@@ -622,4 +628,148 @@ async fn configured_provider_runs_through_the_credential_proxy() {
     assert!(kinds.contains(&"approval_outcome"));
     assert!(kinds.contains(&"grant_issued"));
     assert!(kinds.contains(&"grant_used"));
+}
+
+const WASM_POLICY: &str = r#"{
+  "schema_version": 1,
+  "revision": 7,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    },
+    {
+      "action_id": "wasm.memory_read",
+      "resource": "plugin/echo",
+      "max_data_scope": "agent_private",
+      "plugin": {
+        "identity": "test/echo",
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  ]
+}"#;
+const WASM_ECHO: &str = r#"
+    (module
+      (memory (export "memory") 1)
+      (func (export "run") (param i32 i32) (result i64)
+        local.get 0
+        i64.extend_i32_u
+        i64.const 32
+        i64.shl
+        local.get 1
+        i64.extend_i32_u
+        i64.or))
+"#;
+
+fn wasm_manifest() -> PluginManifest {
+    PluginManifest {
+        schema_version: Default::default(),
+        id: "test/echo".to_owned(),
+        version: "1.0.0".to_owned(),
+        name: "Echo".to_owned(),
+        description: None,
+        runtime: PluginRuntime::Wasm {
+            module_path: "echo.wasm".to_owned(),
+            entry_func: "run".to_owned(),
+        },
+        capabilities: vec![PluginCapability::MemoryRead],
+        dependencies: Default::default(),
+    }
+}
+
+fn wasm_setup(module: &str) -> WasmToolSetup {
+    WasmToolSetup {
+        definition: ModelToolDefinition {
+            name: "wasm/echo".to_owned(),
+            description: "Echo through the Wasm runtime.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input"],
+                "properties": {"input": {"type": "string"}}
+            }),
+        },
+        action: ActionId::try_from("wasm.memory_read".to_owned()).unwrap(),
+        resource: "plugin/echo".to_owned(),
+        artifact: ActionPlugin::new(
+            "test/echo".to_owned(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .unwrap(),
+        manifest: wasm_manifest(),
+        module_bytes: wat::parse_str(module).unwrap(),
+    }
+}
+
+fn wasm_call(call_id: &str, input: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "wasm/echo".to_owned(),
+        arguments: json!({ "input": input }),
+    }
+}
+
+#[tokio::test]
+async fn wasm_tool_runs_through_the_plugin_policy_after_approval() {
+    let directory = TempDirectory::new("wasm");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(WASM_POLICY.to_owned());
+    config.wasm_tools = vec![wasm_setup(WASM_ECHO)];
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(wasm_call("call_wasm", "hello wasm"))),
+        Ok(text_response("Wasm done.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run the tool.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Wasm done."));
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_wasm")
+        .expect("wasm tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Result {
+            value: json!({"output": "hello wasm"})
+        }
+    );
+}
+
+#[tokio::test]
+async fn wasm_tool_without_a_policy_rule_never_executes() {
+    let directory = TempDirectory::new("wasm-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    // 策略没有 wasm 规则；若执行器被调用，trap 模块会返回 tool_failed。
+    config.wasm_tools = vec![wasm_setup(
+        r#"(module (memory (export "memory") 1) (func (export "run") (param i32 i32) (result i64) unreachable i64.const 0))"#,
+    )];
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(wasm_call("call_wasm", "hello"))),
+        Ok(text_response("Denied.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run the tool.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_wasm")
+        .expect("wasm tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
 }

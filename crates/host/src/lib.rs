@@ -3,8 +3,10 @@
 //! Tauri 或其它本地宿主只依赖本 crate，不直接访问存储、授权或供应商适配器。授权策略由
 //! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent_app::agent::{AgentLoop, AgentLoopConfig, Cancellation, TurnOutcome, TurnRequest};
 use agent_app::authorization::{
@@ -13,32 +15,35 @@ use agent_app::authorization::{
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
 use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
+use agent_app::{Invocation, ToolContext, ToolExecutor, ToolRegistry};
 use agent_core::audit::{
     AuditApprovalOutcome, AuditCorrelation, AuditEventBody, AuditEventDraft, AuditEventError,
     AuditSink, AuditStoreError, AuditSubject,
 };
 use agent_core::conversation::{
     ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError, Execution,
-    TurnInput,
+    ToolOutcome, TurnInput,
 };
 use agent_core::credentials::{CredentialError, CredentialProxy, CredentialReference};
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
 };
-use agent_core::model::{ModelProvider, ModelRequest};
+use agent_core::model::{ModelProvider, ModelRequest, ModelToolDefinition};
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
 use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
-use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust};
+use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
 use agent_core::security::{
-    ActionContext, ActionDestination, ActionFacts, ActionId, ActionProposal, ActionResource,
-    ActionTarget, DataScope, HttpsEndpoint, PolicyDecision, PreparedAction,
+    ActionContext, ActionDestination, ActionFacts, ActionId, ActionPlugin, ActionProposal,
+    ActionResource, ActionTarget, DataScope, HttpsEndpoint, PolicyDecision, PreparedAction,
 };
 use agent_core::skill::{SkillMetadata, SkillScope};
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::grants::SqliteGrantStore;
 use agent_infra::local::SqliteAgentStore;
 use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
+use agent_infra::wasm::{WasmError, WasmLimits, WasmModule};
+use agent_plugin_sdk::manifest::PluginManifest;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -102,6 +107,18 @@ pub struct HostConfig {
     pub approver: Arc<dyn ActionApprover>,
     /// 配置化模型请求的凭据绑定；提供后宿主自行构造 provider 并走凭据代理。
     pub model_credential: Option<ModelCredential>,
+    /// 已配置的本地 Wasm 工具；每个工具声明策略动作、资源与制品。
+    pub wasm_tools: Vec<WasmToolSetup>,
+}
+
+/// 一个 Wasm 工具的注册参数；制品摘要与清单由宿主提供并参与策略评估。
+pub struct WasmToolSetup {
+    pub definition: ModelToolDefinition,
+    pub action: ActionId,
+    pub resource: String,
+    pub artifact: ActionPlugin,
+    pub manifest: PluginManifest,
+    pub module_bytes: Vec<u8>,
 }
 
 pub struct ModelCredential {
@@ -120,6 +137,13 @@ pub struct DesktopHost {
     provider: Arc<dyn ModelProvider>,
     clock: Clock,
     approver: Arc<dyn ActionApprover>,
+    tools: ToolRegistry,
+    wasm_plugins: HashMap<String, WasmPluginPolicy>,
+}
+
+struct WasmPluginPolicy {
+    artifact: ActionPlugin,
+    manifest: PluginManifest,
 }
 
 impl DesktopHost {
@@ -170,6 +194,30 @@ impl DesktopHost {
                 ))
             }
         };
+        let mut tools = ToolRegistry::builtin(&config.loop_config);
+        let mut wasm_plugins = HashMap::new();
+        for setup in &config.wasm_tools {
+            let module = WasmModule::compile(&setup.module_bytes, WasmLimits::default())
+                .map_err(|_| HostError::InvalidConfig)?;
+            tools
+                .register(
+                    setup.definition.clone(),
+                    setup.action.clone(),
+                    setup.resource.clone(),
+                    Arc::new(HostWasmExecutor {
+                        module,
+                        timeout: config.loop_config.tool_call_timeout,
+                    }),
+                )
+                .map_err(|_| HostError::InvalidConfig)?;
+            wasm_plugins.insert(
+                setup.definition.name.clone(),
+                WasmPluginPolicy {
+                    artifact: setup.artifact.clone(),
+                    manifest: setup.manifest.clone(),
+                },
+            );
+        }
         Ok(Self {
             config,
             store,
@@ -180,6 +228,8 @@ impl DesktopHost {
             provider,
             clock,
             approver,
+            tools,
+            wasm_plugins,
         })
     }
 
@@ -205,15 +255,17 @@ impl DesktopHost {
             audit: self.audit.as_ref(),
             grants: self.grants.as_ref(),
             approver: self.approver.as_ref(),
+            wasm_plugins: &self.wasm_plugins,
             config: &self.config,
         };
-        let agent_loop = AgentLoop::new(
+        let agent_loop = AgentLoop::with_tools(
             self.provider.as_ref(),
             &self.store,
             &self.store,
             &self.skills,
             &authorizer,
             self.config.loop_config.clone(),
+            self.tools.clone(),
         );
         Ok(agent_loop
             .run_turn(
@@ -296,6 +348,7 @@ struct PolicyAuthorizer<'a> {
     config: &'a HostConfig,
     grants: &'a dyn GrantStore,
     approver: &'a dyn ActionApprover,
+    wasm_plugins: &'a HashMap<String, WasmPluginPolicy>,
 }
 
 impl<'a> PolicyAuthorizer<'a> {
@@ -307,6 +360,10 @@ impl<'a> PolicyAuthorizer<'a> {
             .policy
             .revision()
             .ok_or(AuthorizationError::Unavailable)?;
+        let plugin = match &facts.kind {
+            AuthKind::Tool(tool) => self.wasm_plugins.get(tool.tool),
+            AuthKind::Model(_) => None,
+        };
         let (action_id, resource, destination, data_scope, parameters) = match facts.kind {
             AuthKind::Model(request) => {
                 let bytes =
@@ -353,7 +410,7 @@ impl<'a> PolicyAuthorizer<'a> {
                 resource,
                 data_scope,
                 destination,
-                plugin: None,
+                plugin: plugin.map(|plugin| plugin.artifact.clone()),
             },
             policy_revision: revision,
         };
@@ -362,7 +419,13 @@ impl<'a> PolicyAuthorizer<'a> {
                 .map_err(|_| AuthorizationError::Unavailable)?;
         let action = prepare_action(proposal, facts, parameters)
             .map_err(|_| AuthorizationError::Unavailable)?;
-        let evaluation = self.policy.evaluate(&action, SubjectTrust::Verified, None);
+        let verified_plugin = plugin.map(|plugin| VerifiedPlugin {
+            artifact: &plugin.artifact,
+            manifest: &plugin.manifest,
+        });
+        let evaluation = self
+            .policy
+            .evaluate(&action, SubjectTrust::Verified, verified_plugin);
         if evaluation.policy_revision() != Some(revision) {
             return Err(AuthorizationError::Unavailable);
         }
@@ -728,6 +791,66 @@ fn map_credential_error(error: CredentialError) -> ModelTransportError {
         | CredentialError::ScopeMismatch
         | CredentialError::AccessDenied => ModelTransportError::CredentialUnavailable,
         _ => ModelTransportError::Unavailable,
+    }
+}
+
+/// 本地 Wasm 工具执行器：输入/输出为 JSON 字符串，错误映射为稳定工具错误码。
+struct HostWasmExecutor {
+    module: WasmModule,
+    timeout: Duration,
+}
+
+#[async_trait]
+impl ToolExecutor for HostWasmExecutor {
+    fn prepare(
+        &self,
+        arguments: &serde_json::Value,
+        _config: &agent_app::agent::AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        let input = arguments
+            .get("input")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("invalid_arguments")?;
+        Ok(Invocation::External {
+            name: "wasm".to_owned(),
+            arguments: json!({ "input": input }),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        let Invocation::External { arguments, .. } = invocation else {
+            return ToolOutcome::Error {
+                code: "tool_failed".to_owned(),
+            };
+        };
+        let input = arguments
+            .get("input")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        match self.module.execute(input.as_bytes(), self.timeout).await {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(output) => ToolOutcome::Result {
+                    value: json!({ "output": output }),
+                },
+                Err(_) => ToolOutcome::Error {
+                    code: "tool_failed".to_owned(),
+                },
+            },
+            Err(WasmError::Timeout | WasmError::FuelExhausted) => ToolOutcome::Error {
+                code: "timeout".to_owned(),
+            },
+            Err(WasmError::OutputTooLarge) => ToolOutcome::Error {
+                code: "output_too_large".to_owned(),
+            },
+            Err(_) => ToolOutcome::Error {
+                code: "tool_failed".to_owned(),
+            },
+        }
     }
 }
 

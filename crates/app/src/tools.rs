@@ -51,7 +51,7 @@ pub(crate) enum BuiltinTool {
 
 /// 注册表错误只暴露稳定原因，不携带 schema 或参数内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub(crate) enum ToolRegistryError {
+pub enum ToolRegistryError {
     #[error("tool name is invalid")]
     InvalidName,
     #[error("tool resource is invalid")]
@@ -64,7 +64,7 @@ pub(crate) enum ToolRegistryError {
 
 /// 工具可执行的输入；外部执行器沿用同一枚举，后续网关按变体准备动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Invocation {
+pub enum Invocation {
     MemorySearch {
         query: String,
         limit: usize,
@@ -73,11 +73,16 @@ pub(crate) enum Invocation {
         id: SkillId,
         scope: Option<SkillScope>,
     },
+    /// 外部执行器校验后的调用；参数保持 JSON，由执行器按自己的 schema 解释。
+    External {
+        name: String,
+        arguments: Value,
+    },
 }
 
 /// 已知工具名的注册执行器。校验与执行分离，循环在两个阶段之间完成授权。
 #[async_trait::async_trait]
-pub(crate) trait ToolExecutor: Send + Sync {
+pub trait ToolExecutor: Send + Sync {
     fn prepare(
         &self,
         arguments: &Value,
@@ -116,6 +121,7 @@ impl ToolExecutor for BuiltinExecutor {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RegisteredTool {
     definition: ModelToolDefinition,
     action: ActionId,
@@ -155,13 +161,14 @@ impl RegisteredTool {
 }
 
 /// 模型可用工具的单一目录。定义顺序是模型可见契约的一部分。
-pub(crate) struct ToolRegistry {
+#[derive(Clone)]
+pub struct ToolRegistry {
     entries: Vec<RegisteredTool>,
 }
 
 impl ToolRegistry {
     /// 内置目录：先 `memory_search`，后 `load_skill`。
-    pub(crate) fn builtin(config: &AgentLoopConfig) -> Self {
+    pub fn builtin(config: &AgentLoopConfig) -> Self {
         let mut registry = Self {
             entries: Vec::new(),
         };
@@ -188,7 +195,7 @@ impl ToolRegistry {
         registry
     }
 
-    pub(crate) fn register(
+    pub fn register(
         &mut self,
         definition: ModelToolDefinition,
         action: ActionId,
@@ -366,7 +373,7 @@ fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<
 }
 
 /// 处理器可用的只读依赖；不包含授权或凭证，授权在调用前由循环完成。
-pub(crate) struct ToolContext<'a> {
+pub struct ToolContext<'a> {
     pub memory: &'a dyn MemoryStore,
     pub skills: &'a dyn SkillSource,
     pub agent_did: &'a AgentDid,
@@ -391,6 +398,7 @@ pub(crate) async fn execute(
                 Err(_) => error(TOOL_FAILED),
             }
         }
+        Invocation::External { .. } => error(TOOL_FAILED),
         Invocation::LoadSkill { .. } => {
             let Some(skill) = skill else {
                 return error(TOOL_FAILED);

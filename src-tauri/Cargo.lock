@@ -55,6 +55,7 @@ dependencies = [
  "agent-app",
  "agent-core",
  "agent-infra",
+ "agent-plugin-sdk",
  "async-trait",
  "chrono",
  "serde_json",
