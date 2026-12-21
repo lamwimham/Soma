@@ -31,7 +31,7 @@ use crate::authorization::{
 };
 use crate::model::generate_reply;
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
-use crate::tools::{self, Invocation, ToolContext};
+use crate::tools::{self, Invocation, ToolContext, ToolRegistry};
 
 /// 循环的所有命名上限。默认值是有界且偏保守的本地运行预算。
 #[derive(Debug, Clone)]
@@ -165,6 +165,7 @@ pub struct AgentLoop<'a> {
     skills: &'a dyn SkillSource,
     authorizer: &'a dyn AgentAuthorizer,
     config: AgentLoopConfig,
+    tools: ToolRegistry,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -176,6 +177,7 @@ impl<'a> AgentLoop<'a> {
         authorizer: &'a dyn AgentAuthorizer,
         config: AgentLoopConfig,
     ) -> Self {
+        let tools = ToolRegistry::builtin(&config);
         Self {
             provider,
             store,
@@ -183,6 +185,7 @@ impl<'a> AgentLoop<'a> {
             skills,
             authorizer,
             config,
+            tools,
         }
     }
 
@@ -501,7 +504,7 @@ impl<'a> AgentLoop<'a> {
         let tools = if tools_disabled {
             Vec::new()
         } else {
-            tools::definitions(&self.config)
+            self.tools.definitions()
         };
         build_plan(
             &history,
@@ -535,26 +538,29 @@ impl<'a> AgentLoop<'a> {
             }
             state.used_call_ids.insert(call.call_id.clone());
             if stop.is_some() || tools_were_disabled || timed_out {
-                calls.push(record(call, tools::error(tools::NOT_EXECUTED)));
+                calls.push(record(call, crate::tools::error(tools::NOT_EXECUTED)));
                 continue;
             }
             if cancellation.is_cancelled() {
-                calls.push(record(call, tools::error(tools::CANCELLED)));
+                calls.push(record(call, crate::tools::error(tools::CANCELLED)));
                 stop = Some(ExecutionStop::Cancelled);
                 continue;
             }
-            let Some(tool) = tools::lookup(&call.name) else {
-                calls.push(record(call, tools::error(tools::UNKNOWN_TOOL)));
+            let Some(tool) = self.tools.find(&call.name) else {
+                calls.push(record(
+                    call,
+                    crate::tools::error(crate::tools::UNKNOWN_TOOL),
+                ));
                 continue;
             };
             if state.dispatched_calls >= self.config.max_tool_calls {
-                calls.push(record(call, tools::error(tools::TOOL_CALL_LIMIT)));
+                calls.push(record(call, crate::tools::error(tools::TOOL_CALL_LIMIT)));
                 continue;
             }
-            let invocation = match tools::parse_arguments(tool, &call.arguments, &self.config) {
+            let invocation = match tool.prepare(&call.arguments, &self.config) {
                 Ok(invocation) => invocation,
                 Err(code) => {
-                    calls.push(record(call, tools::error(code)));
+                    calls.push(record(call, crate::tools::error(code)));
                     continue;
                 }
             };
@@ -566,11 +572,11 @@ impl<'a> AgentLoop<'a> {
                     match resolve_skill(self.skills.summaries(), id, *scope) {
                         Ok(metadata) => Some(metadata),
                         Err(SkillResolveError::NotFound) => {
-                            calls.push(record(call, tools::error(tools::SKILL_NOT_FOUND)));
+                            calls.push(record(call, crate::tools::error(tools::SKILL_NOT_FOUND)));
                             continue;
                         }
                         Err(SkillResolveError::Ambiguous) => {
-                            calls.push(record(call, tools::error(tools::SKILL_AMBIGUOUS)));
+                            calls.push(record(call, crate::tools::error(tools::SKILL_AMBIGUOUS)));
                             continue;
                         }
                     }
@@ -593,7 +599,7 @@ impl<'a> AgentLoop<'a> {
                 })
                 .await
             {
-                calls.push(record(call, tools::error(authorization_code(error))));
+                calls.push(record(call, crate::tools::error(authorization_code(error))));
                 continue;
             }
 
@@ -603,11 +609,11 @@ impl<'a> AgentLoop<'a> {
                 agent_did: &facts.scope.agent_did,
                 max_skill_bytes: self.config.max_skill_bytes,
             };
-            let execute = tools::execute(&context, &invocation, skill);
+            let execute = tool.execute(&context, &invocation, skill);
             let outcome = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
-                    calls.push(record(call, tools::error(tools::CANCELLED)));
+                    calls.push(record(call, crate::tools::error(tools::CANCELLED)));
                     stop = Some(ExecutionStop::Cancelled);
                     continue;
                 }
@@ -623,7 +629,7 @@ impl<'a> AgentLoop<'a> {
                             stop = Some(ExecutionStop::Cancelled);
                             tools::error(tools::CANCELLED)
                         }
-                        Ok(outcome) => tools::enforce_output_limit(
+                        Ok(outcome) => crate::tools::enforce_output_limit(
                             outcome,
                             self.config.max_tool_output_bytes,
                         ),
@@ -887,7 +893,7 @@ mod tests {
     }
 
     fn default_tools() -> Vec<ModelToolDefinition> {
-        tools::definitions(&AgentLoopConfig::default())
+        crate::tools::ToolRegistry::builtin(&AgentLoopConfig::default()).definitions()
     }
 
     #[test]

@@ -3,12 +3,15 @@
 //! 工具定义随每次请求发送，不是持久注册表。参数使用手工校验以保持与 JSON schema
 //! 完全一致的行为，并避免把未知字段悄悄传给处理器。
 
+use std::sync::Arc;
+
 use agent_core::conversation::ToolOutcome;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{MemoryMatch, MemoryQuery, MemoryStore};
 use agent_core::model::ModelToolDefinition;
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
 use serde_json::{json, Map, Value};
+use thiserror::Error;
 
 use crate::agent::AgentLoopConfig;
 use crate::skill::{SkillLoadError, SkillSource};
@@ -45,52 +48,18 @@ pub(crate) enum BuiltinTool {
     LoadSkill,
 }
 
-pub(crate) fn lookup(name: &str) -> Option<BuiltinTool> {
-    match name {
-        MEMORY_SEARCH => Some(BuiltinTool::MemorySearch),
-        LOAD_SKILL => Some(BuiltinTool::LoadSkill),
-        _ => None,
-    }
+/// 注册表错误只暴露稳定原因，不携带 schema 或参数内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub(crate) enum ToolRegistryError {
+    #[error("tool name is invalid")]
+    InvalidName,
+    #[error("tool input schema is invalid")]
+    InvalidSchema,
+    #[error("tool name is already registered")]
+    DuplicateName,
 }
 
-/// 定义顺序是模型可见契约的一部分：先 `memory_search`，后 `load_skill`。
-pub(crate) fn definitions(config: &AgentLoopConfig) -> Vec<ModelToolDefinition> {
-    vec![
-        ModelToolDefinition {
-            name: MEMORY_SEARCH.to_owned(),
-            description: "Search retained, agent-scoped memory. Read-only.".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["query"],
-                "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES},
-                    "limit": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": config.max_memory_results,
-                    },
-                },
-            }),
-        },
-        ModelToolDefinition {
-            name: LOAD_SKILL.to_owned(),
-            description: "Load a discovered local Skill instruction body by id. Read-only."
-                .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["id"],
-                "properties": {
-                    "id": {"type": "string", "minLength": 1, "maxLength": MAX_SKILL_ID_BYTES},
-                    "scope": {"type": "string", "enum": ["user", "project"]},
-                },
-            }),
-        },
-    ]
-}
-
-/// 校验后的工具调用参数；处理器只接收已按 schema 校验的值。
+/// 工具可执行的输入；外部执行器沿用同一枚举，后续网关按变体准备动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Invocation {
     MemorySearch {
@@ -101,6 +70,211 @@ pub(crate) enum Invocation {
         id: SkillId,
         scope: Option<SkillScope>,
     },
+}
+
+/// 已知工具名的注册执行器。校验与执行分离，循环在两个阶段之间完成授权。
+#[async_trait::async_trait]
+pub(crate) trait ToolExecutor: Send + Sync {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str>;
+
+    async fn execute(
+        &self,
+        context: &ToolContext<'_>,
+        invocation: &Invocation,
+        skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome;
+}
+
+struct BuiltinExecutor {
+    tool: BuiltinTool,
+}
+
+#[async_trait::async_trait]
+impl ToolExecutor for BuiltinExecutor {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        parse_arguments(self.tool, arguments, config)
+    }
+
+    async fn execute(
+        &self,
+        context: &ToolContext<'_>,
+        invocation: &Invocation,
+        skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        execute(context, invocation, skill).await
+    }
+}
+
+pub(crate) struct RegisteredTool {
+    definition: ModelToolDefinition,
+    executor: Arc<dyn ToolExecutor>,
+}
+
+impl RegisteredTool {
+    pub(crate) fn definition(&self) -> &ModelToolDefinition {
+        &self.definition
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        arguments: &Value,
+        config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        self.executor.prepare(arguments, config)
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        context: &ToolContext<'_>,
+        invocation: &Invocation,
+        skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        self.executor.execute(context, invocation, skill).await
+    }
+}
+
+/// 模型可用工具的单一目录。定义顺序是模型可见契约的一部分。
+pub(crate) struct ToolRegistry {
+    entries: Vec<RegisteredTool>,
+}
+
+impl ToolRegistry {
+    /// 内置目录：先 `memory_search`，后 `load_skill`。
+    pub(crate) fn builtin(config: &AgentLoopConfig) -> Self {
+        let mut registry = Self {
+            entries: Vec::new(),
+        };
+        registry
+            .register(
+                memory_definition(config),
+                Arc::new(BuiltinExecutor {
+                    tool: BuiltinTool::MemorySearch,
+                }),
+            )
+            .expect("built-in memory_search is valid");
+        registry
+            .register(
+                load_skill_definition(),
+                Arc::new(BuiltinExecutor {
+                    tool: BuiltinTool::LoadSkill,
+                }),
+            )
+            .expect("built-in load_skill is valid");
+        registry
+    }
+
+    pub(crate) fn register(
+        &mut self,
+        definition: ModelToolDefinition,
+        executor: Arc<dyn ToolExecutor>,
+    ) -> Result<(), ToolRegistryError> {
+        validate_name(&definition.name)?;
+        validate_schema(&definition.input_schema)?;
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.definition.name == definition.name)
+        {
+            return Err(ToolRegistryError::DuplicateName);
+        }
+        self.entries.push(RegisteredTool {
+            definition,
+            executor,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn definitions(&self) -> Vec<ModelToolDefinition> {
+        self.entries
+            .iter()
+            .map(|entry| entry.definition().clone())
+            .collect()
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<&RegisteredTool> {
+        self.entries
+            .iter()
+            .find(|entry| entry.definition.name == name)
+    }
+
+    /// 目录移除入口：MCP 断连或工具被移除时由宿主调用（#38）。
+    #[allow(dead_code)]
+    pub(crate) fn remove(&mut self, name: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.definition.name != name);
+        before != self.entries.len()
+    }
+}
+
+/// 名称允许小写字母、数字、下划线，以及最多两段的 `namespace/tool`。
+fn validate_name(name: &str) -> Result<(), ToolRegistryError> {
+    if name.is_empty() || name.len() > 64 {
+        return Err(ToolRegistryError::InvalidName);
+    }
+    let segments = name.split('/').collect::<Vec<_>>();
+    if segments.len() > 2
+        || segments.iter().any(|segment| {
+            segment.is_empty()
+                || !segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+    {
+        return Err(ToolRegistryError::InvalidName);
+    }
+    Ok(())
+}
+
+fn validate_schema(schema: &Value) -> Result<(), ToolRegistryError> {
+    let object = schema.as_object().ok_or(ToolRegistryError::InvalidSchema)?;
+    if object.get("type").and_then(Value::as_str) != Some("object") {
+        return Err(ToolRegistryError::InvalidSchema);
+    }
+    Ok(())
+}
+
+pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: MEMORY_SEARCH.to_owned(),
+        description: "Search retained, agent-scoped memory. Read-only.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["query"],
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": config.max_memory_results,
+                },
+            },
+        }),
+    }
+}
+
+pub(crate) fn load_skill_definition() -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: LOAD_SKILL.to_owned(),
+        description: "Load a discovered local Skill instruction body by id. Read-only.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id"],
+            "properties": {
+                "id": {"type": "string", "minLength": 1, "maxLength": MAX_SKILL_ID_BYTES},
+                "scope": {"type": "string", "enum": ["user", "project"]},
+            },
+        }),
+    }
 }
 
 pub(crate) fn parse_arguments(
@@ -346,9 +520,10 @@ mod tests {
                 "{invalid}"
             );
         }
-        assert_eq!(lookup("memory_search"), Some(BuiltinTool::MemorySearch));
-        assert_eq!(lookup("load_skill"), Some(BuiltinTool::LoadSkill));
-        assert!(lookup("shell").is_none());
+        let registry = ToolRegistry::builtin(&config);
+        assert!(registry.find("memory_search").is_some());
+        assert!(registry.find("load_skill").is_some());
+        assert!(registry.find("shell").is_none());
     }
 
     #[test]
@@ -357,7 +532,7 @@ mod tests {
             max_memory_results: 7,
             ..AgentLoopConfig::default()
         };
-        let definitions = definitions(&config);
+        let definitions = ToolRegistry::builtin(&config).definitions();
         assert_eq!(definitions.len(), 2);
         assert_eq!(definitions[0].name, MEMORY_SEARCH);
         assert_eq!(definitions[1].name, LOAD_SKILL);
@@ -439,6 +614,89 @@ mod tests {
             ]
         );
         assert_eq!(value["content"], json!("Stir gently."));
+    }
+
+    struct EchoExecutor;
+
+    #[async_trait::async_trait]
+    impl ToolExecutor for EchoExecutor {
+        fn prepare(
+            &self,
+            arguments: &Value,
+            config: &AgentLoopConfig,
+        ) -> Result<Invocation, &'static str> {
+            parse_arguments(BuiltinTool::MemorySearch, arguments, config)
+        }
+
+        async fn execute(
+            &self,
+            _context: &ToolContext<'_>,
+            _invocation: &Invocation,
+            _skill: Option<&SkillMetadata>,
+        ) -> ToolOutcome {
+            error(TOOL_FAILED)
+        }
+    }
+
+    fn echo_definition(name: &str) -> ModelToolDefinition {
+        ModelToolDefinition {
+            name: name.to_owned(),
+            description: "Echo test tool".to_owned(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    #[test]
+    fn registry_rejects_duplicate_names_invalid_names_and_schemas() {
+        let config = AgentLoopConfig::default();
+        let mut registry = ToolRegistry::builtin(&config);
+        assert_eq!(
+            registry.register(memory_definition(&config), Arc::new(EchoExecutor)),
+            Err(ToolRegistryError::DuplicateName)
+        );
+        assert_eq!(
+            registry.register(echo_definition("BadName"), Arc::new(EchoExecutor)),
+            Err(ToolRegistryError::InvalidName)
+        );
+        assert_eq!(
+            registry.register(echo_definition("a/b/c"), Arc::new(EchoExecutor)),
+            Err(ToolRegistryError::InvalidName)
+        );
+        assert_eq!(
+            registry.register(
+                ModelToolDefinition {
+                    name: "invalid_schema".to_owned(),
+                    description: "bad".to_owned(),
+                    input_schema: json!({"type": "string"}),
+                },
+                Arc::new(EchoExecutor),
+            ),
+            Err(ToolRegistryError::InvalidSchema)
+        );
+    }
+
+    #[test]
+    fn registry_accepts_namespaced_executors_and_removes_them() {
+        let config = AgentLoopConfig::default();
+        let mut registry = ToolRegistry::builtin(&config);
+        let definition = echo_definition("wasm/echo");
+        registry
+            .register(definition.clone(), Arc::new(EchoExecutor))
+            .unwrap();
+        let names = registry
+            .definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec![MEMORY_SEARCH, LOAD_SKILL, "wasm/echo"]);
+
+        let tool = registry.find("wasm/echo").unwrap();
+        assert_eq!(tool.definition().name, "wasm/echo");
+        assert!(tool.prepare(&json!({"query": "tea"}), &config).is_ok());
+        assert!(registry.remove("wasm/echo"));
+        assert!(!registry.remove("wasm/echo"));
+        assert!(registry.find("wasm/echo").is_none());
+        assert_eq!(registry.definitions().len(), 2);
     }
 
     #[test]

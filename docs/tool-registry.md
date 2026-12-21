@@ -1,0 +1,33 @@
+# Tool registry
+
+`agent-app::tools` owns the model-visible tool catalog and the registered executors behind it.
+
+## Contract
+
+- Each entry has a stable name, description, JSON-object input schema, and a `ToolExecutor`.
+- Names are lowercase ASCII, digits, `_`, with at most one `namespace/tool` slash; invalid names
+  and non-object schemas are rejected at registration.
+- Duplicate names fail registration; the registry keeps registration order because definition
+  order is part of the model-visible contract.
+- `prepare` validates arguments and returns a typed invocation; the loop authorizes the call
+  between `prepare` and `execute`. Unknown tools and invalid arguments never reach an executor.
+- `remove` is the catalog-removal seam for disconnected MCP servers or withdrawn tools; the
+  loop's next turn no longer offers or dispatches a removed tool.
+- Built-in `memory_search` and `load_skill` are registered through the same API as external
+  executors, so the loop has one dispatch path.
+
+## Current integration
+
+The loop now asks the registry for definitions, lookup, preparation, and execution. External
+executors still need the M1 gateway path from #37: action preparation, policy, approval, atomic
+grant consumption, audit, dispatch-before-persist, and unknown-outcome recovery. The Wasm runtime
+in `agent-infra::wasm` is the first executor candidate for that wiring.
+
+## Remaining #37 work
+
+1. Inject a non-builtin registry into the loop and prepare action facts from the descriptor
+   (namespace, origin, artifact digest, capability, effect classification).
+2. Route external dispatches through the same authorization/audit path as sensitive execution,
+   persisting the attempt before dispatch.
+3. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
+   boundary.
