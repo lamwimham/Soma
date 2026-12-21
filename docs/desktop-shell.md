@@ -34,8 +34,10 @@ injecting the secret and calling the endpoint. `SOMA_MODEL_NAME` and
 `SOMA_MODEL_PROVIDER` are optional. Without those variables the shell uses the local
 echo provider.
 
-The credential store is still the in-process development store; the platform secret
-store is the remaining credential integration step.
+The secret is stored in the system keyring (macOS Keychain / Windows Credential
+Manager). `SOMA_MODEL_API_KEY` provisions the entry on first run; later runs need only
+`SOMA_MODEL_ENDPOINT`. The catalog of credential scopes is reconstructed in memory at
+startup from the configured provider and endpoint.
 
 ## Development adapters
 

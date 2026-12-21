@@ -225,7 +225,10 @@ pub async fn memory_search(
         .search_memory(query)
         .await
         .map_err(|error| ui_error(&state, &error))?;
-    Ok(matches.into_iter().map(|matched| memory_view(matched.item)).collect())
+    Ok(matches
+        .into_iter()
+        .map(|matched| memory_view(matched.item))
+        .collect())
 }
 
 #[tauri::command]
@@ -261,10 +264,7 @@ pub async fn memory_inspect(
 }
 
 #[tauri::command]
-pub async fn memory_delete(
-    state: State<'_, AppState>,
-    memory_id: String,
-) -> Result<(), UiError> {
+pub async fn memory_delete(state: State<'_, AppState>, memory_id: String) -> Result<(), UiError> {
     let id = parse_memory_id(&state, &memory_id)?;
     state
         .host
@@ -335,7 +335,10 @@ fn memory_view(item: MemoryItem) -> MemoryView {
     }
 }
 
-async fn history_views(host: &Arc<DesktopHost>, scope: &agent_core::conversation::ConversationScope) -> Vec<MessageView> {
+async fn history_views(
+    host: &Arc<DesktopHost>,
+    scope: &agent_core::conversation::ConversationScope,
+) -> Vec<MessageView> {
     host.history(scope, None, 100)
         .await
         .map(|messages| messages.iter().map(message_view).collect())
@@ -395,8 +398,12 @@ fn execution_status(state: ExecutionState) -> String {
 fn ui_error(state: &AppState, error: &HostError) -> UiError {
     let (code, key) = match error {
         HostError::Loop(AgentLoopError::Provider(provider)) => match provider {
-            ModelProviderError::ProviderUnavailable => ("provider_unavailable", "error.provider_unavailable"),
-            ModelProviderError::CredentialUnavailable => ("credential_unavailable", "error.credential_unavailable"),
+            ModelProviderError::ProviderUnavailable => {
+                ("provider_unavailable", "error.provider_unavailable")
+            }
+            ModelProviderError::CredentialUnavailable => {
+                ("credential_unavailable", "error.credential_unavailable")
+            }
             ModelProviderError::InvalidRequest(_) | ModelProviderError::InvalidResponse(_) => {
                 ("invalid_input", "error.invalid_input")
             }
@@ -406,8 +413,12 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             ("execution_in_progress", "error.execution_in_progress")
         }
         HostError::Loop(AgentLoopError::RoundLimit) => ("round_limit", "error.round_limit"),
-        HostError::Loop(AgentLoopError::ResponseLimit) => ("response_limit", "error.response_limit"),
-        HostError::Loop(AgentLoopError::ContextBudget) => ("context_budget", "error.context_budget"),
+        HostError::Loop(AgentLoopError::ResponseLimit) => {
+            ("response_limit", "error.response_limit")
+        }
+        HostError::Loop(AgentLoopError::ContextBudget) => {
+            ("context_budget", "error.context_budget")
+        }
         HostError::Loop(AgentLoopError::EmptyReply) => ("empty_reply", "error.empty_reply"),
         HostError::Loop(AgentLoopError::Store(ConversationStoreError::Unavailable))
         | HostError::Conversation(ConversationStoreError::Unavailable) => {
