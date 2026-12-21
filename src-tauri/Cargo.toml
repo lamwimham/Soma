@@ -25,6 +25,8 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
+hmac = "0.12"
+sha2 = "0.10"
 zeroize = "1.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
