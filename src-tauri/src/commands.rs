@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use agent_app::agent::{AgentLoopError, Cancellation};
+use agent_app::catalog::Translator;
 use agent_core::conversation::{
     ConversationMessage, ConversationStoreError, ExecutionState, ExecutionStop, MessageBody,
     ToolCallRecord, ToolOutcome, TurnInput,
@@ -105,6 +106,7 @@ pub struct ToolView {
     pub call_id: String,
     pub name: String,
     pub outcome: String,
+    pub summary: String,
     pub body: Option<String>,
 }
 
@@ -187,7 +189,7 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
     if let Ok(mut active) = state.active.lock() {
         *active = None;
     }
-    let messages = history_views(&state.host, &state.scope()).await;
+    let messages = history_views(&state.host, &state.scope(), &state.translator).await;
     Ok(match outcome {
         Ok(outcome) => TurnView {
             status: execution_status(outcome.execution.state),
@@ -206,7 +208,7 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
 
 #[tauri::command]
 pub async fn history(state: State<'_, AppState>) -> Result<Vec<MessageView>, UiError> {
-    Ok(history_views(&state.host, &state.scope()).await)
+    Ok(history_views(&state.host, &state.scope(), &state.translator).await)
 }
 
 #[tauri::command]
@@ -338,14 +340,20 @@ fn memory_view(item: MemoryItem) -> MemoryView {
 async fn history_views(
     host: &Arc<DesktopHost>,
     scope: &agent_core::conversation::ConversationScope,
+    translator: &Translator,
 ) -> Vec<MessageView> {
     host.history(scope, None, 100)
         .await
-        .map(|messages| messages.iter().map(message_view).collect())
+        .map(|messages| {
+            messages
+                .iter()
+                .map(|message| message_view(message, translator))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-fn message_view(message: &ConversationMessage) -> MessageView {
+fn message_view(message: &ConversationMessage, translator: &Translator) -> MessageView {
     match &message.body {
         MessageBody::User(text) => MessageView {
             role: "user".to_owned(),
@@ -356,13 +364,17 @@ fn message_view(message: &ConversationMessage) -> MessageView {
         MessageBody::Assistant { text, tool_calls } => MessageView {
             role: "assistant".to_owned(),
             text: text.clone().unwrap_or_default(),
-            tool_calls: tool_calls.iter().map(tool_view).collect(),
+            tool_calls: tool_calls
+                .iter()
+                .map(|record| tool_view(record, translator))
+                .collect(),
             created_at: message.created_at.to_rfc3339(),
         },
     }
 }
 
-fn tool_view(record: &ToolCallRecord) -> ToolView {
+fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
+    let summary = tool_summary(translator, &record.name, &record.outcome);
     let (outcome, body) = match &record.outcome {
         ToolOutcome::Result { value } => {
             let encoded = serde_json::to_string(value).unwrap_or_default();
@@ -379,7 +391,34 @@ fn tool_view(record: &ToolCallRecord) -> ToolView {
         call_id: record.call_id.clone(),
         name: record.name.clone(),
         outcome: outcome.to_owned(),
+        summary,
         body,
+    }
+}
+
+/// 工具结果摘要只使用目录文案与稳定错误码；原始结构化结果仍放在 details 中。
+fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> String {
+    match outcome {
+        ToolOutcome::Result { value } => match name {
+            "memory_search" => {
+                let count = value
+                    .get("matches")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.memory_matches", &[("count", &count.to_string())])
+            }
+            "load_skill" => {
+                let id = value
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                translator.translate("tool.skill_loaded", &[("id", id)])
+            }
+            _ => translator.translate("tool.result", &[]),
+        },
+        ToolOutcome::Error { code } => {
+            translator.translate("tool.error", &[("code", code.as_str())])
+        }
     }
 }
 
@@ -431,5 +470,59 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
     UiError {
         code: code.to_owned(),
         message: state.translator.translate(key, &[]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_app::catalog::Translator;
+
+    fn result(value: serde_json::Value) -> ToolOutcome {
+        ToolOutcome::Result { value }
+    }
+
+    #[test]
+    fn summarizes_memory_and_skill_outcomes_from_the_catalog() {
+        let translator = Translator::default();
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "memory_search",
+                &result(serde_json::json!({"matches": [{"content": "a"}, {"content": "b"}]}))
+            ),
+            "2 memory matches"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "load_skill",
+                &result(serde_json::json!({"id": "cooking", "content": "Stir."}))
+            ),
+            "Skill loaded: cooking"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "other",
+                &result(serde_json::json!({"ok": true}))
+            ),
+            "Tool completed."
+        );
+    }
+
+    #[test]
+    fn summarizes_errors_with_the_stable_code() {
+        let translator = Translator::default();
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "memory_search",
+                &ToolOutcome::Error {
+                    code: "permission_denied".to_owned(),
+                }
+            ),
+            "Tool failed: permission_denied"
+        );
     }
 }

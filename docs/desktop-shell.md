@@ -20,8 +20,10 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 
 ## Rendering rules
 
-The UI renders only catalog output and structured values. Error messages carry a stable
-code and a translated message; action identities and approval facts stay locale-independent.
+The UI renders only catalog output and structured values. Tool outcome summaries are
+rendered from catalog keys (memory match count, loaded Skill id, or a stable error code); the
+raw structured result stays in the expandable details. Error messages carry a stable code and
+a translated message; action identities and approval facts stay locale-independent.
 Timestamps are stored in UTC and formatted at the presentation boundary.
 
 ## Provider configuration

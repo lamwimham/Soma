@@ -41,9 +41,7 @@ function renderTimeline(messages) {
         .map(
           (tool) => `
             <details class="tool ${tool.outcome}">
-              <summary>${escapeHtml(
-                text("timeline.tool_call").replace("{tool}", tool.name)
-              )}</summary>
+              <summary>${escapeHtml(tool.summary || tool.name)}</summary>
               <pre>${escapeHtml(tool.body || "")}</pre>
             </details>`
         )
