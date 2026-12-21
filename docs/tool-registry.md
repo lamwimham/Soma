@@ -4,7 +4,9 @@
 
 ## Contract
 
-- Each entry has a stable name, description, JSON-object input schema, and a `ToolExecutor`.
+- Each entry has a stable name, description, JSON-object input schema, a policy **action
+  identity**, a **resource reference**, and a `ToolExecutor`. Built-ins declare `memory.read` /
+  `memory/query` and `skill.load` / `skill/catalog`.
 - Names are lowercase ASCII, digits, `_`, with at most one `namespace/tool` slash; invalid names
   and non-object schemas are rejected at registration.
 - Duplicate names fail registration; the registry keeps registration order because definition
@@ -13,6 +15,9 @@
   between `prepare` and `execute`. Unknown tools and invalid arguments never reach an executor.
 - `remove` is the catalog-removal seam for disconnected MCP servers or withdrawn tools; the
   loop's next turn no longer offers or dispatches a removed tool.
+- The loop passes the declared action identity and resource in the tool-call authorization facts;
+  the host builds the action from those facts instead of matching tool names. Tools without a
+  declared identity fail closed.
 - Built-in `memory_search` and `load_skill` are registered through the same API as external
   executors, so the loop has one dispatch path.
 

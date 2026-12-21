@@ -324,14 +324,10 @@ impl<'a> PolicyAuthorizer<'a> {
                 )
             }
             AuthKind::Tool(tool) => {
-                let (action, resource) = match tool.tool {
-                    "memory_search" => ("memory.read", "memory/query"),
-                    "load_skill" => ("skill.load", "skill/catalog"),
-                    _ => return Err(AuthorizationError::Denied),
-                };
+                // 动作身份由工具目录声明，宿主不再按工具名称硬编码。
                 (
-                    action,
-                    resource.to_owned(),
+                    tool.action.as_str(),
+                    tool.resource.to_owned(),
                     ActionDestination::Local,
                     DataScope::AgentPrivate,
                     tool.arguments.clone(),
