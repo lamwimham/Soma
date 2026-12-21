@@ -58,6 +58,7 @@ dependencies = [
  "agent-plugin-sdk",
  "async-trait",
  "chrono",
+ "reqwest",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
