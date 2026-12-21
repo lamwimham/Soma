@@ -5,7 +5,7 @@
 
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId};
 use agent_core::model::ModelRequest;
-use agent_core::security::DataScope;
+use agent_core::security::{ActionId, DataScope};
 use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
 use thiserror::Error;
@@ -45,6 +45,10 @@ pub struct ToolCallAuthorization<'a> {
     pub execution_id: ExecutionId,
     pub call_id: &'a str,
     pub tool: &'a str,
+    /// 工具目录声明的策略动作身份；宿主据此构造动作事实，不再按名称硬编码。
+    pub action: &'a ActionId,
+    /// 动作事实使用的资源引用，例如 `memory/query` 或 `skill/catalog`。
+    pub resource: &'a str,
     pub arguments: &'a serde_json::Value,
     pub skill: Option<&'a SkillMetadata>,
 }

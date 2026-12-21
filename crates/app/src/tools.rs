@@ -9,6 +9,7 @@ use agent_core::conversation::ToolOutcome;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{MemoryMatch, MemoryQuery, MemoryStore};
 use agent_core::model::ModelToolDefinition;
+use agent_core::security::ActionId;
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
@@ -53,6 +54,8 @@ pub(crate) enum BuiltinTool {
 pub(crate) enum ToolRegistryError {
     #[error("tool name is invalid")]
     InvalidName,
+    #[error("tool resource is invalid")]
+    InvalidResource,
     #[error("tool input schema is invalid")]
     InvalidSchema,
     #[error("tool name is already registered")]
@@ -115,12 +118,22 @@ impl ToolExecutor for BuiltinExecutor {
 
 pub(crate) struct RegisteredTool {
     definition: ModelToolDefinition,
+    action: ActionId,
+    resource: String,
     executor: Arc<dyn ToolExecutor>,
 }
 
 impl RegisteredTool {
     pub(crate) fn definition(&self) -> &ModelToolDefinition {
         &self.definition
+    }
+
+    pub(crate) fn action(&self) -> &ActionId {
+        &self.action
+    }
+
+    pub(crate) fn resource(&self) -> &str {
+        &self.resource
     }
 
     pub(crate) fn prepare(
@@ -155,6 +168,8 @@ impl ToolRegistry {
         registry
             .register(
                 memory_definition(config),
+                ActionId::try_from("memory.read".to_owned()).expect("stable action id"),
+                "memory/query".to_owned(),
                 Arc::new(BuiltinExecutor {
                     tool: BuiltinTool::MemorySearch,
                 }),
@@ -163,6 +178,8 @@ impl ToolRegistry {
         registry
             .register(
                 load_skill_definition(),
+                ActionId::try_from("skill.load".to_owned()).expect("stable action id"),
+                "skill/catalog".to_owned(),
                 Arc::new(BuiltinExecutor {
                     tool: BuiltinTool::LoadSkill,
                 }),
@@ -174,10 +191,15 @@ impl ToolRegistry {
     pub(crate) fn register(
         &mut self,
         definition: ModelToolDefinition,
+        action: ActionId,
+        resource: String,
         executor: Arc<dyn ToolExecutor>,
     ) -> Result<(), ToolRegistryError> {
         validate_name(&definition.name)?;
         validate_schema(&definition.input_schema)?;
+        if resource.trim().is_empty() {
+            return Err(ToolRegistryError::InvalidResource);
+        }
         if self
             .entries
             .iter()
@@ -187,6 +209,8 @@ impl ToolRegistry {
         }
         self.entries.push(RegisteredTool {
             definition,
+            action,
+            resource,
             executor,
         });
         Ok(())
@@ -651,15 +675,30 @@ mod tests {
         let config = AgentLoopConfig::default();
         let mut registry = ToolRegistry::builtin(&config);
         assert_eq!(
-            registry.register(memory_definition(&config), Arc::new(EchoExecutor)),
+            registry.register(
+                memory_definition(&config),
+                ActionId::try_from("memory.read".to_owned()).unwrap(),
+                "memory/query".to_owned(),
+                Arc::new(EchoExecutor),
+            ),
             Err(ToolRegistryError::DuplicateName)
         );
         assert_eq!(
-            registry.register(echo_definition("BadName"), Arc::new(EchoExecutor)),
+            registry.register(
+                echo_definition("BadName"),
+                ActionId::try_from("memory.read".to_owned()).unwrap(),
+                "memory/query".to_owned(),
+                Arc::new(EchoExecutor),
+            ),
             Err(ToolRegistryError::InvalidName)
         );
         assert_eq!(
-            registry.register(echo_definition("a/b/c"), Arc::new(EchoExecutor)),
+            registry.register(
+                echo_definition("a/b/c"),
+                ActionId::try_from("memory.read".to_owned()).unwrap(),
+                "memory/query".to_owned(),
+                Arc::new(EchoExecutor),
+            ),
             Err(ToolRegistryError::InvalidName)
         );
         assert_eq!(
@@ -669,6 +708,8 @@ mod tests {
                     description: "bad".to_owned(),
                     input_schema: json!({"type": "string"}),
                 },
+                ActionId::try_from("memory.read".to_owned()).unwrap(),
+                "memory/query".to_owned(),
                 Arc::new(EchoExecutor),
             ),
             Err(ToolRegistryError::InvalidSchema)
@@ -681,7 +722,12 @@ mod tests {
         let mut registry = ToolRegistry::builtin(&config);
         let definition = echo_definition("wasm/echo");
         registry
-            .register(definition.clone(), Arc::new(EchoExecutor))
+            .register(
+                definition.clone(),
+                ActionId::try_from("wasm.memory_read".to_owned()).unwrap(),
+                "plugin/echo".to_owned(),
+                Arc::new(EchoExecutor),
+            )
             .unwrap();
         let names = registry
             .definitions()
@@ -692,6 +738,8 @@ mod tests {
 
         let tool = registry.find("wasm/echo").unwrap();
         assert_eq!(tool.definition().name, "wasm/echo");
+        assert_eq!(tool.action().as_str(), "wasm.memory_read");
+        assert_eq!(tool.resource(), "plugin/echo");
         assert!(tool.prepare(&json!({"query": "tea"}), &config).is_ok());
         assert!(registry.remove("wasm/echo"));
         assert!(!registry.remove("wasm/echo"));

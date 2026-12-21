@@ -594,6 +594,8 @@ impl<'a> AgentLoop<'a> {
                     execution_id: execution.execution_id,
                     call_id: &call.call_id,
                     tool: &call.name,
+                    action: tool.action(),
+                    resource: tool.resource(),
                     arguments: &call.arguments,
                     skill,
                 })
