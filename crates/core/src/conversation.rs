@@ -153,3 +153,38 @@ pub trait ConversationStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<ConversationMessage>, ConversationStoreError>;
 }
+
+/// 外部副作用调用的派发尝试。派发前写入 pending，确认结果后标记 confirmed。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolAttempt {
+    pub execution_id: ExecutionId,
+    pub call_id: String,
+    pub tool_name: String,
+    pub started_at: DateTime<Utc>,
+}
+
+/// 副作用派发日志；与执行记录同一事务边界，崩溃后仍可发现未确认的尝试。
+#[async_trait]
+pub trait DispatchJournal: Send + Sync {
+    /// 派发前写入尝试。同一调用重复 begin 是幂等的；已确认的调用不可重新开始。
+    async fn begin_dispatch(
+        &self,
+        scope: &ConversationScope,
+        attempt: &ToolAttempt,
+    ) -> Result<(), ConversationStoreError>;
+
+    /// 记录已确认的目标结果；缺少 pending 尝试或重复确认为错误。
+    async fn finish_dispatch(
+        &self,
+        scope: &ConversationScope,
+        attempt: &ToolAttempt,
+        outcome: &ToolOutcome,
+    ) -> Result<(), ConversationStoreError>;
+
+    /// 列出该执行中尚未确认的尝试，供恢复流程显式解决。
+    async fn pending_dispatches(
+        &self,
+        scope: &ConversationScope,
+        execution_id: ExecutionId,
+    ) -> Result<Vec<ToolAttempt>, ConversationStoreError>;
+}
