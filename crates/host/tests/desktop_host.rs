@@ -28,7 +28,8 @@ use agent_core::security::PreparedAction;
 use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_core::skill::SkillScope;
 use agent_host::{
-    ActionApprover, DesktopHost, HostConfig, HostError, ModelCredential, WasmToolSetup,
+    ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, ModelCredential,
+    WasmToolSetup,
 };
 use agent_infra::audit::SqliteAuditLog;
 use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest, PluginRuntime};
@@ -243,6 +244,7 @@ fn host_config(
         approver: Arc::new(FakeApprover::new(clock)),
         model_credential: None,
         wasm_tools: Vec::new(),
+        http_transport: None,
     }
 }
 
@@ -812,34 +814,78 @@ fn network_setup() -> WasmToolSetup {
 }
 
 #[tokio::test]
-async fn wasm_network_action_uses_the_bound_https_destination() {
-    let directory = TempDirectory::new("wasm-network");
+async fn network_tool_posts_to_the_bound_destination_after_approval() {
+    let directory = TempDirectory::new("wasm-network-run");
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
     let mut config = host_config(&directory, &agent, Vec::new(), &clock);
     config.policy_document = Some(NETWORK_POLICY.to_owned());
     config.wasm_tools = vec![network_setup()];
+    let transport = Arc::new(FakeTransport {
+        calls: AtomicUsize::new(0),
+        response: b"network reply".to_vec(),
+    });
+    config.http_transport = Some(Arc::clone(&transport) as Arc<dyn HttpTransport>);
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(wasm_call("call_wasm", "hello network"))),
-        Ok(text_response("Network action approved.")),
+        Ok(text_response("Done.")),
     ]);
     let host = open_host(config, provider, &clock);
-    let outcome = run_turn(
-        &host,
-        TurnInput::UserMessage("Use the network tool.".to_owned()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(outcome.reply.as_deref(), Some("Network action approved."));
-    let record = outcome
-        .tool_calls
-        .iter()
-        .find(|record| record.call_id == "call_wasm")
-        .expect("network tool record");
+    let outcome = run_turn(&host, TurnInput::UserMessage("Use network.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 1);
     assert_eq!(
-        record.outcome,
+        outcome.tool_calls[0].outcome,
         agent_core::conversation::ToolOutcome::Result {
-            value: json!({"output": "hello network"})
+            value: json!({"output": "network reply"})
         }
     );
+}
+
+#[tokio::test]
+async fn denied_network_tool_makes_no_request() {
+    let directory = TempDirectory::new("wasm-network-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.wasm_tools = vec![network_setup()];
+    let transport = Arc::new(FakeTransport {
+        calls: AtomicUsize::new(0),
+        response: b"unused".to_vec(),
+    });
+    config.http_transport = Some(Arc::clone(&transport) as Arc<dyn HttpTransport>);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(wasm_call("call_wasm", "hello"))),
+        Ok(text_response("Denied.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Use network.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
+}
+
+struct FakeTransport {
+    calls: AtomicUsize,
+    response: Vec<u8>,
+}
+
+#[async_trait]
+impl HttpTransport for FakeTransport {
+    async fn post(
+        &self,
+        _destination: &agent_core::security::HttpsEndpoint,
+        _body: Vec<u8>,
+        _timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, ()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.response.clone())
+    }
 }
