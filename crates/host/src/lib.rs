@@ -259,7 +259,7 @@ impl DesktopHost {
             wasm_plugins: &self.wasm_plugins,
             config: &self.config,
         };
-        let agent_loop = AgentLoop::with_tools(
+        let agent_loop = AgentLoop::with_dispatch(
             self.provider.as_ref(),
             &self.store,
             &self.store,
@@ -267,6 +267,7 @@ impl DesktopHost {
             &authorizer,
             self.config.loop_config.clone(),
             self.tools.clone(),
+            Some(&self.store),
         );
         Ok(agent_loop
             .run_turn(
