@@ -123,6 +123,8 @@ pub enum AgentLoopError {
     ContextBudget,
     #[error("agent loop configuration is invalid")]
     InvalidConfig,
+    #[error("the previous execution has unresolved dispatches")]
+    UnreconciledDispatch,
 }
 
 /// 协作式取消。宿主可跨任务共享该句柄；`cancel` 幂等且唤醒等待者。
@@ -228,6 +230,15 @@ impl<'a> AgentLoop<'a> {
     ) -> Result<TurnOutcome, AgentLoopError> {
         self.config.validate()?;
         let scope = turn.scope;
+        if let (Some(journal), TurnInput::Retry(previous)) = (self.journal, &turn.input) {
+            if !journal
+                .pending_dispatches(scope, *previous)
+                .await?
+                .is_empty()
+            {
+                return Err(AgentLoopError::UnreconciledDispatch);
+            }
+        }
         let mut execution = match self
             .store
             .admit(scope, turn.request_id, turn.input, turn.now)

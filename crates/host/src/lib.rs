@@ -21,8 +21,8 @@ use agent_core::audit::{
     AuditSink, AuditStoreError, AuditSubject,
 };
 use agent_core::conversation::{
-    ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError, Execution,
-    ToolOutcome, TurnInput,
+    ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError,
+    DispatchJournal, Execution, ToolAttempt, ToolOutcome, TurnInput,
 };
 use agent_core::credentials::{CredentialError, CredentialProxy, CredentialReference};
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
@@ -298,6 +298,34 @@ impl DesktopHost {
         scope: &ConversationScope,
     ) -> Result<Execution, HostError> {
         Ok(self.store.latest_execution(scope).await?)
+    }
+
+    /// 列出某次执行中尚未确认的副作用派发，供宿主 UI 显式解决。
+    pub async fn pending_dispatches(
+        &self,
+        scope: &ConversationScope,
+        execution_id: ExecutionId,
+    ) -> Result<Vec<ToolAttempt>, HostError> {
+        Ok(DispatchJournal::pending_dispatches(&self.store, scope, execution_id).await?)
+    }
+
+    /// 用用户确认的结果解决一个未决派发；未找到 pending 尝试时返回 StaleExecution。
+    pub async fn resolve_dispatch(
+        &self,
+        scope: &ConversationScope,
+        execution_id: ExecutionId,
+        call_id: &str,
+        outcome: ToolOutcome,
+    ) -> Result<(), HostError> {
+        let pending = DispatchJournal::pending_dispatches(&self.store, scope, execution_id).await?;
+        let attempt = pending
+            .into_iter()
+            .find(|attempt| attempt.call_id == call_id)
+            .ok_or(HostError::Conversation(
+                ConversationStoreError::StaleExecution,
+            ))?;
+        DispatchJournal::finish_dispatch(&self.store, scope, &attempt, &outcome).await?;
+        Ok(())
     }
 
     pub async fn capture_memory(
