@@ -10,4 +10,6 @@ pub mod security;
 pub mod skill;
 mod tools;
 
-pub use tools::{Invocation, ToolContext, ToolExecutor, ToolRegistry, ToolRegistryError};
+pub use tools::{
+    Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, ToolRegistryError,
+};

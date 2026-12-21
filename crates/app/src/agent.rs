@@ -31,7 +31,7 @@ use crate::authorization::{
 };
 use crate::model::generate_reply;
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
-use crate::tools::{self, Invocation, ToolContext, ToolRegistry};
+use crate::tools::{self, Invocation, ToolContext, ToolEffect, ToolRegistry};
 
 /// 循环的所有命名上限。默认值是有界且偏保守的本地运行预算。
 #[derive(Debug, Clone)]
@@ -624,11 +624,17 @@ impl<'a> AgentLoop<'a> {
                 agent_did: &facts.scope.agent_did,
                 max_skill_bytes: self.config.max_skill_bytes,
             };
+            let effect = tool.effect();
             let execute = tool.execute(&context, &invocation, skill);
             let outcome = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
-                    calls.push(record(call, crate::tools::error(tools::CANCELLED)));
+                    let code = if effect == ToolEffect::SideEffecting {
+                        tools::UNKNOWN_OUTCOME
+                    } else {
+                        tools::CANCELLED
+                    };
+                    calls.push(record(call, crate::tools::error(code)));
                     stop = Some(ExecutionStop::Cancelled);
                     continue;
                 }
@@ -637,12 +643,20 @@ impl<'a> AgentLoop<'a> {
                         // 工具超时对模型可见；该批其余调用不执行，下一轮不再提供工具。
                         Err(_elapsed) => {
                             timed_out = true;
-                            tools::error(tools::TIMEOUT)
+                            tools::error(if effect == ToolEffect::SideEffecting {
+                                tools::UNKNOWN_OUTCOME
+                            } else {
+                                tools::TIMEOUT
+                            })
                         }
                         // 取消可能发生在工具内部；结果已不可信，统一记为取消并停止派发。
                         Ok(_) if cancellation.is_cancelled() => {
                             stop = Some(ExecutionStop::Cancelled);
-                            tools::error(tools::CANCELLED)
+                            tools::error(if effect == ToolEffect::SideEffecting {
+                                tools::UNKNOWN_OUTCOME
+                            } else {
+                                tools::CANCELLED
+                            })
                         }
                         Ok(outcome) => crate::tools::enforce_output_limit(
                             outcome,

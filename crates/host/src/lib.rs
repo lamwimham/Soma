@@ -15,7 +15,7 @@ use agent_app::authorization::{
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
 use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
-use agent_app::{Invocation, ToolContext, ToolExecutor, ToolRegistry};
+use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
 use agent_core::audit::{
     AuditApprovalOutcome, AuditCorrelation, AuditEventBody, AuditEventDraft, AuditEventError,
     AuditSink, AuditStoreError, AuditSubject,
@@ -204,6 +204,7 @@ impl DesktopHost {
                     setup.definition.clone(),
                     setup.action.clone(),
                     setup.resource.clone(),
+                    ToolEffect::ReadOnly,
                     Arc::new(HostWasmExecutor {
                         module,
                         timeout: config.loop_config.tool_call_timeout,
