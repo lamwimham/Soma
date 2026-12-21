@@ -178,6 +178,19 @@ impl<'a> AgentLoop<'a> {
         config: AgentLoopConfig,
     ) -> Self {
         let tools = ToolRegistry::builtin(&config);
+        Self::with_tools(provider, store, memory, skills, authorizer, config, tools)
+    }
+
+    /// 注入已注册执行器的目录；宿主用它加入 Wasm/MCP 等外部工具。
+    pub fn with_tools(
+        provider: &'a dyn ModelProvider,
+        store: &'a dyn ConversationStore,
+        memory: &'a dyn MemoryStore,
+        skills: &'a dyn SkillSource,
+        authorizer: &'a dyn AgentAuthorizer,
+        config: AgentLoopConfig,
+        tools: ToolRegistry,
+    ) -> Self {
         Self {
             provider,
             store,
@@ -581,7 +594,7 @@ impl<'a> AgentLoop<'a> {
                         }
                     }
                 }
-                Invocation::MemorySearch { .. } => None,
+                Invocation::MemorySearch { .. } | Invocation::External { .. } => None,
             };
 
             if let Err(error) = self

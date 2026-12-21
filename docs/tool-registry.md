@@ -23,15 +23,21 @@
 
 ## Current integration
 
-The loop now asks the registry for definitions, lookup, preparation, and execution. External
+The loop asks the registry for definitions, lookup, preparation, and execution, and
+`AgentLoop::with_tools` accepts a registry that includes external executors. External
+executors validate their own JSON into `Invocation::External` and receive the same
+`ToolContext`; the loop authorizes the call between preparation and execution, so a denied
+call never reaches the executor. Integration tests cover allowed-once, denied-zero, and
+invalid-arguments-zero dispatch. External
 executors still need the M1 gateway path from #37: action preparation, policy, approval, atomic
 grant consumption, audit, dispatch-before-persist, and unknown-outcome recovery. The Wasm runtime
 in `agent-infra::wasm` is the first executor candidate for that wiring.
 
 ## Remaining #37 work
 
-1. Inject a non-builtin registry into the loop and prepare action facts from the descriptor
-   (namespace, origin, artifact digest, capability, effect classification).
+1. ~~Inject a non-builtin registry into the loop.~~ Done via `AgentLoop::with_tools`; next,
+   prepare action facts from the descriptor (namespace, origin, artifact digest, capability,
+   effect classification).
 2. Route external dispatches through the same authorization/audit path as sensitive execution,
    persisting the attempt before dispatch.
 3. Add output normalization/redaction and catalog-removal invalidation tests at the gateway

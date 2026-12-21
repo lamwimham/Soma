@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_app::agent::{
@@ -12,6 +12,7 @@ use agent_app::authorization::{
 };
 use agent_app::security::prepare_action;
 use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, SkillSource};
+use agent_app::{Invocation, ToolContext, ToolExecutor, ToolRegistry};
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ConversationStoreError, ExecutionState,
     ExecutionStop, MessageBody, ToolOutcome, TurnInput, TurnUpdate,
@@ -22,7 +23,7 @@ use agent_core::memory::{
 };
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
-    ModelStopReason, ModelToolCall,
+    ModelStopReason, ModelToolCall, ModelToolDefinition,
 };
 use agent_core::security::policy::{LocalPolicy, SubjectTrust};
 use agent_core::security::{
@@ -1780,4 +1781,217 @@ async fn perf_baseline_reports_local_latency_memory_and_storage() {
         "peak_rss_kib": peak_rss_kib(),
     });
     println!("{report}");
+}
+
+// ---------------------------------------------------------------------------
+// M3 — external executor injection (registry contract, no gateway yet)
+// ---------------------------------------------------------------------------
+
+struct ExternalEcho {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolExecutor for ExternalEcho {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        _config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        let object = arguments.as_object().ok_or("invalid_arguments")?;
+        if object.keys().any(|key| key != "text") {
+            return Err("invalid_arguments");
+        }
+        let text = object
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or("invalid_arguments")?;
+        Ok(Invocation::External {
+            name: "echo".to_owned(),
+            arguments: json!({ "text": text }),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        match invocation {
+            Invocation::External { arguments, .. } => ToolOutcome::Result {
+                value: json!({ "echo": arguments.get("text").cloned().unwrap_or(Value::Null) }),
+            },
+            _ => ToolOutcome::Error {
+                code: "tool_failed".to_owned(),
+            },
+        }
+    }
+}
+
+fn external_registry(config: &AgentLoopConfig, calls: Arc<AtomicUsize>) -> ToolRegistry {
+    let mut registry = ToolRegistry::builtin(config);
+    registry
+        .register(
+            ModelToolDefinition {
+                name: "echo".to_owned(),
+                description: "Echo the provided text.".to_owned(),
+                input_schema: json!({"type": "object"}),
+            },
+            ActionId::try_from("memory.read".to_owned()).unwrap(),
+            "memory/query".to_owned(),
+            Arc::new(ExternalEcho { calls }),
+        )
+        .unwrap();
+    registry
+}
+
+fn echo_call(call_id: &str, text: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "echo".to_owned(),
+        arguments: json!({ "text": text }),
+    }
+}
+
+#[tokio::test]
+async fn external_executor_runs_once_only_after_authorization() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![echo_call("call_echo", "hello")]),
+        text_response("Done."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = external_registry(&config, Arc::clone(&calls));
+    let agent_loop = AgentLoop::with_tools(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        config,
+        registry,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    let echo = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_echo")
+        .expect("echo tool record");
+    assert_eq!(
+        echo.outcome,
+        ToolOutcome::Result {
+            value: json!({"echo": "hello"})
+        }
+    );
+}
+
+#[tokio::test]
+async fn denied_external_executor_never_dispatches() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![echo_call("call_echo", "hello")]),
+        text_response("Denied."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    authorizer.deny_tool("call_echo", AuthorizationError::Denied);
+    let config = AgentLoopConfig::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = external_registry(&config, Arc::clone(&calls));
+    let agent_loop = AgentLoop::with_tools(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        config,
+        registry,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let echo = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_echo")
+        .expect("echo tool record");
+    assert_eq!(
+        echo.outcome,
+        ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn invalid_external_arguments_never_dispatch() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![ModelToolCall {
+            call_id: "call_echo".to_owned(),
+            name: "echo".to_owned(),
+            arguments: json!({ "wrong": 1 }),
+        }]),
+        text_response("Invalid."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = external_registry(&config, Arc::clone(&calls));
+    let agent_loop = AgentLoop::with_tools(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        config,
+        registry,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let echo = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_echo")
+        .expect("echo tool record");
+    assert_eq!(
+        echo.outcome,
+        ToolOutcome::Error {
+            code: "invalid_arguments".to_owned()
+        }
+    );
 }
