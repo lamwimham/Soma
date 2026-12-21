@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use agent_core::conversation::{
     Admission, ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError,
-    Execution, ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
-    TurnUpdate, MAX_HISTORY_PAGE,
+    DispatchJournal, Execution, ExecutionState, ExecutionStop, MessageBody, ToolAttempt,
+    ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
 use agent_core::identity::DeviceId;
 use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
@@ -166,6 +166,7 @@ pub struct AgentLoop<'a> {
     authorizer: &'a dyn AgentAuthorizer,
     config: AgentLoopConfig,
     tools: ToolRegistry,
+    journal: Option<&'a dyn DispatchJournal>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -191,6 +192,23 @@ impl<'a> AgentLoop<'a> {
         config: AgentLoopConfig,
         tools: ToolRegistry,
     ) -> Self {
+        Self::with_dispatch(
+            provider, store, memory, skills, authorizer, config, tools, None,
+        )
+    }
+
+    /// 注入派发日志：有副作用的外部调用在派发前后写入 pending/confirmed。
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_dispatch(
+        provider: &'a dyn ModelProvider,
+        store: &'a dyn ConversationStore,
+        memory: &'a dyn MemoryStore,
+        skills: &'a dyn SkillSource,
+        authorizer: &'a dyn AgentAuthorizer,
+        config: AgentLoopConfig,
+        tools: ToolRegistry,
+        journal: Option<&'a dyn DispatchJournal>,
+    ) -> Self {
         Self {
             provider,
             store,
@@ -199,6 +217,7 @@ impl<'a> AgentLoop<'a> {
             authorizer,
             config,
             tools,
+            journal,
         }
     }
 
@@ -355,7 +374,14 @@ impl<'a> AgentLoop<'a> {
 
             // 8. 先算完整批结果，再一次性原子提交；任何调用都必须有配对结果。
             let batch = self
-                .dispatch_batch(&facts, &execution, &response, cancellation, &mut state)
+                .dispatch_batch(
+                    &facts,
+                    &execution,
+                    &response,
+                    cancellation,
+                    &mut state,
+                    turn.now,
+                )
                 .await?;
             if batch.duplicate {
                 // 存储以执行内 call_id 唯一；重复 ID 的批次无法可靠持久化，安全失败。
@@ -529,6 +555,27 @@ impl<'a> AgentLoop<'a> {
         )
     }
 
+    async fn finish_dispatch(
+        &self,
+        scope: &ConversationScope,
+        attempt: Option<&ToolAttempt>,
+        outcome: ToolOutcome,
+    ) -> ToolOutcome {
+        match (self.journal, attempt) {
+            (Some(journal), Some(attempt)) => {
+                if journal
+                    .finish_dispatch(scope, attempt, &outcome)
+                    .await
+                    .is_err()
+                {
+                    return crate::tools::error(crate::tools::UNKNOWN_OUTCOME);
+                }
+                outcome
+            }
+            _ => outcome,
+        }
+    }
+
     async fn dispatch_batch(
         &self,
         facts: &TurnFacts<'_>,
@@ -536,6 +583,7 @@ impl<'a> AgentLoop<'a> {
         response: &ModelResponse,
         cancellation: &Cancellation,
         state: &mut LoopState,
+        now: DateTime<Utc>,
     ) -> Result<BatchOutcome, AgentLoopError> {
         let tools_were_disabled = state.tools_disabled;
         let mut calls = Vec::with_capacity(response.tool_calls.len());
@@ -625,6 +673,24 @@ impl<'a> AgentLoop<'a> {
                 max_skill_bytes: self.config.max_skill_bytes,
             };
             let effect = tool.effect();
+            let attempt = ToolAttempt {
+                execution_id: execution.execution_id,
+                call_id: call.call_id.clone(),
+                tool_name: call.name.clone(),
+                started_at: now,
+            };
+            if effect == ToolEffect::SideEffecting {
+                if let Some(journal) = self.journal {
+                    if journal.begin_dispatch(facts.scope, &attempt).await.is_err() {
+                        calls.push(record(
+                            call,
+                            crate::tools::error(crate::tools::JOURNAL_UNAVAILABLE),
+                        ));
+                        continue;
+                    }
+                }
+            }
+            let attempt = (effect == ToolEffect::SideEffecting).then_some(&attempt);
             let execute = tool.execute(&context, &invocation, skill);
             let outcome = tokio::select! {
                 biased;
@@ -634,12 +700,16 @@ impl<'a> AgentLoop<'a> {
                     } else {
                         tools::CANCELLED
                     };
-                    calls.push(record(call, crate::tools::error(code)));
+                    let outcome = crate::tools::error(code);
+                    let outcome = self
+                        .finish_dispatch(facts.scope, attempt, outcome)
+                        .await;
+                    calls.push(record(call, outcome));
                     stop = Some(ExecutionStop::Cancelled);
                     continue;
                 }
                 result = tokio::time::timeout(self.config.tool_call_timeout, execute) => {
-                    match result {
+                    let outcome = match result {
                         // 工具超时对模型可见；该批其余调用不执行，下一轮不再提供工具。
                         Err(_elapsed) => {
                             timed_out = true;
@@ -662,7 +732,9 @@ impl<'a> AgentLoop<'a> {
                             outcome,
                             self.config.max_tool_output_bytes,
                         ),
-                    }
+                    };
+                    self.finish_dispatch(facts.scope, attempt, outcome)
+                        .await
                 }
             };
             calls.push(record(call, outcome));

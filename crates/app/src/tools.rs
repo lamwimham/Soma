@@ -32,6 +32,8 @@ pub(crate) const AUTHORIZATION_UNAVAILABLE: &str = "authorization_unavailable";
 pub(crate) const TIMEOUT: &str = "timeout";
 /// 已派发但结果未确认的外部副作用；不得自动重试，需显式核对。
 pub(crate) const UNKNOWN_OUTCOME: &str = "unknown_outcome";
+/// 派发日志不可用：副作用调用未开始执行，可安全重试。
+pub(crate) const JOURNAL_UNAVAILABLE: &str = "journal_unavailable";
 pub(crate) const CANCELLED: &str = "cancelled";
 pub(crate) const NOT_EXECUTED: &str = "not_executed";
 pub(crate) const OUTPUT_TOO_LARGE: &str = "output_too_large";

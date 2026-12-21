@@ -53,8 +53,10 @@ denied-no-dispatch case.
 2. ~~Register the Wasm runtime and evaluate `wasm.memory_read` with plugin facts.~~ Done for the
    L1 read path; next add the L2 network-outbound action and effect classification.
 3. Route external dispatches through the same authorization/audit path as sensitive execution.
-   The durable `DispatchJournal` (`begin_dispatch` / `finish_dispatch` / `pending_dispatches`,
-   schema v2) now persists attempts before dispatch and survives restart; wiring the loop to call
-   it around external execution is the remaining step.
+   The durable `DispatchJournal` (schema v2) now persists attempts before dispatch and survives
+   restart, and the loop calls it around side-effecting external tools: begin failure fails closed
+   (`journal_unavailable`, no dispatch), finish failure records `unknown_outcome`, and a completed
+   turn leaves no pending attempt. Reconciling pending attempts after a crash/restart is the
+   remaining step.
 4. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
    boundary.

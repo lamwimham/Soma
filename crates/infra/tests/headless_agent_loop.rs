@@ -14,10 +14,10 @@ use agent_app::security::prepare_action;
 use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, SkillSource};
 use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
 use agent_core::conversation::{
-    Admission, ConversationScope, ConversationStore, ConversationStoreError, ExecutionState,
-    ExecutionStop, MessageBody, ToolOutcome, TurnInput, TurnUpdate,
+    Admission, ConversationScope, ConversationStore, ConversationStoreError, DispatchJournal,
+    ExecutionState, ExecutionStop, MessageBody, ToolAttempt, ToolOutcome, TurnInput, TurnUpdate,
 };
-use agent_core::identity::{AgentDid, DeviceId};
+use agent_core::identity::{AgentDid, DeviceId, ExecutionId};
 use agent_core::memory::{
     MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryStore, MemoryStoreError,
 };
@@ -2178,6 +2178,216 @@ async fn cancelling_side_effecting_executor_records_unknown_outcome() {
         .expect("echo tool record");
     assert_eq!(
         echo.outcome,
+        ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
+        }
+    );
+}
+
+struct FailingJournal {
+    fail_begin: bool,
+    fail_finish: bool,
+}
+
+#[async_trait]
+impl DispatchJournal for FailingJournal {
+    async fn begin_dispatch(
+        &self,
+        _scope: &ConversationScope,
+        _attempt: &ToolAttempt,
+    ) -> Result<(), ConversationStoreError> {
+        if self.fail_begin {
+            Err(ConversationStoreError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn finish_dispatch(
+        &self,
+        _scope: &ConversationScope,
+        _attempt: &ToolAttempt,
+        _outcome: &ToolOutcome,
+    ) -> Result<(), ConversationStoreError> {
+        if self.fail_finish {
+            Err(ConversationStoreError::Unavailable)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn pending_dispatches(
+        &self,
+        _scope: &ConversationScope,
+        _execution_id: ExecutionId,
+    ) -> Result<Vec<ToolAttempt>, ConversationStoreError> {
+        Ok(Vec::new())
+    }
+}
+
+fn journal_loop<'a>(
+    store: &'a SqliteAgentStore,
+    provider: &'a ScriptedProvider,
+    memory: &'a TestMemory,
+    skills: &'a NoSkills,
+    authorizer: &'a RecordingAuthorizer,
+    registry: ToolRegistry,
+    journal: &'a dyn DispatchJournal,
+) -> AgentLoop<'a> {
+    AgentLoop::with_dispatch(
+        provider,
+        store,
+        memory,
+        skills,
+        authorizer,
+        AgentLoopConfig::default(),
+        registry,
+        Some(journal),
+    )
+}
+
+#[tokio::test]
+async fn side_effecting_dispatch_is_recorded_in_the_journal() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![echo_call("call_echo", "hello")]),
+        text_response("Done."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = external_registry_with(
+        &config,
+        Arc::new(ExternalEcho { calls }),
+        ToolEffect::SideEffecting,
+    );
+    let agent_loop = journal_loop(
+        &store,
+        &provider,
+        &memory,
+        &skills,
+        &authorizer,
+        registry,
+        &store,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Result {
+            value: json!({"echo": "hello"})
+        }
+    );
+    assert!(store
+        .pending_dispatches(&new_scope(), outcome.execution.execution_id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn journal_begin_failure_prevents_dispatch() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![echo_call("call_echo", "hello")]),
+        text_response("Not run."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = external_registry_with(
+        &config,
+        Arc::new(ExternalEcho {
+            calls: Arc::clone(&calls),
+        }),
+        ToolEffect::SideEffecting,
+    );
+    let journal = FailingJournal {
+        fail_begin: true,
+        fail_finish: false,
+    };
+    let agent_loop = journal_loop(
+        &store,
+        &provider,
+        &memory,
+        &skills,
+        &authorizer,
+        registry,
+        &journal,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "journal_unavailable".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn journal_finish_failure_records_unknown_outcome() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![echo_call("call_echo", "hello")]),
+        text_response("Unconfirmed."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let registry = external_registry_with(
+        &config,
+        Arc::new(ExternalEcho {
+            calls: Arc::clone(&calls),
+        }),
+        ToolEffect::SideEffecting,
+    );
+    let journal = FailingJournal {
+        fail_begin: false,
+        fail_finish: true,
+    };
+    let agent_loop = journal_loop(
+        &store,
+        &provider,
+        &memory,
+        &skills,
+        &authorizer,
+        registry,
+        &journal,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
         ToolOutcome::Error {
             code: "unknown_outcome".to_owned()
         }
