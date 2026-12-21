@@ -9,6 +9,7 @@ rust-version.workspace = true
 agent-core = { workspace = true }
 agent-app = { workspace = true }
 agent-infra = { workspace = true }
+agent-plugin-sdk = { workspace = true }
 
 async-trait = { workspace = true }
 chrono = { workspace = true }
@@ -18,4 +19,5 @@ tokio = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+wat = "1"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

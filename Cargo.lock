@@ -49,12 +49,14 @@ dependencies = [
  "agent-app",
  "agent-core",
  "agent-infra",
+ "agent-plugin-sdk",
  "async-trait",
  "chrono",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+ "wat",
 ]
 
 [[package]]

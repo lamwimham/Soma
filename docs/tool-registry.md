@@ -33,12 +33,22 @@ executors still need the M1 gateway path from #37: action preparation, policy, a
 grant consumption, audit, dispatch-before-persist, and unknown-outcome recovery. The Wasm runtime
 in `agent-infra::wasm` is the first executor candidate for that wiring.
 
+## Wasm host integration
+
+`agent-host` accepts `WasmToolSetup` entries in `HostConfig`: a tool definition, policy action
+identity/resource, `ActionPlugin` artifact, `PluginManifest`, and module bytes. At open it
+compiles the module, registers a `HostWasmExecutor`, and records the plugin facts. Tool
+authorization now evaluates the Wasm action with a `VerifiedPlugin` (artifact + manifest), so
+`wasm.memory_read` follows the normal policy path (`plugin` rule, L1 risk) and a missing rule
+denies without executing the module. Integration tests cover the allowed echo tool and the
+denied-no-dispatch case.
+
 ## Remaining #37 work
 
-1. ~~Inject a non-builtin registry into the loop.~~ Done via `AgentLoop::with_tools`; next,
-   prepare action facts from the descriptor (namespace, origin, artifact digest, capability,
-   effect classification).
-2. Route external dispatches through the same authorization/audit path as sensitive execution,
+1. ~~Inject a non-builtin registry into the loop.~~ Done via `AgentLoop::with_tools`.
+2. ~~Register the Wasm runtime and evaluate `wasm.memory_read` with plugin facts.~~ Done for the
+   L1 read path; next add the L2 network-outbound action and effect classification.
+3. Route external dispatches through the same authorization/audit path as sensitive execution,
    persisting the attempt before dispatch.
-3. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
+4. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
    boundary.
