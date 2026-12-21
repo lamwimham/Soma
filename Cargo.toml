@@ -57,6 +57,7 @@ libc = "0.2"
 
 # --- 本地存储 ---
 rusqlite = { version = "0.37", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 # --- 插件与沙箱 ---
 wasmtime = "28.0"
