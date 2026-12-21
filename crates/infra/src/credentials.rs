@@ -11,17 +11,23 @@ use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
 
 #[async_trait]
-trait CredentialSecretStore: Send + Sync {
+pub trait CredentialSecretStore: Send + Sync {
     async fn resolve(&self, id: uuid::Uuid) -> Result<Zeroizing<Vec<u8>>, CredentialError>;
 }
 
-struct CredentialTransportResponse {
+pub struct CredentialTransportResponse {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
+impl CredentialTransportResponse {
+    pub fn new(status: u16, body: Vec<u8>) -> Self {
+        Self { status, body }
+    }
+}
+
 #[async_trait]
-trait CredentialTransport: Send + Sync {
+pub trait CredentialTransport: Send + Sync {
     /// 一次请求只连接授权端点，适配器必须关闭自动重定向。
     async fn send_once(
         &self,
@@ -41,8 +47,7 @@ pub struct HostCredentialBoundary {
 }
 
 impl HostCredentialBoundary {
-    #[allow(dead_code)]
-    fn new(
+    pub fn new(
         catalog: Arc<dyn CredentialCatalog>,
         vault: Arc<dyn CredentialSecretStore>,
         transport: Arc<dyn CredentialTransport>,
@@ -969,5 +974,192 @@ mod tests {
         assert_eq!(restored.id(), reference.id());
         assert_eq!(restored.scope(), reference.scope());
         assert!(!wire.contains(std::str::from_utf8(SENTINEL).unwrap()));
+    }
+}
+
+/// 进程内凭证目录与秘密库，供开发宿主与测试注入；生产宿主应使用平台密钥库。
+pub struct StaticCredentialStore {
+    records: std::sync::RwLock<std::collections::HashMap<uuid::Uuid, StaticCredentialRecord>>,
+}
+
+struct StaticCredentialRecord {
+    scope: agent_core::credentials::CredentialScope,
+    secret: agent_core::credentials::CredentialSecret,
+}
+
+impl Default for StaticCredentialStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StaticCredentialStore {
+    pub fn new() -> Self {
+        Self {
+            records: std::sync::RwLock::new(std::collections::HashMap::new()),
+        }
+    }
+
+    pub fn insert(
+        &self,
+        scope: agent_core::credentials::CredentialScope,
+        secret: agent_core::credentials::CredentialSecret,
+    ) -> Result<agent_core::credentials::CredentialReference, CredentialError> {
+        let id = uuid::Uuid::new_v4();
+        self.records
+            .write()
+            .map_err(|_| CredentialError::CredentialUnavailable)?
+            .insert(id, StaticCredentialRecord { scope, secret });
+        Ok(agent_core::credentials::CredentialReference::from_parts(
+            id,
+            self.records
+                .read()
+                .map_err(|_| CredentialError::CredentialUnavailable)?
+                .get(&id)
+                .ok_or(CredentialError::CredentialUnavailable)?
+                .scope
+                .clone(),
+        ))
+    }
+}
+
+impl agent_core::credentials::CredentialCatalog for StaticCredentialStore {
+    fn load_scope(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<agent_core::credentials::CredentialScope, CredentialError> {
+        self.records
+            .read()
+            .map_err(|_| CredentialError::CredentialUnavailable)?
+            .get(&id)
+            .map(|record| record.scope.clone())
+            .ok_or(CredentialError::CredentialUnavailable)
+    }
+
+    fn validate_reference(
+        &self,
+        reference: &agent_core::credentials::CredentialReference,
+        scope: &agent_core::credentials::CredentialScope,
+    ) -> Result<(), CredentialError> {
+        let stored = self.load_scope(reference.id())?;
+        if reference.scope() != scope || &stored != scope {
+            return Err(CredentialError::ScopeMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl CredentialSecretStore for StaticCredentialStore {
+    async fn resolve(&self, id: uuid::Uuid) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+        let records = self
+            .records
+            .read()
+            .map_err(|_| CredentialError::CredentialUnavailable)?;
+        let record = records
+            .get(&id)
+            .ok_or(CredentialError::CredentialUnavailable)?;
+        Ok(record
+            .secret
+            .expose_to_vault(|bytes| Zeroizing::new(bytes.to_vec())))
+    }
+}
+
+/// 真实出站传输：只发送一次，关闭自动重定向，不记录正文。
+pub struct ReqwestCredentialTransport {
+    client: reqwest::Client,
+}
+
+impl ReqwestCredentialTransport {
+    pub fn new() -> Result<Self, CredentialError> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|_| CredentialError::OutboundUnavailable)?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl CredentialTransport for ReqwestCredentialTransport {
+    async fn send_once(
+        &self,
+        destination: &agent_core::security::HttpsEndpoint,
+        body: &[u8],
+        authorization: &[u8],
+    ) -> Result<CredentialTransportResponse, ()> {
+        let authorization = std::str::from_utf8(authorization).map_err(|_| ())?;
+        let response = self
+            .client
+            .post(destination.as_str())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .body(body.to_vec())
+            .send()
+            .await
+            .map_err(|_| ())?;
+        let status = response.status().as_u16();
+        let body = response.bytes().await.map_err(|_| ())?.to_vec();
+        Ok(CredentialTransportResponse::new(status, body))
+    }
+}
+
+#[cfg(test)]
+mod static_store_tests {
+    use super::*;
+    use agent_core::credentials::{
+        CredentialCatalog, CredentialProviderId, CredentialReference, CredentialScope,
+        CredentialSecret,
+    };
+    use agent_core::identity::{AgentDid, UserId};
+    use agent_core::security::{ActionId, HttpsEndpoint};
+    use chrono::{TimeDelta, Utc};
+
+    fn scope() -> CredentialScope {
+        let now = Utc::now();
+        CredentialScope::new(
+            UserId::from(uuid::Uuid::from_u128(1)),
+            AgentDid::try_from("did:web:local.soma".to_owned()).unwrap(),
+            ActionId::try_from("model.invoke".to_owned()).unwrap(),
+            CredentialProviderId::try_from("deepseek".to_owned()).unwrap(),
+            HttpsEndpoint::try_from("https://provider.example/chat").unwrap(),
+            now - TimeDelta::minutes(1),
+            now + TimeDelta::days(1),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn resolves_secrets_and_rejects_mismatched_scopes() {
+        let store = StaticCredentialStore::new();
+        let scope = scope();
+        let reference = store
+            .insert(
+                scope.clone(),
+                CredentialSecret::new(b"sk-test-sentinel".to_vec()).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(store.load_scope(reference.id()).unwrap(), scope);
+        assert!(store.validate_reference(&reference, &scope).is_ok());
+
+        let other = CredentialScope::new(
+            UserId::from(uuid::Uuid::from_u128(9)),
+            AgentDid::try_from("did:web:local.soma".to_owned()).unwrap(),
+            ActionId::try_from("model.invoke".to_owned()).unwrap(),
+            CredentialProviderId::try_from("deepseek".to_owned()).unwrap(),
+            HttpsEndpoint::try_from("https://provider.example/chat").unwrap(),
+            Utc::now() - TimeDelta::minutes(1),
+            Utc::now() + TimeDelta::days(1),
+        )
+        .unwrap();
+        assert!(store.validate_reference(&reference, &other).is_err());
+        assert!(store.load_scope(uuid::Uuid::new_v4()).is_err());
+
+        let secret = store.resolve(reference.id()).await.unwrap();
+        assert_eq!(secret.as_slice(), b"sk-test-sentinel");
+        let rebuilt = CredentialReference::from_parts(reference.id(), scope.clone());
+        assert_eq!(rebuilt.id(), reference.id());
+        assert_eq!(rebuilt.scope(), reference.scope());
     }
 }

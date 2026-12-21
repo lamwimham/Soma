@@ -204,6 +204,11 @@ pub struct CredentialReference {
 }
 
 impl CredentialReference {
+    /// 宿主用已持久化的范围重建引用；凭证目录在读取秘密前仍会校验该范围。
+    pub fn from_parts(id: Uuid, scope: CredentialScope) -> Self {
+        Self { id, scope }
+    }
+
     pub fn id(&self) -> Uuid {
         self.id
     }
