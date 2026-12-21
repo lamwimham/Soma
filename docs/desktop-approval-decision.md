@@ -48,6 +48,21 @@ Reasons:
 4. Passkey/WebAuthn remains the natural M4 path when approval evidence must move between devices;
    choosing it now would add signing and domain prerequisites that M1 does not need.
 
+## Approval modes
+
+The desktop host exposes one approval port with three modes, selected by
+`SOMA_APPROVAL_MODE`:
+
+| Mode | Behavior | Use |
+| --- | --- | --- |
+| `prompt` (default) | Every L2 action requires platform user verification | Release default |
+| `session:<seconds>` | First confirmation delegates the same action scope (action, destination, data scope) for up to 86400 seconds; restart or expiry clears it | Opt-in convenience |
+| `auto` | No platform verification; development only and logged as such | Local debugging |
+
+Every mode still runs challenge binding, policy evaluation, single-use grant issuance and audit;
+session delegation only replaces repeated user verification for the same scope. The session cache
+is in memory, per process, and is cleared on restart.
+
 ## Platform prerequisites and limitations
 
 | Item | macOS | Windows |

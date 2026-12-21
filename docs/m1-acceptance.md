@@ -25,7 +25,7 @@ working record for [#30](https://github.com/lamwimham/Soma/issues/30). The imple
 | 5 | One authorization path for sensitive execution, including audit evidence before L2 side effects | `crates/app/src/execution.rs`; `crates/app/tests/secured_execution.rs` | Implemented and test-verified |
 | 6 | Append-only local audit events with integrity checking and documented guarantees | `crates/core/src/audit.rs`; `crates/infra/src/audit.rs`; `crates/infra/tests/audit_log.rs`; [audit log contract](audit-log.md) | Implemented and test-verified |
 | 7 | Audit retention, removal, and scoped export decisions and behavior | [audit retention decision](audit-retention.md); `crates/app/src/audit_maintenance.rs`; `crates/infra/tests/audit_lifecycle.rs` | Implemented and test-verified |
-| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `crates/app/src/execution.rs` approval step; contract tests with a fake verifier. Real OS-backed verification is #24. | Contract complete; platform evidence pending |
+| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `crates/app/src/execution.rs` approval step; contract tests with a fake verifier; desktop `PlatformApprover` with prompt/session/auto modes (macOS LocalAuthentication) | Contract complete and macOS adapter compile-verified; signed platform evidence pending |
 
 ## Business acceptance scenarios
 

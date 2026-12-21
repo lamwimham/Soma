@@ -39,11 +39,18 @@ Manager). `SOMA_MODEL_API_KEY` provisions the entry on first run; later runs nee
 `SOMA_MODEL_ENDPOINT`. The catalog of credential scopes is reconstructed in memory at
 startup from the configured provider and endpoint.
 
-## Development adapters
+## Approval modes
 
-Until the platform-approval adapter lands, the shell uses an auto-approving approver that
-still goes through the challenge, verification, grant, and audit path with a local
-verifier.
+`SOMA_APPROVAL_MODE` selects platform approval behaviour:
+
+- `prompt` (default): every L2 action asks the platform (macOS LocalAuthentication).
+- `session:<seconds>` (1–86400): the first confirmation delegates the same action scope
+  (action, destination, data scope) for that window; restart or expiry clears it.
+- `auto`: development only; logged at startup and never a release default.
+
+All modes still produce the same challenge, binding check, grant and audit records; only the
+user-verification step changes. The macOS adapter is compile-verified here; Touch ID
+behaviour and the signed-host evidence still need the platform acceptance run (#24).
 
 Both are marked in the startup log and documented as development-only. They must be
 replaced before packaging or any platform-support claim; `dev-policy.json` is likewise a
