@@ -494,12 +494,12 @@ fn rejects_foreign_future_corrupt_and_unavailable_databases() {
     let future = db.0.join("future.db");
     drop(SqliteAgentStore::open(&future).unwrap());
     let connection = Connection::open(&future).unwrap();
-    connection.pragma_update(None, "user_version", 2).unwrap();
+    connection.pragma_update(None, "user_version", 3).unwrap();
     unavailable(&future);
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        2
+        3
     );
 }

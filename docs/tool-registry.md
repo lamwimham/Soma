@@ -52,7 +52,9 @@ denied-no-dispatch case.
 1. ~~Inject a non-builtin registry into the loop.~~ Done via `AgentLoop::with_tools`.
 2. ~~Register the Wasm runtime and evaluate `wasm.memory_read` with plugin facts.~~ Done for the
    L1 read path; next add the L2 network-outbound action and effect classification.
-3. Route external dispatches through the same authorization/audit path as sensitive execution,
-   persisting the attempt before dispatch.
+3. Route external dispatches through the same authorization/audit path as sensitive execution.
+   The durable `DispatchJournal` (`begin_dispatch` / `finish_dispatch` / `pending_dispatches`,
+   schema v2) now persists attempts before dispatch and survives restart; wiring the loop to call
+   it around external execution is the remaining step.
 4. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
    boundary.
