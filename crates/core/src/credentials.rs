@@ -134,6 +134,10 @@ impl CredentialScope {
         &self.agent_did
     }
 
+    pub fn action_id(&self) -> &ActionId {
+        &self.action_id
+    }
+
     pub fn provider(&self) -> &CredentialProviderId {
         &self.provider
     }
@@ -198,6 +202,7 @@ impl Drop for CredentialSecret {
     }
 }
 
+#[derive(Clone)]
 pub struct CredentialReference {
     id: Uuid,
     scope: CredentialScope,

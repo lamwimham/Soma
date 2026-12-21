@@ -7,6 +7,10 @@ use agent_app::agent::{Cancellation, TurnOutcome};
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
 use agent_core::conversation::{ConversationScope, ExecutionState, ExecutionStop, TurnInput};
+use agent_core::credentials::{
+    CredentialError, CredentialProviderId, CredentialProxy, CredentialReference,
+    CredentialResponse, CredentialScope,
+};
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{
@@ -16,15 +20,18 @@ use agent_core::model::{
 use agent_core::security::approval::{
     ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
 };
+use agent_core::security::grants::{GrantAccess, GrantId, GrantStore};
 use agent_core::security::policy::PolicyEvaluation;
 use agent_core::security::PreparedAction;
+use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_core::skill::SkillScope;
-use agent_host::{ActionApprover, DesktopHost, HostConfig, HostError};
+use agent_host::{ActionApprover, DesktopHost, HostConfig, HostError, ModelCredential};
 use agent_infra::audit::SqliteAuditLog;
 use async_trait::async_trait;
 use chrono::TimeDelta;
 use chrono::{DateTime, Utc};
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use uuid::Uuid;
 
 const POLICY: &str = r#"{
@@ -229,6 +236,7 @@ fn host_config(
         instructions: "You are a local test agent.".to_owned(),
         loop_config: Default::default(),
         approver: Arc::new(FakeApprover::new(clock)),
+        model_credential: None,
     }
 }
 
@@ -238,7 +246,7 @@ fn open_host(
     clock: &Arc<Clock>,
 ) -> DesktopHost {
     let clock = Arc::clone(clock);
-    DesktopHost::open(config, provider, Arc::new(move || clock.now())).expect("open host")
+    DesktopHost::open(config, Some(provider), Arc::new(move || clock.now())).expect("open host")
 }
 
 async fn run_turn(host: &DesktopHost, input: TurnInput) -> Result<TurnOutcome, HostError> {
@@ -511,4 +519,107 @@ async fn writes_policy_decisions_to_the_audit_chain() {
     for record in &records {
         assert!(record.hash_matches());
     }
+}
+
+struct FakeProxy {
+    calls: AtomicUsize,
+    response: Vec<u8>,
+}
+
+impl FakeProxy {
+    fn new(response: Vec<u8>) -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            response,
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(AtomicOrdering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl CredentialProxy for FakeProxy {
+    async fn execute_authorized(
+        &self,
+        grants: &dyn GrantStore,
+        grant: GrantId,
+        action: &PreparedAction,
+        policy: &PolicyEvaluation,
+        credential: &CredentialReference,
+    ) -> Result<CredentialResponse, CredentialError> {
+        self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+        let access = GrantAccess::new(action, policy).map_err(|_| CredentialError::AccessDenied)?;
+        grants
+            .consume(grant, &access)
+            .map_err(|_| CredentialError::AccessDenied)?;
+        let _ = credential;
+        Ok(CredentialResponse::from_outbound(
+            200,
+            self.response.clone(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn configured_provider_runs_through_the_credential_proxy() {
+    let directory = TempDirectory::new("configured");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    let now = now();
+    let scope = CredentialScope::new(
+        config.owner,
+        agent.clone(),
+        ActionId::try_from("model.invoke".to_owned()).unwrap(),
+        CredentialProviderId::try_from("deepseek".to_owned()).unwrap(),
+        HttpsEndpoint::try_from("https://provider.example/chat").unwrap(),
+        now - chrono::TimeDelta::minutes(1),
+        now + chrono::TimeDelta::days(1),
+    )
+    .unwrap();
+    let reference = CredentialReference::from_parts(Uuid::now_v7(), scope);
+    let response = serde_json::to_vec(&json!({
+        "choices": [{
+            "message": {"content": "Configured reply"},
+            "finish_reason": "stop"
+        }]
+    }))
+    .unwrap();
+    let proxy = FakeProxy::new(response);
+    config.model_credential = Some(ModelCredential {
+        reference,
+        proxy: Arc::clone(&proxy) as Arc<dyn CredentialProxy>,
+        model_name: "deepseek-chat".to_owned(),
+    });
+    let clock_for_host = Arc::clone(&clock);
+    let host =
+        DesktopHost::open(config, None, Arc::new(move || clock_for_host.now())).expect("open");
+    let outcome = run_turn(&host, TurnInput::UserMessage("Hello provider".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Configured reply"));
+    assert_eq!(proxy.calls(), 1);
+
+    drop(host);
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 20).unwrap(),
+    )
+    .unwrap();
+    let kinds = records
+        .iter()
+        .map(|record| record.event.body.kind())
+        .collect::<Vec<_>>();
+    assert!(kinds.contains(&"policy_decision"));
+    assert!(kinds.contains(&"approval_outcome"));
+    assert!(kinds.contains(&"grant_issued"));
+    assert!(kinds.contains(&"grant_used"));
 }

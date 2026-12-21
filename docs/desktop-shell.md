@@ -24,13 +24,24 @@ The UI renders only catalog output and structured values. Error messages carry a
 code and a translated message; action identities and approval facts stay locale-independent.
 Timestamps are stored in UTC and formatted at the presentation boundary.
 
+## Provider configuration
+
+With `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` set, the shell constructs the
+chat-completions provider and routes each request through the M1 credential boundary:
+the host builds the `model.invoke` action with the encoded payload and credential
+reference, approves it, issues a single-use grant, and the boundary consumes it before
+injecting the secret and calling the endpoint. `SOMA_MODEL_NAME` and
+`SOMA_MODEL_PROVIDER` are optional. Without those variables the shell uses the local
+echo provider.
+
+The credential store is still the in-process development store; the platform secret
+store is the remaining credential integration step.
+
 ## Development adapters
 
-Until the provider and platform-approval adapters land, the shell uses:
-
-- a local provider that echoes the last user message (no network, no credentials), and
-- an auto-approving approver that still goes through the challenge, verification, grant,
-  and audit path with a local verifier.
+Until the platform-approval adapter lands, the shell uses an auto-approving approver that
+still goes through the challenge, verification, grant, and audit path with a local
+verifier.
 
 Both are marked in the startup log and documented as development-only. They must be
 replaced before packaging or any platform-support claim; `dev-policy.json` is likewise a

@@ -6,6 +6,7 @@ use agent_app::agent::Cancellation;
 use agent_app::catalog::Translator;
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
+use agent_core::credentials::{CredentialProviderId, CredentialScope, CredentialSecret};
 use agent_core::conversation::ConversationScope;
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::model::{
@@ -16,9 +17,12 @@ use agent_core::security::approval::{
     ApprovalChallenge, ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
 };
 use agent_core::security::policy::PolicyEvaluation;
-use agent_core::security::{HttpsEndpoint, PreparedAction};
+use agent_core::security::{ActionId, HttpsEndpoint, PreparedAction};
 use agent_core::skill::SkillScope;
-use agent_host::{ActionApprover, DesktopHost, HostConfig};
+use agent_host::{ActionApprover, DesktopHost, HostConfig, ModelCredential};
+use agent_infra::credentials::{
+    HostCredentialBoundary, ReqwestCredentialTransport, StaticCredentialStore,
+};
 use chrono::{DateTime, TimeDelta, Utc};
 use tauri::Manager;
 use uuid::Uuid;
@@ -51,10 +55,79 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let clock: Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync> =
         Arc::new(|| Some(Utc::now()));
     let clock_for_approver = Arc::clone(&clock);
+    let owner = UserId::from(Uuid::from_u128(1));
+    let device_id = DeviceId::from(Uuid::from_u128(2));
+
+    // 配置化模型：设置 SOMA_MODEL_ENDPOINT 与 SOMA_MODEL_API_KEY 后，请求经 M1 凭据
+    // 代理发送；没有配置时使用本地回显 provider 联调。
+    let endpoint_value = std::env::var("SOMA_MODEL_ENDPOINT")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let api_key = std::env::var("SOMA_MODEL_API_KEY")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let (provider, model_credential, model_destination, policy_document) =
+        match (endpoint_value, api_key) {
+            (Some(endpoint), Some(api_key)) => {
+                let destination = HttpsEndpoint::try_from(endpoint.as_str())?;
+                let provider_id = std::env::var("SOMA_MODEL_PROVIDER")
+                    .unwrap_or_else(|_| "deepseek".to_owned());
+                let model_name = std::env::var("SOMA_MODEL_NAME")
+                    .unwrap_or_else(|_| "deepseek-chat".to_owned());
+                let now = Utc::now();
+                let scope = CredentialScope::new(
+                    owner,
+                    agent_did.clone(),
+                    ActionId::try_from("model.invoke".to_owned())?,
+                    CredentialProviderId::try_from(provider_id)?,
+                    destination.clone(),
+                    now - TimeDelta::minutes(1),
+                    now + TimeDelta::days(365),
+                )?;
+                let store = Arc::new(StaticCredentialStore::new());
+                let reference =
+                    store.insert(scope, CredentialSecret::new(api_key.into_bytes())?)?;
+                let proxy = Arc::new(HostCredentialBoundary::new(
+                    Arc::clone(&store) as Arc<dyn agent_core::credentials::CredentialCatalog>,
+                    store as Arc<dyn agent_infra::credentials::CredentialSecretStore>,
+                    Arc::new(ReqwestCredentialTransport::new()?),
+                    Arc::clone(&clock),
+                ));
+                let policy_document =
+                    DEV_POLICY.replace(DEV_PROVIDER_DESTINATION, destination.as_str());
+                eprintln!(
+                    "Soma desktop is using the configured model provider at {} (approval is \
+                     currently auto-granted by the development approver).",
+                    destination.as_str()
+                );
+                (
+                    None,
+                    Some(ModelCredential {
+                        reference,
+                        proxy,
+                        model_name,
+                    }),
+                    destination,
+                    policy_document,
+                )
+            }
+            _ => {
+                eprintln!(
+                    "Soma desktop is using the development echo provider; set \
+                     SOMA_MODEL_ENDPOINT and SOMA_MODEL_API_KEY for a configured provider."
+                );
+                (
+                    Some(Arc::new(DevProvider) as Arc<dyn ModelProvider>),
+                    None,
+                    HttpsEndpoint::try_from(DEV_PROVIDER_DESTINATION)?,
+                    DEV_POLICY.to_owned(),
+                )
+            }
+        };
     let config = HostConfig {
         agent_did: agent_did.clone(),
-        owner: UserId::from(Uuid::from_u128(1)),
-        device_id: DeviceId::from(Uuid::from_u128(2)),
+        owner,
+        device_id,
         conversation_database: data_directory.join("conversation.sqlite"),
         audit_database: data_directory.join("audit.sqlite"),
         grant_database: data_directory.join("grants.sqlite"),
@@ -68,19 +141,16 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 directory: project_skills,
             },
         ],
-        policy_document: Some(DEV_POLICY.to_owned()),
-        model_destination: HttpsEndpoint::try_from(DEV_PROVIDER_DESTINATION)?,
+        policy_document: Some(policy_document),
+        model_destination,
         instructions: "You are Soma, a local-first personal agent. Be concise and cite what you use.".to_owned(),
         loop_config: Default::default(),
         approver: Arc::new(DevApprover {
             clock: clock_for_approver,
         }),
+        model_credential,
     };
-    let host = DesktopHost::open(config, Arc::new(DevProvider), clock)?;
-    eprintln!(
-        "Soma desktop is using the development provider and auto-approving approver. \
-         Configure real adapters before release."
-    );
+    let host = DesktopHost::open(config, provider, clock)?;
     app.manage(AppState {
         host: Arc::new(host),
         conversation: ConversationScope {
