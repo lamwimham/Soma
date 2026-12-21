@@ -18,7 +18,103 @@ use agent_core::security::policy::PolicyEvaluation;
 use agent_core::security::{ActionDestination, PreparedAction};
 use agent_host::ActionApprover;
 use chrono::{DateTime, TimeDelta, Utc};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use uuid::Uuid;
+
+/// 应用级审批签名：应用持有密钥，密钥由系统钥匙串保护；证据只绑定 challenge 字节。
+pub trait ApprovalSigner: Send + Sync {
+    fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, ()>;
+    fn verify(&self, bytes: &[u8], evidence: &[u8]) -> bool;
+}
+
+type HmacSha256 = Hmac<Sha256>;
+
+fn tag(key: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(bytes);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// 开发与测试用的固定密钥签名器；生产使用 `KeychainApprovalSigner`。
+pub struct StaticApprovalSigner {
+    key: Vec<u8>,
+}
+
+impl StaticApprovalSigner {
+    pub fn new(key: &[u8]) -> Self {
+        Self { key: key.to_vec() }
+    }
+}
+
+impl ApprovalSigner for StaticApprovalSigner {
+    fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, ()> {
+        Ok(tag(&self.key, bytes))
+    }
+
+    fn verify(&self, bytes: &[u8], evidence: &[u8]) -> bool {
+        let mut mac = HmacSha256::new_from_slice(&self.key).expect("HMAC accepts any key length");
+        mac.update(bytes);
+        mac.verify_slice(evidence).is_ok()
+    }
+}
+
+/// 生产签名器：32 字节密钥保存在系统钥匙串，首次启动生成。
+pub struct KeychainApprovalSigner {
+    key: Vec<u8>,
+}
+
+impl KeychainApprovalSigner {
+    pub fn open() -> Result<Self, std::io::Error> {
+        let entry = keyring::Entry::new("com.soma.agent.approval", "challenge-signing-key")
+            .map_err(|_| std::io::Error::other("approval keyring unavailable"))?;
+        let key = match entry.get_password() {
+            Ok(hex) => decode_hex(&hex)
+                .ok_or_else(|| std::io::Error::other("approval key is malformed"))?,
+            Err(keyring::Error::NoEntry) => {
+                let generated = generate_key();
+                entry
+                    .set_password(&encode_hex(&generated))
+                    .map_err(|_| std::io::Error::other("approval key cannot be stored"))?;
+                generated
+            }
+            Err(_) => return Err(std::io::Error::other("approval keyring unavailable")),
+        };
+        Ok(Self { key })
+    }
+}
+
+impl ApprovalSigner for KeychainApprovalSigner {
+    fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, ()> {
+        Ok(tag(&self.key, bytes))
+    }
+
+    fn verify(&self, bytes: &[u8], evidence: &[u8]) -> bool {
+        let mut mac = HmacSha256::new_from_slice(&self.key).expect("HMAC accepts any key length");
+        mac.update(bytes);
+        mac.verify_slice(evidence).is_ok()
+    }
+}
+
+fn generate_key() -> Vec<u8> {
+    let mut key = Vec::with_capacity(32);
+    key.extend_from_slice(Uuid::new_v4().as_bytes());
+    key.extend_from_slice(Uuid::new_v4().as_bytes());
+    key
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    if text.len() != 64 {
+        return None;
+    }
+    (0..32)
+        .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).ok())
+        .collect()
+}
 
 /// 平台用户在场确认。失败原因不携带平台错误正文。
 #[async_trait::async_trait]
@@ -67,15 +163,22 @@ type Clock = Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
 pub struct PlatformApprover {
     mode: ApprovalMode,
     confirmation: Arc<dyn UserConfirmation>,
+    signer: Arc<dyn ApprovalSigner>,
     sessions: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     clock: Clock,
 }
 
 impl PlatformApprover {
-    pub fn new(mode: ApprovalMode, confirmation: Arc<dyn UserConfirmation>, clock: Clock) -> Self {
+    pub fn new(
+        mode: ApprovalMode,
+        confirmation: Arc<dyn UserConfirmation>,
+        signer: Arc<dyn ApprovalSigner>,
+        clock: Clock,
+    ) -> Self {
         Self {
             mode,
             confirmation,
+            signer,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             clock,
         }
@@ -96,12 +199,17 @@ impl ActionApprover for PlatformApprover {
         let verifier = SessionVerifier {
             mode: self.mode,
             confirmation: Arc::clone(&self.confirmation),
+            signer: Arc::clone(&self.signer),
             sessions: Arc::clone(&self.sessions),
             clock: Arc::clone(&self.clock),
         };
         let service = ApprovalService::new(verifier, move || clock());
         let challenge = service.start(action, evaluation, lifetime)?;
-        let evidence = challenge.signing_bytes()?;
+        let signing = challenge.signing_bytes()?;
+        let evidence = self
+            .signer
+            .sign(&signing)
+            .map_err(|_| ApprovalError::VerifierUnavailable)?;
         service
             .verify(challenge, action, evaluation, &evidence)
             .await
@@ -111,6 +219,7 @@ impl ActionApprover for PlatformApprover {
 struct SessionVerifier {
     mode: ApprovalMode,
     confirmation: Arc<dyn UserConfirmation>,
+    signer: Arc<dyn ApprovalSigner>,
     sessions: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     clock: Clock,
 }
@@ -161,7 +270,7 @@ impl ApprovalVerifier for SessionVerifier {
         let signing = challenge
             .signing_bytes()
             .map_err(|_| VerificationFailure::InvalidEvidence)?;
-        if signing.as_slice() != evidence {
+        if !self.signer.verify(&signing, evidence) {
             return Err(VerificationFailure::InvalidEvidence);
         }
         let now = (self.clock)().ok_or(VerificationFailure::Unavailable)?;
@@ -272,6 +381,10 @@ mod tests {
     };
     use serde_json::json;
     use std::collections::VecDeque;
+
+    fn test_signer() -> Arc<dyn ApprovalSigner> {
+        Arc::new(StaticApprovalSigner::new(b"0123456789abcdef0123456789abcdef"))
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const POLICY: &str = r#"{
@@ -377,7 +490,7 @@ mod tests {
     async fn auto_mode_never_prompts() {
         let confirmation = FakeConfirmation::new(vec![]);
         let (_, clock) = clock();
-        let approver = PlatformApprover::new(ApprovalMode::Auto, confirmation.clone(), clock);
+        let approver = PlatformApprover::new(ApprovalMode::Auto, confirmation.clone(), test_signer(), clock);
         let policy = policy();
         let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         approver
@@ -391,7 +504,7 @@ mod tests {
     async fn prompt_mode_confirms_every_time() {
         let confirmation = FakeConfirmation::new(vec![Ok(true), Ok(true)]);
         let (_, clock) = clock();
-        let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), clock);
+        let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
         let policy = policy();
         let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         for _ in 0..2 {
@@ -412,6 +525,7 @@ mod tests {
                 ttl: TimeDelta::seconds(60),
             },
             confirmation.clone(),
+            test_signer(),
             clock,
         );
         let policy = policy();
@@ -443,6 +557,7 @@ mod tests {
                 ttl: TimeDelta::seconds(60),
             },
             confirmation.clone(),
+            test_signer(),
             clock,
         );
         let policy = policy();
@@ -464,7 +579,7 @@ mod tests {
         for response in [Ok(false), Err(())] {
             let confirmation = FakeConfirmation::new(vec![response]);
             let (_, clock) = clock();
-            let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation, clock);
+            let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation, test_signer(), clock);
             let policy = policy();
             let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
             assert!(approver
@@ -481,6 +596,7 @@ mod tests {
         let verifier = SessionVerifier {
             mode: ApprovalMode::Prompt,
             confirmation,
+            signer: test_signer(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             clock: clock.clone(),
         };
@@ -493,5 +609,22 @@ mod tests {
             verifier.verify(&challenge, b"wrong").await,
             Err(VerificationFailure::InvalidEvidence)
         );
+    }
+}
+
+
+#[cfg(test)]
+mod signer_tests {
+    use super::*;
+
+    #[test]
+    fn app_signer_round_trips_and_rejects_changed_bytes() {
+        let signer = StaticApprovalSigner::new(b"0123456789abcdef0123456789abcdef");
+        let evidence = signer.sign(b"approval").unwrap();
+        assert!(signer.verify(b"approval", &evidence));
+        assert!(!signer.verify(b"changed", &evidence));
+        let mut tampered = evidence.clone();
+        tampered[0] ^= 1;
+        assert!(!signer.verify(b"approval", &tampered));
     }
 }

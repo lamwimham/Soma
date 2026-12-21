@@ -19,7 +19,9 @@ use agent_core::skill::SkillScope;
 use agent_host::{DesktopHost, HostConfig, ModelCredential};
 use agent_infra::credentials::{HostCredentialBoundary, ReqwestCredentialTransport};
 
-use crate::approval::{platform_confirmation, ApprovalMode, PlatformApprover};
+use crate::approval::{
+    platform_confirmation, ApprovalMode, KeychainApprovalSigner, PlatformApprover,
+};
 use crate::credential_store::KeyringCredentialStore;
 use chrono::{DateTime, TimeDelta, Utc};
 use tauri::Manager;
@@ -155,9 +157,11 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
     let confirmation =
         platform_confirmation(Translator::default().translate("approval.prompt", &[]));
+    let signer = Arc::new(KeychainApprovalSigner::open()?);
     let approver = Arc::new(PlatformApprover::new(
         approval_mode,
         confirmation,
+        signer,
         Arc::clone(&clock),
     ));
     let config = HostConfig {

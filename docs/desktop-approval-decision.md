@@ -115,3 +115,24 @@ kernel, gateway, grant store, and audit contracts do not change when the adapter
 - Whether the Windows host requires MSIX packaging for the chosen Hello API path.
 - Enrollment, re-enrollment, and device-loss recovery UX (M4 owns cross-device recovery).
 - Whether passkey becomes the preferred M4 approval path once device pairing exists.
+## Amendment: application-level signing with an OS presence gate
+
+Agreed after M1 review: M1 does not require a Developer ID/notarized or Authenticode-signed build for
+harness evidence. The approved mechanism is:
+
+- **Approval signature**: the app owns a 32-byte HMAC key stored in the platform keychain
+  (`com.soma.agent.approval` / `challenge-signing-key`). Each approval signs the version 2 challenge
+  signing bytes; the verifier recomputes and compares in constant time.
+- **User presence**: signing/verification still requires the OS-backed confirmation
+  (LocalAuthentication `DeviceOwnerAuthentication` on macOS; Windows Hello when the Windows adapter
+  lands). Cancellation, locked-device, or unavailable verification fails closed before any grant.
+- **Code signing**: M1 harness evidence may use ad-hoc/local signing on macOS (and a local test
+  certificate on Windows) to prove the OS verification path. Developer ID/notarization and
+  Authenticode signing move to M2 packaging; platform support is claimed only for hosts where the
+  mechanism was actually exercised.
+
+Consequences: the approval guarantee is "app key + OS user presence", not an OS-held signing
+credential. Any process running as the user cannot forge evidence without the keychain item, but a
+malicious same-user process with keychain access could; L3 actions must keep requiring explicit
+trusted-device interaction. Windows support remains unverified until the adapter and platform
+evidence exist.
