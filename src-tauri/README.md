@@ -63,3 +63,5 @@ values. Secrets and raw audit bodies are never returned.
 - The window loads local assets with a restrictive CSP.
 - `dev-policy.json` is a development fixture. A release host must load a reviewed policy
   document; the development approver must be replaced before any platform claim.
+
+Windowed acceptance evidence is recorded with the runbook in `docs/desktop-acceptance.md`.

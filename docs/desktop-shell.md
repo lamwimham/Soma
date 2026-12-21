@@ -62,3 +62,7 @@ fixture, not a release policy.
 - [Desktop approval mechanism decision](desktop-approval-decision.md)
 - [Desktop localization](desktop-localization.md)
 - [M1 acceptance matrix](m1-acceptance.md)
+
+## Acceptance
+
+The windowed acceptance sequence and evidence table live in [desktop acceptance runbook](desktop-acceptance.md).
