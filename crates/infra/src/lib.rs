@@ -4,3 +4,4 @@ pub mod grants;
 pub mod local;
 pub mod model;
 mod sqlite;
+pub mod wasm;

@@ -27,6 +27,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+wat = "1"
 agent-app = { workspace = true }
 agent-plugin-sdk = { workspace = true }
 libc = { workspace = true }
