@@ -118,6 +118,8 @@ pub struct WasmToolSetup {
     pub resource: String,
     /// 读取类工具为 ReadOnly；网络/修改类工具必须声明 SideEffecting。
     pub effect: ToolEffect,
+    /// 网络工具的授权目标；None 表示仅本地执行。
+    pub destination: Option<HttpsEndpoint>,
     pub artifact: ActionPlugin,
     pub manifest: PluginManifest,
     pub module_bytes: Vec<u8>,
@@ -146,6 +148,7 @@ pub struct DesktopHost {
 struct WasmPluginPolicy {
     artifact: ActionPlugin,
     manifest: PluginManifest,
+    destination: Option<HttpsEndpoint>,
 }
 
 impl DesktopHost {
@@ -219,6 +222,7 @@ impl DesktopHost {
                 WasmPluginPolicy {
                     artifact: setup.artifact.clone(),
                     manifest: setup.manifest.clone(),
+                    destination: setup.destination.clone(),
                 },
             );
         }
@@ -415,10 +419,17 @@ impl<'a> PolicyAuthorizer<'a> {
             }
             AuthKind::Tool(tool) => {
                 // 动作身份由工具目录声明，宿主不再按工具名称硬编码。
+                let destination = match self.wasm_plugins.get(tool.tool) {
+                    Some(plugin) => match &plugin.destination {
+                        Some(endpoint) => ActionDestination::Https(endpoint.clone()),
+                        None => ActionDestination::Local,
+                    },
+                    None => ActionDestination::Local,
+                };
                 (
                     tool.action.as_str(),
                     tool.resource.to_owned(),
-                    ActionDestination::Local,
+                    destination,
                     DataScope::AgentPrivate,
                     tool.arguments.clone(),
                 )
