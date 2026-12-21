@@ -31,8 +31,9 @@ exhaustion, memory/output limits, oversized input, and missing ABI exports.
 
 ## Remaining #37 work
 
-1. Register the runtime as an external tool executor with a stable name/namespace, schema, origin,
-   artifact digest, capability requirement, and effect classification.
+1. Register the runtime in the [tool registry](tool-registry.md) as an external executor with a
+   stable name/namespace, schema, origin, artifact digest, capability requirement, and effect
+   classification.
 2. Route the call through action preparation, policy, approval, grant consumption, audit, and
    dispatch; persist the side-effecting attempt before dispatch.
 3. Add output normalization/redaction and catalog removal invalidation at the registry boundary.

@@ -51,7 +51,7 @@ flowchart LR
     SDK[Plugin SDK contract] -.-> Host
 ```
 
-The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 supplies local memory and Skills through built-in application capabilities and runs their bounded model tool loop. M3 adds external Wasm and MCP tools to the same dispatcher and authorization gateway. A Skill contributes instructions and safe references, not executable authority. MCP supplies configured external capabilities, not Skill or plugin identity. The SDK specifies what code plugins declare. Authorization comes from the host. [Desktop security decisions](desktop-security.md) · [Agent capability boundaries](agent-capabilities.md) · [Security module plan](security-module-plan.md)
+The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 supplies local memory and Skills through built-in application capabilities and runs their bounded model tool loop. M3 adds external Wasm and MCP tools to the same dispatcher and authorization gateway through the [tool registry](tool-registry.md). A Skill contributes instructions and safe references, not executable authority. MCP supplies configured external capabilities, not Skill or plugin identity. The SDK specifies what code plugins declare. Authorization comes from the host. [Desktop security decisions](desktop-security.md) · [Agent capability boundaries](agent-capabilities.md) · [Security module plan](security-module-plan.md)
 
 ## ERD ownership
 
