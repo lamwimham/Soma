@@ -376,3 +376,110 @@ fn mcp_approval_is_scoped_to_the_configured_endpoint_and_tool() {
     assert_eq!(result.decision(), PolicyDecision::Deny);
     assert_eq!(result.reason(), PolicyReason::ActionNotAllowed);
 }
+
+fn network_policy() -> LocalPolicy {
+    let document = json!({
+        "schema_version": 1,
+        "revision": 7,
+        "rules": [{
+            "action_id": "wasm.network_outbound",
+            "destination": "https://api.example.test/net",
+            "resource": "plugin/net",
+            "max_data_scope": "agent_private",
+            "plugin": {
+                "identity": "test/net",
+                "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+        }]
+    });
+    LocalPolicy::load(Some(&document.to_string()))
+}
+
+fn network_manifest(capabilities: Vec<PluginCapability>) -> PluginManifest {
+    PluginManifest {
+        schema_version: Default::default(),
+        id: "test/net".to_owned(),
+        version: "1.0.0".to_owned(),
+        name: "Net".to_owned(),
+        description: None,
+        runtime: PluginRuntime::Wasm {
+            module_path: "net.wasm".to_owned(),
+            entry_func: "run".to_owned(),
+        },
+        capabilities,
+        dependencies: Default::default(),
+    }
+}
+
+#[test]
+fn wasm_network_outbound_requires_capability_and_destination_binding() {
+    use PolicyDecision::*;
+    use PolicyReason::*;
+    use RiskLevel::*;
+
+    let policy = network_policy();
+    let artifact = ActionPlugin::new(
+        "test/net".to_owned(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .unwrap();
+    let manifest = network_manifest(vec![PluginCapability::NetworkOutbound]);
+    let target = |destination: ActionDestination| agent_core::security::ActionTarget {
+        resource: ActionResource::new(
+            AgentDid::try_from("did:web:agent.example".to_owned()).unwrap(),
+            "plugin/net".to_owned(),
+        )
+        .unwrap(),
+        data_scope: DataScope::AgentPrivate,
+        destination,
+        plugin: Some(artifact.clone()),
+    };
+
+    let mut approved = facts("wasm.network_outbound");
+    approved.target = target(endpoint("net"));
+    let approved = prepare(approved);
+    let evaluation = policy.evaluate(
+        &approved,
+        VERIFIED,
+        Some(VerifiedPlugin {
+            artifact: &artifact,
+            manifest: &manifest,
+        }),
+    );
+    assert_eq!(evaluation.decision(), RequireApproval);
+    assert_eq!(evaluation.reason(), ApprovalRequiredByPolicy);
+    assert_eq!(evaluation.risk(), Some(L2));
+
+    let mut changed = facts("wasm.network_outbound");
+    changed.target = target(endpoint("other"));
+    let changed = prepare(changed);
+    let evaluation = policy.evaluate(
+        &changed,
+        VERIFIED,
+        Some(VerifiedPlugin {
+            artifact: &artifact,
+            manifest: &manifest,
+        }),
+    );
+    assert_eq!(evaluation.decision(), Deny);
+    assert_eq!(evaluation.reason(), DestinationNotAllowed);
+
+    let read_only = network_manifest(vec![PluginCapability::MemoryRead]);
+    assert_eq!(
+        policy
+            .evaluate(
+                &{
+                    let mut action = facts("wasm.network_outbound");
+                    action.target = target(endpoint("net"));
+                    prepare(action)
+                },
+                VERIFIED,
+                Some(VerifiedPlugin {
+                    artifact: &artifact,
+                    manifest: &read_only,
+                }),
+            )
+            .decision(),
+        Deny
+    );
+}
