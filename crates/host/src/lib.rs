@@ -116,6 +116,8 @@ pub struct WasmToolSetup {
     pub definition: ModelToolDefinition,
     pub action: ActionId,
     pub resource: String,
+    /// 读取类工具为 ReadOnly；网络/修改类工具必须声明 SideEffecting。
+    pub effect: ToolEffect,
     pub artifact: ActionPlugin,
     pub manifest: PluginManifest,
     pub module_bytes: Vec<u8>,
@@ -204,7 +206,7 @@ impl DesktopHost {
                     setup.definition.clone(),
                     setup.action.clone(),
                     setup.resource.clone(),
-                    ToolEffect::ReadOnly,
+                    setup.effect,
                     Arc::new(HostWasmExecutor {
                         module,
                         timeout: config.loop_config.tool_call_timeout,
