@@ -43,6 +43,8 @@ pub enum WasmError {
     InputTooLarge,
     #[error("the wasm output exceeds the configured limit")]
     OutputTooLarge,
+    #[error("the wasm output is not valid UTF-8")]
+    InvalidOutput,
     #[error("the wasm output address is outside memory")]
     OutputOutOfBounds,
     #[error("the wasm execution ran out of fuel")]
@@ -379,6 +381,37 @@ mod tests {
         assert_eq!(
             no_memory.execute(b"", Duration::from_secs(5)).await,
             Err(WasmError::MissingExport)
+        );
+    }
+}
+
+/// 把模块输出归一化为模型可见文本：严格 UTF-8、去掉 C0 控制字符（保留换行/制表）、限界。
+pub fn normalize_output(bytes: &[u8], max_bytes: usize) -> Result<String, WasmError> {
+    if bytes.len() > max_bytes {
+        return Err(WasmError::OutputTooLarge);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| WasmError::InvalidOutput)?;
+    Ok(text
+        .chars()
+        .filter(|character| matches!(character, '\n' | '\r' | '\t') || !character.is_control())
+        .collect())
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_utf8_and_strips_control_characters() {
+        assert_eq!(
+            normalize_output(b"hello\nworld", 64).unwrap(),
+            "hello\nworld"
+        );
+        assert_eq!(normalize_output(b"a\x00b\x01c\td", 64).unwrap(), "abc\td");
+        assert_eq!(normalize_output(b"\xff", 64), Err(WasmError::InvalidOutput));
+        assert_eq!(
+            normalize_output(b"12345", 4),
+            Err(WasmError::OutputTooLarge)
         );
     }
 }

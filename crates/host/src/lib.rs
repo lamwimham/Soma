@@ -42,7 +42,7 @@ use agent_infra::audit::SqliteAuditLog;
 use agent_infra::grants::SqliteGrantStore;
 use agent_infra::local::SqliteAgentStore;
 use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
-use agent_infra::wasm::{WasmError, WasmLimits, WasmModule};
+use agent_infra::wasm::{normalize_output, WasmError, WasmLimits, WasmModule};
 use agent_plugin_sdk::manifest::PluginManifest;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -208,6 +208,7 @@ impl DesktopHost {
                     Arc::new(HostWasmExecutor {
                         module,
                         timeout: config.loop_config.tool_call_timeout,
+                        max_output: config.loop_config.max_tool_output_bytes,
                     }),
                 )
                 .map_err(|_| HostError::InvalidConfig)?;
@@ -828,6 +829,7 @@ fn map_credential_error(error: CredentialError) -> ModelTransportError {
 struct HostWasmExecutor {
     module: WasmModule,
     timeout: Duration,
+    max_output: usize,
 }
 
 #[async_trait]
@@ -863,9 +865,12 @@ impl ToolExecutor for HostWasmExecutor {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         match self.module.execute(input.as_bytes(), self.timeout).await {
-            Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(bytes) => match normalize_output(&bytes, self.max_output) {
                 Ok(output) => ToolOutcome::Result {
                     value: json!({ "output": output }),
+                },
+                Err(WasmError::OutputTooLarge) => ToolOutcome::Error {
+                    code: "output_too_large".to_owned(),
                 },
                 Err(_) => ToolOutcome::Error {
                     code: "tool_failed".to_owned(),
