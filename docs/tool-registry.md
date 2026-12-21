@@ -49,6 +49,11 @@ denied-no-dispatch case.
 
 ## Remaining #37 work
 
+The L2 network-outbound design is recorded in [Wasm network outbound](wasm-network-outbound.md):
+host-mediated HTTPS transport, `wasm.network_outbound` policy with destination and plugin facts,
+L2 approval/grant, and an injectable transport for tests.
+
+
 1. ~~Inject a non-builtin registry into the loop.~~ Done via `AgentLoop::with_tools`.
 2. ~~Register the Wasm runtime and evaluate `wasm.memory_read` with plugin facts.~~ Done for the
    L1 read path; next add the L2 network-outbound action and effect classification.
