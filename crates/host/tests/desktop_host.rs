@@ -702,6 +702,7 @@ fn wasm_setup(module: &str) -> WasmToolSetup {
         )
         .unwrap(),
         manifest: wasm_manifest(),
+        destination: None,
         module_bytes: wat::parse_str(module).unwrap(),
     }
 }
@@ -771,6 +772,74 @@ async fn wasm_tool_without_a_policy_rule_never_executes() {
         record.outcome,
         agent_core::conversation::ToolOutcome::Error {
             code: "permission_denied".to_owned()
+        }
+    );
+}
+
+const NETWORK_POLICY: &str = r#"{
+  "schema_version": 1,
+  "revision": 7,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    },
+    {
+      "action_id": "wasm.network_outbound",
+      "destination": "https://api.example.test/net",
+      "resource": "plugin/net",
+      "max_data_scope": "agent_private",
+      "plugin": {
+        "identity": "test/echo",
+        "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  ]
+}"#;
+
+fn network_setup() -> WasmToolSetup {
+    let mut setup = wasm_setup(WASM_ECHO);
+    setup.action = ActionId::try_from("wasm.network_outbound".to_owned()).unwrap();
+    setup.resource = "plugin/net".to_owned();
+    setup.manifest.capabilities = vec![PluginCapability::NetworkOutbound];
+    setup.destination = Some(
+        agent_core::security::HttpsEndpoint::try_from("https://api.example.test/net").unwrap(),
+    );
+    setup
+}
+
+#[tokio::test]
+async fn wasm_network_action_uses_the_bound_https_destination() {
+    let directory = TempDirectory::new("wasm-network");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(NETWORK_POLICY.to_owned());
+    config.wasm_tools = vec![network_setup()];
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(wasm_call("call_wasm", "hello network"))),
+        Ok(text_response("Network action approved.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Use the network tool.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Network action approved."));
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_wasm")
+        .expect("network tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Result {
+            value: json!({"output": "hello network"})
         }
     );
 }
