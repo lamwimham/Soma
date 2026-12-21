@@ -10,10 +10,11 @@ capability, and the static English UI under `../ui`; application behavior lives 
   Skills, and the local policy. Model requests run through the same authorization and
   audit path as the headless host tests.
 - Without configuration it uses a **development echo provider**. With
-  `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` set, it builds the chat-completions
-  provider and runs the request through the M1 credential boundary (static dev store +
-  redirect-disabled HTTP transport); `SOMA_MODEL_NAME` and `SOMA_MODEL_PROVIDER` are
-  optional. The static dev store is not a platform keychain yet.
+  `SOMA_MODEL_ENDPOINT` set, it builds the chat-completions provider and runs the request
+  through the M1 credential boundary. The secret lives in the system keyring (macOS
+  Keychain / Windows Credential Manager); provide `SOMA_MODEL_API_KEY` once to provision
+  it, then the endpoint configuration is enough. `SOMA_MODEL_NAME` and
+  `SOMA_MODEL_PROVIDER` are optional.
 - The **development approver** still auto-approves L2 requests. Replacing it with the
   platform verifier is the remaining approval integration step.
 - The UI renders only catalog output. Labels come from `agent-app`'s English catalog via

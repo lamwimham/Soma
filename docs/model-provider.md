@@ -53,8 +53,9 @@ when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present.
 
 ## Remaining integration (#36)
 
-1. Replace `StaticCredentialStore` with the platform secret store (macOS Keychain /
-   Windows credential protector).
+1. ~~Replace `StaticCredentialStore` with the platform secret store.~~ The desktop host now
+   uses a `KeyringCredentialStore` (macOS Keychain / Windows Credential Manager); the
+   in-process store remains only for tests and development examples.
 2. Replace the development auto-approver with the platform approval adapter.
 3. Record the configured-provider and approval acceptance evidence against the #36
    criteria.
