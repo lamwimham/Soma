@@ -56,7 +56,8 @@ denied-no-dispatch case.
    The durable `DispatchJournal` (schema v2) now persists attempts before dispatch and survives
    restart, and the loop calls it around side-effecting external tools: begin failure fails closed
    (`journal_unavailable`, no dispatch), finish failure records `unknown_outcome`, and a completed
-   turn leaves no pending attempt. Reconciling pending attempts after a crash/restart is the
-   remaining step.
+   turn leaves no pending attempt. After a crash, `pending_dispatches` exposes unresolved
+   attempts, a retry of that execution is rejected with `UnreconciledDispatch`, and
+   `resolve_dispatch` records the user's confirmed outcome before the retry proceeds.
 4. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
    boundary.

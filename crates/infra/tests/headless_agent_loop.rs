@@ -2393,3 +2393,87 @@ async fn journal_finish_failure_records_unknown_outcome() {
         }
     );
 }
+
+#[tokio::test]
+async fn retry_is_blocked_until_a_pending_dispatch_is_resolved() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider {
+        responses: Mutex::new(VecDeque::from(vec![
+            Err(ModelProviderError::ProviderUnavailable),
+            Ok(text_response("Retried.")),
+        ])),
+        requests: Mutex::new(Vec::new()),
+        calls: AtomicUsize::new(0),
+    };
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let registry = ToolRegistry::builtin(&config);
+    let agent_loop = AgentLoop::with_dispatch(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        config,
+        registry,
+        Some(&store),
+    );
+    let scope = new_scope();
+    let cancellation = Cancellation::new();
+    assert!(run_turn_with_identity(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("First input.".to_owned()),
+        "",
+        Uuid::now_v7(),
+        &cancellation,
+    )
+    .await
+    .is_err());
+    let failed = store.latest_execution(&scope).await.unwrap();
+
+    let attempt = ToolAttempt {
+        execution_id: failed.execution_id,
+        call_id: "call_ghost".to_owned(),
+        tool_name: "echo".to_owned(),
+        started_at: now(),
+    };
+    store.begin_dispatch(&scope, &attempt).await.unwrap();
+    assert!(matches!(
+        run_turn_with_identity(
+            &agent_loop,
+            &scope,
+            TurnInput::Retry(failed.execution_id),
+            "",
+            Uuid::now_v7(),
+            &cancellation,
+        )
+        .await,
+        Err(AgentLoopError::UnreconciledDispatch)
+    ));
+
+    store
+        .finish_dispatch(
+            &scope,
+            &attempt,
+            &ToolOutcome::Error {
+                code: "unknown_outcome".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let retried = run_turn_with_identity(
+        &agent_loop,
+        &scope,
+        TurnInput::Retry(failed.execution_id),
+        "",
+        Uuid::now_v7(),
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried.reply.as_deref(), Some("Retried."));
+}

@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{conversation_unavailable, SqliteAgentStore};
+use super::SqliteAgentStore;
 
 #[async_trait]
 impl DispatchJournal for SqliteAgentStore {
@@ -67,7 +67,7 @@ impl DispatchJournal for SqliteAgentStore {
                         }
                     }
                 }
-                tx.commit().map_err(conversation_unavailable)
+                tx.commit().map_err(|_| ConversationStoreError::Unavailable)
             },
         )
         .await
@@ -95,7 +95,10 @@ impl DispatchJournal for SqliteAgentStore {
                      AND call_id = ?4 AND state = 'pending'",
                         params![agent, conversation, execution, call_id, outcome],
                     )
-                    .map_err(|_| ConversationStoreError::Unavailable)?;
+                    .map_err(|error| {
+                        eprintln!("attempts insert: {error:?}");
+                        ConversationStoreError::Unavailable
+                    })?;
                 if changed == 1 {
                     Ok(())
                 } else {
@@ -123,7 +126,10 @@ impl DispatchJournal for SqliteAgentStore {
                      WHERE agent_did = ?1 AND conversation_id = ?2 AND execution_id = ?3 \
                      AND state = 'pending' ORDER BY started_at, call_id",
                     )
-                    .map_err(|_| ConversationStoreError::Unavailable)?;
+                    .map_err(|error| {
+                        eprintln!("attempts insert: {error:?}");
+                        ConversationStoreError::Unavailable
+                    })?;
                 let rows = statement
                     .query_map(params![agent, conversation, execution], |row| {
                         Ok((
