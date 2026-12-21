@@ -9,10 +9,13 @@ capability, and the static English UI under `../ui`; application behavior lives 
 - The shell wires a real `DesktopHost` with SQLite conversation/memory, audit, grants,
   Skills, and the local policy. Model requests run through the same authorization and
   audit path as the headless host tests.
-- It uses a **development provider** that echoes the last user message and a
-  **development approver** that auto-approves L2 requests. Both are explicitly temporary:
-  the real provider adapter and the platform approval adapter are the remaining
-  integration steps, and the shell must not ship with them enabled.
+- Without configuration it uses a **development echo provider**. With
+  `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` set, it builds the chat-completions
+  provider and runs the request through the M1 credential boundary (static dev store +
+  redirect-disabled HTTP transport); `SOMA_MODEL_NAME` and `SOMA_MODEL_PROVIDER` are
+  optional. The static dev store is not a platform keychain yet.
+- The **development approver** still auto-approves L2 requests. Replacing it with the
+  platform verifier is the remaining approval integration step.
 - The UI renders only catalog output. Labels come from `agent-app`'s English catalog via
   the `bootstrap` and `translate` commands; error messages use stable codes and catalog
   keys, never raw internal text.

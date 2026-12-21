@@ -43,19 +43,20 @@ agent loop
 - `ReqwestCredentialTransport`: one outbound POST, no redirects, 60-second timeout, and
   no body logging. Credential material stays inside the boundary.
 
+## Configured path
+
+`agent-host` implements `ModelTransport` over the credential proxy: it builds the
+`model.invoke` action with the encoded payload and credential reference, evaluates the
+policy, obtains approval, issues the grant, calls `execute_authorized`, and audits the
+decision, approval, issuance, and use. The desktop shell builds this configured provider
+when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present.
+
 ## Remaining integration (#36)
 
-The desktop shell still runs the development echo provider. To finish the configured
-provider path:
+1. Replace `StaticCredentialStore` with the platform secret store (macOS Keychain /
+   Windows credential protector).
+2. Replace the development auto-approver with the platform approval adapter.
+3. Record the configured-provider and approval acceptance evidence against the #36
+   criteria.
 
-1. Implement `ModelTransport` in `agent-host` over the credential proxy: build the
-   `model.invoke` action with the encoded payload and credential reference, evaluate
-   policy, obtain approval, issue the grant, call `execute_authorized`, and audit the
-   decision/approval/grant/use.
-2. Wire the configured provider in the shell (endpoint, model, credential reference) and
-   replace the development provider/approver.
-3. Replace `StaticCredentialStore` with the platform secret store (macOS Keychain /
-   Windows credential protector) and record the configured-provider acceptance evidence
-   against the #36 criteria.
-
-Until those steps land, no release may claim a configured provider.
+Until those steps land, no release may claim a configured provider or platform approval.

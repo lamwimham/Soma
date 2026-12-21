@@ -21,6 +21,7 @@ use agent_core::conversation::{
     ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError, Execution,
     TurnInput,
 };
+use agent_core::credentials::{CredentialError, CredentialProxy, CredentialReference};
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
@@ -37,6 +38,7 @@ use agent_core::skill::{SkillMetadata, SkillScope};
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::grants::SqliteGrantStore;
 use agent_infra::local::SqliteAgentStore;
+use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -98,15 +100,23 @@ pub struct HostConfig {
     pub instructions: String,
     pub loop_config: AgentLoopConfig,
     pub approver: Arc<dyn ActionApprover>,
+    /// 配置化模型请求的凭据绑定；提供后宿主自行构造 provider 并走凭据代理。
+    pub model_credential: Option<ModelCredential>,
+}
+
+pub struct ModelCredential {
+    pub reference: CredentialReference,
+    pub proxy: Arc<dyn CredentialProxy>,
+    pub model_name: String,
 }
 
 pub struct DesktopHost {
     config: HostConfig,
     store: SqliteAgentStore,
-    audit: SqliteAuditLog<StoreClock>,
-    grants: SqliteGrantStore<StoreClock>,
+    audit: Arc<SqliteAuditLog<StoreClock>>,
+    grants: Arc<SqliteGrantStore<StoreClock>>,
     skills: SkillCatalog,
-    policy: LocalPolicy,
+    policy: Arc<LocalPolicy>,
     provider: Arc<dyn ModelProvider>,
     clock: Clock,
     approver: Arc<dyn ActionApprover>,
@@ -115,21 +125,51 @@ pub struct DesktopHost {
 impl DesktopHost {
     pub fn open(
         config: HostConfig,
-        provider: Arc<dyn ModelProvider>,
+        provider: Option<Arc<dyn ModelProvider>>,
         clock: Clock,
     ) -> Result<Self, HostError> {
-        let policy = LocalPolicy::load(config.policy_document.as_deref());
+        let policy = Arc::new(LocalPolicy::load(config.policy_document.as_deref()));
         if policy.revision().is_none() {
             return Err(HostError::PolicyUnavailable);
         }
         let store = SqliteAgentStore::open(&config.conversation_database)?;
-        let audit = SqliteAuditLog::open(&config.audit_database, store_clock(&clock))?;
-        let grants = SqliteGrantStore::open(&config.grant_database, store_clock(&clock))?;
+        let audit = Arc::new(SqliteAuditLog::open(
+            &config.audit_database,
+            store_clock(&clock),
+        )?);
+        let grants = Arc::new(SqliteGrantStore::open(
+            &config.grant_database,
+            store_clock(&clock),
+        )?);
         grants
             .activate_policy(policy.revision().ok_or(HostError::PolicyUnavailable)?)
             .map_err(|_| HostError::PolicyUnavailable)?;
         let skills = SkillCatalog::discover(config.skill_roots.clone())?;
         let approver = Arc::clone(&config.approver);
+        let provider = match provider {
+            Some(provider) => provider,
+            None => {
+                let credential = config
+                    .model_credential
+                    .as_ref()
+                    .ok_or(HostError::InvalidConfig)?;
+                let transport = HostModelTransport {
+                    owner: config.owner,
+                    agent_did: config.agent_did.clone(),
+                    device: config.device_id,
+                    policy: Arc::clone(&policy),
+                    audit: Arc::clone(&audit),
+                    grants: Arc::clone(&grants),
+                    approver: Arc::clone(&approver),
+                    proxy: Arc::clone(&credential.proxy),
+                    reference: credential.reference.clone(),
+                };
+                Arc::new(ChatCompletionsProvider::new(
+                    transport,
+                    credential.model_name.clone(),
+                ))
+            }
+        };
         Ok(Self {
             config,
             store,
@@ -162,8 +202,8 @@ impl DesktopHost {
         let now = self.now()?;
         let authorizer = PolicyAuthorizer {
             policy: &self.policy,
-            audit: &self.audit,
-            grants: &self.grants,
+            audit: self.audit.as_ref(),
+            grants: self.grants.as_ref(),
             approver: self.approver.as_ref(),
             config: &self.config,
         };
@@ -478,13 +518,17 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
         &self,
         facts: ModelRequestAuthorization<'_>,
     ) -> Result<(), AuthorizationError> {
-        let (action, evaluation) = self.evaluate(AuthFacts {
+        let (_action, evaluation) = self.evaluate(AuthFacts {
             task: facts.task_id,
             conversation: facts.conversation_id,
             execution: facts.execution_id,
             kind: AuthKind::Model(facts.request),
         })?;
-        self.decide(&action, &evaluation).await
+        // 模型请求在此只做策略预检；实际出站由凭据传输在代理前完成审批与 grant。
+        match evaluation.decision() {
+            PolicyDecision::Allow | PolicyDecision::RequireApproval => Ok(()),
+            PolicyDecision::Deny => Err(AuthorizationError::Denied),
+        }
     }
 
     async fn authorize_tool_call(
@@ -498,6 +542,196 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
             kind: AuthKind::Tool(&facts),
         })?;
         self.decide(&action, &evaluation).await
+    }
+}
+
+/// 配置化模型的出站传输：先完成动作授权与审批，再通过凭据代理发送。
+///
+/// 传输不持有秘密，也不直接连接网络；秘密注入、端点校验与 grant 消费都由代理完成。
+struct HostModelTransport {
+    owner: UserId,
+    agent_did: AgentDid,
+    device: DeviceId,
+    policy: Arc<LocalPolicy>,
+    audit: Arc<SqliteAuditLog<StoreClock>>,
+    grants: Arc<SqliteGrantStore<StoreClock>>,
+    approver: Arc<dyn ActionApprover>,
+    proxy: Arc<dyn CredentialProxy>,
+    reference: CredentialReference,
+}
+
+#[async_trait]
+impl ModelTransport for HostModelTransport {
+    async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError> {
+        let payload: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| ModelTransportError::Unavailable)?;
+        let scope = self.reference.scope();
+        let revision = self
+            .policy
+            .revision()
+            .ok_or(ModelTransportError::Unavailable)?;
+        let context = ActionContext {
+            owner: self.owner,
+            agent_did: self.agent_did.clone(),
+            device: self.device,
+            task: TaskId::from(Uuid::now_v7()),
+            request_id: Uuid::now_v7(),
+            attempt_id: Uuid::now_v7(),
+        };
+        let resource = ActionResource::new(
+            self.agent_did.clone(),
+            scope.provider().resource_reference(),
+        )
+        .map_err(|_| ModelTransportError::Unavailable)?;
+        let facts = ActionFacts {
+            action_id: scope.action_id().clone(),
+            context,
+            target: ActionTarget {
+                resource,
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Https(scope.destination().clone()),
+                plugin: None,
+            },
+            policy_revision: revision,
+        };
+        let proposal: ActionProposal =
+            serde_json::from_value(json!({ "action_id": scope.action_id().as_str() }))
+                .map_err(|_| ModelTransportError::Unavailable)?;
+        let parameters = json!({
+            "payload": payload,
+            "credential_reference": self.reference.id().to_string(),
+        });
+        let action = prepare_action(proposal, facts, parameters)
+            .map_err(|_| ModelTransportError::Unavailable)?;
+        let evaluation = self.policy.evaluate(&action, SubjectTrust::Verified, None);
+        if evaluation.policy_revision() != Some(revision) {
+            return Err(ModelTransportError::Unavailable);
+        }
+        self.audit_decision(&action, &evaluation)?;
+        let verified = match evaluation.decision() {
+            PolicyDecision::RequireApproval => self
+                .approver
+                .verify(&action, &evaluation, chrono::TimeDelta::seconds(90), 1)
+                .await
+                .map_err(|_| ModelTransportError::Unavailable)?,
+            // 模型动作固定为 L2；没有审批时不签发凭证授权。
+            PolicyDecision::Allow | PolicyDecision::Deny => {
+                return Err(ModelTransportError::Unavailable)
+            }
+        };
+        self.audit_approval(&action, &verified)?;
+        let access =
+            GrantAccess::new(&action, &evaluation).map_err(|_| ModelTransportError::Unavailable)?;
+        let issuance =
+            GrantIssuance::new(access, verified).map_err(|_| ModelTransportError::Unavailable)?;
+        let grant = self
+            .grants
+            .issue(&issuance)
+            .map_err(|_| ModelTransportError::Unavailable)?;
+        self.audit_grant(&action, grant, &issuance)?;
+        let response = self
+            .proxy
+            .execute_authorized(
+                self.grants.as_ref(),
+                grant,
+                &action,
+                &evaluation,
+                &self.reference,
+            )
+            .await
+            .map_err(map_credential_error)?;
+        self.audit_event(
+            &action,
+            AuditEventBody::GrantUsed {
+                grant_id: grant,
+                use_number: 1,
+            },
+        )?;
+        match response.status() {
+            200..=299 => Ok(response.body().to_vec()),
+            401 | 403 => Err(ModelTransportError::CredentialUnavailable),
+            _ => Err(ModelTransportError::Unavailable),
+        }
+    }
+}
+
+impl HostModelTransport {
+    fn audit_decision(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+    ) -> Result<(), ModelTransportError> {
+        let revision = evaluation
+            .policy_revision()
+            .ok_or(ModelTransportError::Unavailable)?;
+        self.audit_event(
+            action,
+            AuditEventBody::PolicyDecision {
+                decision: evaluation.decision(),
+                reason: evaluation.reason(),
+                policy_revision: revision,
+            },
+        )
+    }
+
+    fn audit_approval(
+        &self,
+        action: &PreparedAction,
+        verified: &VerifiedApproval,
+    ) -> Result<(), ModelTransportError> {
+        self.audit_event(
+            action,
+            AuditEventBody::ApprovalOutcome {
+                outcome: AuditApprovalOutcome::Approved,
+                evidence_id: Some(verified.evidence_id()),
+                expires_at: Some(verified.expires_at()),
+                max_uses: Some(verified.max_uses()),
+            },
+        )
+    }
+
+    fn audit_grant(
+        &self,
+        action: &PreparedAction,
+        grant: GrantId,
+        issuance: &GrantIssuance<'_>,
+    ) -> Result<(), ModelTransportError> {
+        self.audit_event(
+            action,
+            AuditEventBody::GrantIssued {
+                grant_id: grant,
+                evidence_id: issuance.evidence_id(),
+                expires_at: issuance.expires_at(),
+                max_uses: issuance.max_uses(),
+            },
+        )
+    }
+
+    fn audit_event(
+        &self,
+        action: &PreparedAction,
+        body: AuditEventBody,
+    ) -> Result<(), ModelTransportError> {
+        let draft = AuditEventDraft {
+            subject: AuditSubject::for_action(action),
+            correlation: AuditCorrelation::for_action(action),
+            body,
+        };
+        self.audit
+            .append(draft)
+            .map(|_| ())
+            .map_err(|_| ModelTransportError::Unavailable)
+    }
+}
+
+fn map_credential_error(error: CredentialError) -> ModelTransportError {
+    match error {
+        CredentialError::CredentialUnavailable
+        | CredentialError::Revoked
+        | CredentialError::Expired
+        | CredentialError::ScopeMismatch
+        | CredentialError::AccessDenied => ModelTransportError::CredentialUnavailable,
+        _ => ModelTransportError::Unavailable,
     }
 }
 
