@@ -695,6 +695,7 @@ fn wasm_setup(module: &str) -> WasmToolSetup {
         },
         action: ActionId::try_from("wasm.memory_read".to_owned()).unwrap(),
         resource: "plugin/echo".to_owned(),
+        effect: agent_app::ToolEffect::ReadOnly,
         artifact: ActionPlugin::new(
             "test/echo".to_owned(),
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
