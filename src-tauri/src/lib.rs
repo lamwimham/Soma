@@ -1,3 +1,4 @@
+mod approval;
 mod commands;
 mod credential_store;
 mod desktop;

@@ -262,6 +262,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("action.retry", "Retry"),
     ("action.cancel", "Cancel"),
     ("action.approve", "Approve"),
+    ("approval.prompt", "Approve this action?"),
     ("action.reject", "Reject"),
     ("action.inspect", "Inspect"),
     ("action.delete", "Delete"),

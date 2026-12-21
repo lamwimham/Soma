@@ -23,6 +23,12 @@ capability, and the static English UI under `../ui`; application behavior lives 
 - Data is stored under the platform app-data directory: `conversation.sqlite`,
   `audit.sqlite`, `grants.sqlite`, and the `skills/user` and `skills/project` roots.
 
+## Approval modes
+
+`SOMA_APPROVAL_MODE` controls L2 approval: `prompt` (default, platform verification),
+`session:<seconds>` (delegated for the same action scope), or `auto` (development only,
+logged at startup). All modes keep the challenge, grant and audit path.
+
 ## Run
 
 ```sh

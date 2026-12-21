@@ -1,10 +1,9 @@
-//! 桌面组合根：配置本地目录、开发策略、开发模型适配器与开发审批端口。
+//! 桌面组合根：配置本地目录、开发策略、模型适配器与审批模式。
 
 use std::sync::{Arc, Mutex};
 
 use agent_app::agent::Cancellation;
 use agent_app::catalog::Translator;
-use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
 use agent_core::conversation::ConversationScope;
 use agent_core::credentials::{
@@ -15,15 +14,12 @@ use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
     ModelStopReason,
 };
-use agent_core::security::approval::{
-    ApprovalChallenge, ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
-};
-use agent_core::security::policy::PolicyEvaluation;
-use agent_core::security::{ActionId, HttpsEndpoint, PreparedAction};
+use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_core::skill::SkillScope;
-use agent_host::{ActionApprover, DesktopHost, HostConfig, ModelCredential};
+use agent_host::{DesktopHost, HostConfig, ModelCredential};
 use agent_infra::credentials::{HostCredentialBoundary, ReqwestCredentialTransport};
 
+use crate::approval::{platform_confirmation, ApprovalMode, PlatformApprover};
 use crate::credential_store::KeyringCredentialStore;
 use chrono::{DateTime, TimeDelta, Utc};
 use tauri::Manager;
@@ -55,7 +51,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     let agent_did = AgentDid::try_from("did:web:local.soma".to_owned())?;
     let clock: Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync> = Arc::new(|| Some(Utc::now()));
-    let clock_for_approver = Arc::clone(&clock);
     let owner = UserId::from(Uuid::from_u128(1));
     let device_id = DeviceId::from(Uuid::from_u128(2));
 
@@ -149,6 +144,22 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             )
         }
     };
+    let approval_mode = ApprovalMode::from_env().unwrap_or_else(|error| {
+        eprintln!("{error}; falling back to prompt approval.");
+        ApprovalMode::Prompt
+    });
+    if matches!(approval_mode, ApprovalMode::Auto) {
+        eprintln!(
+            "SOMA_APPROVAL_MODE=auto auto-approves L2 actions; development only, never ship it."
+        );
+    }
+    let confirmation =
+        platform_confirmation(Translator::default().translate("approval.prompt", &[]));
+    let approver = Arc::new(PlatformApprover::new(
+        approval_mode,
+        confirmation,
+        Arc::clone(&clock),
+    ));
     let config = HostConfig {
         agent_did: agent_did.clone(),
         owner,
@@ -172,9 +183,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             "You are Soma, a local-first personal agent. Be concise and cite what you use."
                 .to_owned(),
         loop_config: Default::default(),
-        approver: Arc::new(DevApprover {
-            clock: clock_for_approver,
-        }),
+        approver,
         model_credential,
     };
     let host = DesktopHost::open(config, provider, clock)?;
@@ -218,45 +227,5 @@ impl ModelProvider for DevProvider {
 
     fn supports_tool_calls(&self) -> bool {
         true
-    }
-}
-
-/// 开发审批端口：用本地 fake verifier 自动批准，仅用于本机联调。
-struct DevApprover {
-    clock: Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>,
-}
-
-struct DevVerifier;
-
-#[async_trait::async_trait]
-impl ApprovalVerifier for DevVerifier {
-    async fn verify(
-        &self,
-        challenge: &ApprovalChallenge<'_>,
-        evidence: &[u8],
-    ) -> Result<Uuid, VerificationFailure> {
-        if challenge.signing_bytes().ok().as_deref() != Some(evidence) {
-            return Err(VerificationFailure::InvalidEvidence);
-        }
-        Ok(Uuid::now_v7())
-    }
-}
-
-#[async_trait::async_trait]
-impl ActionApprover for DevApprover {
-    async fn verify(
-        &self,
-        action: &PreparedAction,
-        evaluation: &PolicyEvaluation,
-        lifetime: TimeDelta,
-        _max_uses: u8,
-    ) -> Result<VerifiedApproval, ApprovalError> {
-        let clock = Arc::clone(&self.clock);
-        let service = ApprovalService::new(DevVerifier, move || clock());
-        let challenge = service.start(action, evaluation, lifetime)?;
-        let evidence = challenge.signing_bytes()?;
-        service
-            .verify(challenge, action, evaluation, &evidence)
-            .await
     }
 }
