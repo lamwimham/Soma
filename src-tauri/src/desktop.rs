@@ -186,6 +186,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         approver,
         model_credential,
         wasm_tools: Vec::new(),
+        http_transport: None,
     };
     let host = DesktopHost::open(config, provider, clock)?;
     app.manage(AppState {

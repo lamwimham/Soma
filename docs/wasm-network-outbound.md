@@ -1,6 +1,6 @@
 # Wasm network outbound (design)
 
-Status: proposed, not implemented. This is the remaining #37 item.
+Status: transport seam implemented; production HTTPS transport pending. This is the remaining #37 item.
 
 ## Problem
 
@@ -21,8 +21,8 @@ Wasm module -> host function (bounded request bytes)
 ```
 
 - The module never sees credentials or unrestricted sockets; only the approved destination.
-- The transport is injected into the host so tests can use a fake and no real network is
-  required.
+- The transport is injected into the host (`HttpTransport`) so tests use a fake and no real
+  network is required; a configured network tool without a transport fails closed at open.
 - Request/response sizes, timeout, and redirect policy are host-owned; errors map to stable tool
   codes (`timeout`, `unknown_outcome`, `tool_failed`).
 - The action facts carry the resolved HTTPS destination and verified plugin artifact; a changed

@@ -109,6 +109,19 @@ pub struct HostConfig {
     pub model_credential: Option<ModelCredential>,
     /// 已配置的本地 Wasm 工具；每个工具声明策略动作、资源与制品。
     pub wasm_tools: Vec<WasmToolSetup>,
+    /// 网络工具使用的宿主传输；含 destination 的 Wasm 工具需要它。
+    pub http_transport: Option<Arc<dyn HttpTransport>>,
+}
+
+/// 宿主中介的 HTTPS 传输：模块本身没有网络权限，只有已授权的目标可被发送。
+#[async_trait]
+pub trait HttpTransport: Send + Sync {
+    async fn post(
+        &self,
+        destination: &HttpsEndpoint,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ()>;
 }
 
 /// 一个 Wasm 工具的注册参数；制品摘要与清单由宿主提供并参与策略评估。
@@ -202,19 +215,35 @@ impl DesktopHost {
         let mut tools = ToolRegistry::builtin(&config.loop_config);
         let mut wasm_plugins = HashMap::new();
         for setup in &config.wasm_tools {
-            let module = WasmModule::compile(&setup.module_bytes, WasmLimits::default())
-                .map_err(|_| HostError::InvalidConfig)?;
+            let executor: Arc<dyn ToolExecutor> = match &setup.destination {
+                Some(destination) => Arc::new(HostNetworkExecutor {
+                    destination: destination.clone(),
+                    transport: Arc::clone(
+                        config
+                            .http_transport
+                            .as_ref()
+                            .ok_or(HostError::InvalidConfig)?,
+                    ),
+                    timeout: config.loop_config.tool_call_timeout,
+                    max_output: config.loop_config.max_tool_output_bytes,
+                }),
+                None => {
+                    let module = WasmModule::compile(&setup.module_bytes, WasmLimits::default())
+                        .map_err(|_| HostError::InvalidConfig)?;
+                    Arc::new(HostWasmExecutor {
+                        module,
+                        timeout: config.loop_config.tool_call_timeout,
+                        max_output: config.loop_config.max_tool_output_bytes,
+                    })
+                }
+            };
             tools
                 .register(
                     setup.definition.clone(),
                     setup.action.clone(),
                     setup.resource.clone(),
                     setup.effect,
-                    Arc::new(HostWasmExecutor {
-                        module,
-                        timeout: config.loop_config.tool_call_timeout,
-                        max_output: config.loop_config.max_tool_output_bytes,
-                    }),
+                    executor,
                 )
                 .map_err(|_| HostError::InvalidConfig)?;
             wasm_plugins.insert(
@@ -897,6 +926,70 @@ impl ToolExecutor for HostWasmExecutor {
             },
             Err(_) => ToolOutcome::Error {
                 code: "tool_failed".to_owned(),
+            },
+        }
+    }
+}
+
+/// 已授权目标的宿主网络执行器；输入/输出为 JSON 字符串。
+struct HostNetworkExecutor {
+    destination: HttpsEndpoint,
+    transport: Arc<dyn HttpTransport>,
+    timeout: Duration,
+    max_output: usize,
+}
+
+#[async_trait]
+impl ToolExecutor for HostNetworkExecutor {
+    fn prepare(
+        &self,
+        arguments: &serde_json::Value,
+        _config: &agent_app::agent::AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        let input = arguments
+            .get("input")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("invalid_arguments")?;
+        Ok(Invocation::External {
+            name: "network".to_owned(),
+            arguments: json!({ "input": input }),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        let Invocation::External { arguments, .. } = invocation else {
+            return ToolOutcome::Error {
+                code: "tool_failed".to_owned(),
+            };
+        };
+        let input = arguments
+            .get("input")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        match self
+            .transport
+            .post(&self.destination, input.as_bytes().to_vec(), self.timeout)
+            .await
+        {
+            Ok(bytes) => match normalize_output(&bytes, self.max_output) {
+                Ok(output) => ToolOutcome::Result {
+                    value: json!({ "output": output }),
+                },
+                Err(WasmError::OutputTooLarge) => ToolOutcome::Error {
+                    code: "output_too_large".to_owned(),
+                },
+                Err(_) => ToolOutcome::Error {
+                    code: "tool_failed".to_owned(),
+                },
+            },
+            // 请求可能已到达目标；副作用工具不得自动重试。
+            Err(()) => ToolOutcome::Error {
+                code: "unknown_outcome".to_owned(),
             },
         }
     }
