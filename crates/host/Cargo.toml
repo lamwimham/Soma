@@ -10,6 +10,7 @@ agent-core = { workspace = true }
 agent-app = { workspace = true }
 agent-infra = { workspace = true }
 agent-plugin-sdk = { workspace = true }
+reqwest = { workspace = true }
 
 async-trait = { workspace = true }
 chrono = { workspace = true }

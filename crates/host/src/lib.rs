@@ -113,6 +113,49 @@ pub struct HostConfig {
     pub http_transport: Option<Arc<dyn HttpTransport>>,
 }
 
+/// 生产 HTTPS 传输：禁止重定向、仅 TLS、请求超时由调用方给定。
+pub struct ReqwestHttpTransport {
+    client: reqwest::Client,
+}
+
+impl ReqwestHttpTransport {
+    pub fn new() -> Result<Self, HostError> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|_| HostError::InvalidConfig)?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl HttpTransport for ReqwestHttpTransport {
+    async fn post(
+        &self,
+        destination: &HttpsEndpoint,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ()> {
+        let response = self
+            .client
+            .post(destination.as_str())
+            .timeout(timeout)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !response.status().is_success() {
+            return Err(());
+        }
+        response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|_| ())
+    }
+}
+
 /// 宿主中介的 HTTPS 传输：模块本身没有网络权限，只有已授权的目标可被发送。
 #[async_trait]
 pub trait HttpTransport: Send + Sync {
