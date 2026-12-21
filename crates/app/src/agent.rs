@@ -618,6 +618,11 @@ impl<'a> AgentLoop<'a> {
                             timed_out = true;
                             tools::error(tools::TIMEOUT)
                         }
+                        // 取消可能发生在工具内部；结果已不可信，统一记为取消并停止派发。
+                        Ok(_) if cancellation.is_cancelled() => {
+                            stop = Some(ExecutionStop::Cancelled);
+                            tools::error(tools::CANCELLED)
+                        }
                         Ok(outcome) => tools::enforce_output_limit(
                             outcome,
                             self.config.max_tool_output_bytes,
