@@ -30,6 +30,8 @@ pub(crate) const TOOL_CALL_LIMIT: &str = "tool_call_limit";
 pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
 pub(crate) const AUTHORIZATION_UNAVAILABLE: &str = "authorization_unavailable";
 pub(crate) const TIMEOUT: &str = "timeout";
+/// 已派发但结果未确认的外部副作用；不得自动重试，需显式核对。
+pub(crate) const UNKNOWN_OUTCOME: &str = "unknown_outcome";
 pub(crate) const CANCELLED: &str = "cancelled";
 pub(crate) const NOT_EXECUTED: &str = "not_executed";
 pub(crate) const OUTPUT_TOO_LARGE: &str = "output_too_large";
@@ -60,6 +62,13 @@ pub enum ToolRegistryError {
     InvalidSchema,
     #[error("tool name is already registered")]
     DuplicateName,
+}
+
+/// 工具效果分类：只读工具可自动重试/超时；有副作用的工具在结果未知时不得重试。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolEffect {
+    ReadOnly,
+    SideEffecting,
 }
 
 /// 工具可执行的输入；外部执行器沿用同一枚举，后续网关按变体准备动作。
@@ -126,6 +135,7 @@ pub(crate) struct RegisteredTool {
     definition: ModelToolDefinition,
     action: ActionId,
     resource: String,
+    effect: ToolEffect,
     executor: Arc<dyn ToolExecutor>,
 }
 
@@ -140,6 +150,10 @@ impl RegisteredTool {
 
     pub(crate) fn resource(&self) -> &str {
         &self.resource
+    }
+
+    pub(crate) fn effect(&self) -> ToolEffect {
+        self.effect
     }
 
     pub(crate) fn prepare(
@@ -177,6 +191,7 @@ impl ToolRegistry {
                 memory_definition(config),
                 ActionId::try_from("memory.read".to_owned()).expect("stable action id"),
                 "memory/query".to_owned(),
+                ToolEffect::ReadOnly,
                 Arc::new(BuiltinExecutor {
                     tool: BuiltinTool::MemorySearch,
                 }),
@@ -187,6 +202,7 @@ impl ToolRegistry {
                 load_skill_definition(),
                 ActionId::try_from("skill.load".to_owned()).expect("stable action id"),
                 "skill/catalog".to_owned(),
+                ToolEffect::ReadOnly,
                 Arc::new(BuiltinExecutor {
                     tool: BuiltinTool::LoadSkill,
                 }),
@@ -200,6 +216,7 @@ impl ToolRegistry {
         definition: ModelToolDefinition,
         action: ActionId,
         resource: String,
+        effect: ToolEffect,
         executor: Arc<dyn ToolExecutor>,
     ) -> Result<(), ToolRegistryError> {
         validate_name(&definition.name)?;
@@ -218,6 +235,7 @@ impl ToolRegistry {
             definition,
             action,
             resource,
+            effect,
             executor,
         });
         Ok(())
@@ -687,6 +705,7 @@ mod tests {
                 memory_definition(&config),
                 ActionId::try_from("memory.read".to_owned()).unwrap(),
                 "memory/query".to_owned(),
+                ToolEffect::ReadOnly,
                 Arc::new(EchoExecutor),
             ),
             Err(ToolRegistryError::DuplicateName)
@@ -696,6 +715,7 @@ mod tests {
                 echo_definition("BadName"),
                 ActionId::try_from("memory.read".to_owned()).unwrap(),
                 "memory/query".to_owned(),
+                ToolEffect::ReadOnly,
                 Arc::new(EchoExecutor),
             ),
             Err(ToolRegistryError::InvalidName)
@@ -705,6 +725,7 @@ mod tests {
                 echo_definition("a/b/c"),
                 ActionId::try_from("memory.read".to_owned()).unwrap(),
                 "memory/query".to_owned(),
+                ToolEffect::ReadOnly,
                 Arc::new(EchoExecutor),
             ),
             Err(ToolRegistryError::InvalidName)
@@ -718,6 +739,7 @@ mod tests {
                 },
                 ActionId::try_from("memory.read".to_owned()).unwrap(),
                 "memory/query".to_owned(),
+                ToolEffect::ReadOnly,
                 Arc::new(EchoExecutor),
             ),
             Err(ToolRegistryError::InvalidSchema)
@@ -734,6 +756,7 @@ mod tests {
                 definition.clone(),
                 ActionId::try_from("wasm.memory_read".to_owned()).unwrap(),
                 "plugin/echo".to_owned(),
+                ToolEffect::SideEffecting,
                 Arc::new(EchoExecutor),
             )
             .unwrap();

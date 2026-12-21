@@ -12,7 +12,7 @@ use agent_app::authorization::{
 };
 use agent_app::security::prepare_action;
 use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, SkillSource};
-use agent_app::{Invocation, ToolContext, ToolExecutor, ToolRegistry};
+use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ConversationStoreError, ExecutionState,
     ExecutionStop, MessageBody, ToolOutcome, TurnInput, TurnUpdate,
@@ -1831,6 +1831,18 @@ impl ToolExecutor for ExternalEcho {
 }
 
 fn external_registry(config: &AgentLoopConfig, calls: Arc<AtomicUsize>) -> ToolRegistry {
+    external_registry_with(
+        config,
+        Arc::new(ExternalEcho { calls }),
+        ToolEffect::ReadOnly,
+    )
+}
+
+fn external_registry_with(
+    config: &AgentLoopConfig,
+    executor: Arc<dyn ToolExecutor>,
+    effect: ToolEffect,
+) -> ToolRegistry {
     let mut registry = ToolRegistry::builtin(config);
     registry
         .register(
@@ -1841,10 +1853,80 @@ fn external_registry(config: &AgentLoopConfig, calls: Arc<AtomicUsize>) -> ToolR
             },
             ActionId::try_from("memory.read".to_owned()).unwrap(),
             "memory/query".to_owned(),
-            Arc::new(ExternalEcho { calls }),
+            effect,
+            executor,
         )
         .unwrap();
     registry
+}
+
+struct SlowExternal {
+    delay: Duration,
+}
+
+#[async_trait]
+impl ToolExecutor for SlowExternal {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        _config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        let text = arguments
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or("invalid_arguments")?;
+        Ok(Invocation::External {
+            name: "echo".to_owned(),
+            arguments: json!({ "text": text }),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        _invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        tokio::time::sleep(self.delay).await;
+        ToolOutcome::Result {
+            value: json!({ "done": true }),
+        }
+    }
+}
+
+struct CancellingExternal {
+    cancellation: Cancellation,
+}
+
+#[async_trait]
+impl ToolExecutor for CancellingExternal {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        _config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        let text = arguments
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or("invalid_arguments")?;
+        Ok(Invocation::External {
+            name: "echo".to_owned(),
+            arguments: json!({ "text": text }),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        _invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        self.cancellation.cancel();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        ToolOutcome::Result {
+            value: json!({ "done": true }),
+        }
+    }
 }
 
 fn echo_call(call_id: &str, text: &str) -> ModelToolCall {
@@ -1992,6 +2074,112 @@ async fn invalid_external_arguments_never_dispatch() {
         echo.outcome,
         ToolOutcome::Error {
             code: "invalid_arguments".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn side_effecting_timeout_records_unknown_outcome() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![echo_call("call_echo", "hello")]),
+        text_response("Stopped after timeout."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig {
+        tool_call_timeout: Duration::from_millis(20),
+        ..AgentLoopConfig::default()
+    };
+    let registry = external_registry_with(
+        &config,
+        Arc::new(SlowExternal {
+            delay: Duration::from_millis(200),
+        }),
+        ToolEffect::SideEffecting,
+    );
+    let agent_loop = AgentLoop::with_tools(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        config,
+        registry,
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    let echo = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_echo")
+        .expect("echo tool record");
+    assert_eq!(
+        echo.outcome,
+        ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn cancelling_side_effecting_executor_records_unknown_outcome() {
+    let db = Database::new();
+    let store = db.open();
+    let cancellation = Cancellation::new();
+    let provider =
+        ScriptedProvider::new(vec![tool_response(vec![echo_call("call_echo", "hello")])]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig::default();
+    let registry = external_registry_with(
+        &config,
+        Arc::new(CancellingExternal {
+            cancellation: cancellation.clone(),
+        }),
+        ToolEffect::SideEffecting,
+    );
+    let agent_loop = AgentLoop::with_tools(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        config,
+        registry,
+    );
+    let outcome = run_turn_with_identity(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Use echo.".to_owned()),
+        "",
+        Uuid::now_v7(),
+        &cancellation,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome.execution.state,
+        ExecutionState::Stopped(ExecutionStop::Cancelled)
+    );
+    let echo = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_echo")
+        .expect("echo tool record");
+    assert_eq!(
+        echo.outcome,
+        ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
         }
     );
 }
