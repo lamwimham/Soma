@@ -3,7 +3,8 @@
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use agent_core::conversation::{
-    ConversationScope, ConversationStoreError, DispatchJournal, ToolAttempt, ToolOutcome,
+    ConversationScope, ConversationStoreError, DispatchJournal, DispatchRecord, ToolAttempt,
+    ToolOutcome,
 };
 use agent_core::identity::ExecutionId;
 use async_trait::async_trait;
@@ -109,11 +110,11 @@ impl DispatchJournal for SqliteAgentStore {
         .await
     }
 
-    async fn pending_dispatches(
+    async fn dispatches(
         &self,
         scope: &ConversationScope,
         execution_id: ExecutionId,
-    ) -> Result<Vec<ToolAttempt>, ConversationStoreError> {
+    ) -> Result<Vec<DispatchRecord>, ConversationStoreError> {
         let agent = scope.agent_did.as_str().to_owned();
         let conversation = Uuid::from(scope.conversation_id).to_string();
         let execution = Uuid::from(execution_id).to_string();
@@ -122,38 +123,48 @@ impl DispatchJournal for SqliteAgentStore {
             move |connection| {
                 let mut statement = connection
                     .prepare(
-                        "SELECT call_id, tool_name, started_at FROM tool_attempts \
-                     WHERE agent_did = ?1 AND conversation_id = ?2 AND execution_id = ?3 \
-                     AND state = 'pending' ORDER BY started_at, call_id",
+                        "SELECT call_id, tool_name, started_at, state, outcome FROM tool_attempts \
+                         WHERE agent_did = ?1 AND conversation_id = ?2 AND execution_id = ?3 \
+                         ORDER BY started_at, call_id",
                     )
-                    .map_err(|error| {
-                        eprintln!("attempts insert: {error:?}");
-                        ConversationStoreError::Unavailable
-                    })?;
+                    .map_err(|_| ConversationStoreError::Unavailable)?;
                 let rows = statement
                     .query_map(params![agent, conversation, execution], |row| {
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, Option<String>>(4)?,
                         ))
                     })
                     .map_err(|_| ConversationStoreError::Unavailable)?;
-                let mut attempts = Vec::new();
+                let mut records = Vec::new();
                 for row in rows {
-                    let (call_id, tool_name, started_at) =
+                    let (call_id, tool_name, started_at, state, outcome) =
                         row.map_err(|_| ConversationStoreError::Unavailable)?;
                     let started_at = DateTime::parse_from_rfc3339(&started_at)
                         .map_err(|_| ConversationStoreError::Unavailable)?
                         .with_timezone(&Utc);
-                    attempts.push(ToolAttempt {
-                        execution_id,
-                        call_id,
-                        tool_name,
-                        started_at,
+                    let outcome = match (state.as_str(), outcome) {
+                        ("confirmed", Some(text)) => Some(
+                            serde_json::from_str::<ToolOutcome>(&text)
+                                .map_err(|_| ConversationStoreError::Unavailable)?,
+                        ),
+                        ("pending", None) => None,
+                        _ => return Err(ConversationStoreError::Unavailable),
+                    };
+                    records.push(DispatchRecord {
+                        attempt: ToolAttempt {
+                            execution_id,
+                            call_id,
+                            tool_name,
+                            started_at,
+                        },
+                        outcome,
                     });
                 }
-                Ok(attempts)
+                Ok(records)
             },
         )
         .await

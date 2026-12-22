@@ -163,6 +163,13 @@ pub struct ToolAttempt {
     pub started_at: DateTime<Utc>,
 }
 
+/// 一条派发记录：attempt 描述调用，outcome 为 None 时仍待解决。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchRecord {
+    pub attempt: ToolAttempt,
+    pub outcome: Option<ToolOutcome>,
+}
+
 /// 副作用派发日志；与执行记录同一事务边界，崩溃后仍可发现未确认的尝试。
 #[async_trait]
 pub trait DispatchJournal: Send + Sync {
@@ -181,10 +188,10 @@ pub trait DispatchJournal: Send + Sync {
         outcome: &ToolOutcome,
     ) -> Result<(), ConversationStoreError>;
 
-    /// 列出该执行中尚未确认的尝试，供恢复流程显式解决。
-    async fn pending_dispatches(
+    /// 返回该执行的全部派发记录（含已确认结果），按开始时间与 call_id 排序。
+    async fn dispatches(
         &self,
         scope: &ConversationScope,
         execution_id: ExecutionId,
-    ) -> Result<Vec<ToolAttempt>, ConversationStoreError>;
+    ) -> Result<Vec<DispatchRecord>, ConversationStoreError>;
 }

@@ -75,8 +75,10 @@ async fn begin_is_idempotent_and_finish_confirms_exactly_once() {
 
     store.begin_dispatch(&scope(), &first).await.unwrap();
     store.begin_dispatch(&scope(), &first).await.unwrap();
-    let pending = store.pending_dispatches(&scope(), execution).await.unwrap();
-    assert_eq!(pending, vec![first.clone()]);
+    let records = store.dispatches(&scope(), execution).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].attempt, first.clone());
+    assert!(records[0].outcome.is_none());
 
     let outcome = ToolOutcome::Result {
         value: serde_json::json!({"ok": true}),
@@ -85,11 +87,9 @@ async fn begin_is_idempotent_and_finish_confirms_exactly_once() {
         .finish_dispatch(&scope(), &first, &outcome)
         .await
         .unwrap();
-    assert!(store
-        .pending_dispatches(&scope(), execution)
-        .await
-        .unwrap()
-        .is_empty());
+    let records = store.dispatches(&scope(), execution).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, Some(outcome.clone()));
     assert_eq!(
         store.finish_dispatch(&scope(), &first, &outcome).await,
         Err(ConversationStoreError::StaleExecution)
@@ -115,26 +115,31 @@ async fn pending_attempts_survive_reopening_the_store() {
             .unwrap();
     }
     let reopened = db.store();
-    let pending = reopened
-        .pending_dispatches(&scope(), execution)
-        .await
-        .unwrap();
-    assert_eq!(pending, vec![pending_attempt.clone()]);
+    let records = reopened.dispatches(&scope(), execution).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].attempt, pending_attempt.clone());
+    assert!(records[0].outcome.is_none());
+    let outcome = ToolOutcome::Error {
+        code: "unknown_outcome".to_owned(),
+    };
     reopened
-        .finish_dispatch(
-            &scope(),
-            &pending_attempt,
-            &ToolOutcome::Error {
-                code: "unknown_outcome".to_owned(),
-            },
-        )
+        .finish_dispatch(&scope(), &pending_attempt, &outcome)
         .await
         .unwrap();
-    assert!(reopened
-        .pending_dispatches(&scope(), execution)
-        .await
-        .unwrap()
-        .is_empty());
+    let confirmed = reopened.dispatches(&scope(), execution).await.unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(confirmed[0].outcome, Some(outcome));
+    drop(reopened);
+    // 已确认的结果在重启后仍可读取，供恢复流程核对。
+    let reopened = db.store();
+    let confirmed = reopened.dispatches(&scope(), execution).await.unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(
+        confirmed[0].outcome,
+        Some(ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
+        })
+    );
 }
 
 #[test]

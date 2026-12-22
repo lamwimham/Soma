@@ -15,7 +15,8 @@ use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, Ski
 use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ConversationStoreError, DispatchJournal,
-    ExecutionState, ExecutionStop, MessageBody, ToolAttempt, ToolOutcome, TurnInput, TurnUpdate,
+    DispatchRecord, ExecutionState, ExecutionStop, MessageBody, ToolAttempt, ToolOutcome,
+    TurnInput, TurnUpdate,
 };
 use agent_core::identity::{AgentDid, DeviceId, ExecutionId};
 use agent_core::memory::{
@@ -2216,11 +2217,11 @@ impl DispatchJournal for FailingJournal {
         }
     }
 
-    async fn pending_dispatches(
+    async fn dispatches(
         &self,
         _scope: &ConversationScope,
         _execution_id: ExecutionId,
-    ) -> Result<Vec<ToolAttempt>, ConversationStoreError> {
+    ) -> Result<Vec<DispatchRecord>, ConversationStoreError> {
         Ok(Vec::new())
     }
 }
@@ -2288,10 +2289,11 @@ async fn side_effecting_dispatch_is_recorded_in_the_journal() {
         }
     );
     assert!(store
-        .pending_dispatches(&new_scope(), outcome.execution.execution_id)
+        .dispatches(&new_scope(), outcome.execution.execution_id)
         .await
         .unwrap()
-        .is_empty());
+        .iter()
+        .all(|record| record.outcome.is_some()));
 }
 
 #[tokio::test]
