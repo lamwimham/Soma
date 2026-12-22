@@ -6,14 +6,15 @@ use std::sync::Arc;
 use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::Translator;
 use agent_core::conversation::{
-    ConversationMessage, ConversationStoreError, ExecutionState, ExecutionStop, MessageBody,
-    ToolCallRecord, ToolOutcome, TurnInput,
+    ConversationMessage, ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop,
+    MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
 };
+use agent_core::identity::ExecutionId;
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::ModelProviderError;
 use agent_core::skill::SkillScope;
 use agent_host::{DesktopHost, HostError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
@@ -523,6 +524,162 @@ mod tests {
                 }
             ),
             "Tool failed: permission_denied"
+        );
+    }
+}
+
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DispatchView {
+    pub call_id: String,
+    pub tool_name: String,
+    pub started_at: String,
+    pub outcome: Option<serde_json::Value>,
+}
+
+/// 用户对未决派发给出的确认结果；由前端在核对目标状态后提交。
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DispatchResolution {
+    Completed { value: serde_json::Value },
+    NotExecuted,
+    Unknown,
+}
+
+fn resolution_outcome(resolution: DispatchResolution) -> ToolOutcome {
+    match resolution {
+        DispatchResolution::Completed { value } => ToolOutcome::Result { value },
+        DispatchResolution::NotExecuted => ToolOutcome::Error {
+            code: agent_app::NOT_EXECUTED.to_owned(),
+        },
+        DispatchResolution::Unknown => ToolOutcome::Error {
+            code: agent_app::UNKNOWN_OUTCOME.to_owned(),
+        },
+    }
+}
+
+fn parse_execution_id(state: &AppState, execution_id: &str) -> Result<ExecutionId, UiError> {
+    Uuid::parse_str(execution_id)
+        .map(ExecutionId::from)
+        .map_err(|_| invalid_input(state))
+}
+
+fn dispatch_view(record: DispatchRecord) -> DispatchView {
+    DispatchView {
+        call_id: record.attempt.call_id,
+        tool_name: record.attempt.tool_name,
+        started_at: record.attempt.started_at.to_rfc3339(),
+        outcome: record
+            .outcome
+            .and_then(|outcome| serde_json::to_value(outcome).ok()),
+    }
+}
+
+fn invalid_input(state: &AppState) -> UiError {
+    UiError {
+        code: "invalid_input".to_owned(),
+        message: state.translator.translate("error.invalid_input", &[]),
+    }
+}
+
+/// 列出一次执行的派发记录（pending 与已确认），供恢复界面展示。
+#[tauri::command]
+pub async fn dispatches(
+    state: State<'_, AppState>,
+    execution_id: String,
+) -> Result<Vec<DispatchView>, UiError> {
+    let execution = parse_execution_id(&state, &execution_id)?;
+    let records = state
+        .host
+        .dispatches(&state.scope(), execution)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(records.into_iter().map(dispatch_view).collect())
+}
+
+/// 用用户确认的结果解决一个未决派发，并返回更新后的记录列表。
+#[tauri::command]
+pub async fn resolve_dispatch(
+    state: State<'_, AppState>,
+    execution_id: String,
+    call_id: String,
+    resolution: DispatchResolution,
+) -> Result<Vec<DispatchView>, UiError> {
+    let execution = parse_execution_id(&state, &execution_id)?;
+    if call_id.trim().is_empty() {
+        return Err(invalid_input(&state));
+    }
+    state
+        .host
+        .resolve_dispatch(
+            &state.scope(),
+            execution,
+            &call_id,
+            resolution_outcome(resolution),
+        )
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let records = state
+        .host
+        .dispatches(&state.scope(), execution)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(records.into_iter().map(dispatch_view).collect())
+}
+
+#[cfg(test)]
+mod dispatch_ipc_tests {
+    use super::*;
+    use agent_core::identity::TaskId;
+    use chrono::TimeZone;
+
+    fn record(outcome: Option<ToolOutcome>) -> DispatchRecord {
+        DispatchRecord {
+            attempt: agent_core::conversation::ToolAttempt {
+                execution_id: ExecutionId::from(Uuid::from_u128(1)),
+                call_id: "call_1".to_owned(),
+                tool_name: "echo".to_owned(),
+                started_at: chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap(),
+            },
+            outcome,
+        }
+    }
+
+    #[test]
+    fn maps_resolutions_to_stable_tool_outcomes() {
+        assert_eq!(
+            resolution_outcome(DispatchResolution::Completed {
+                value: serde_json::json!({"ok": true})
+            }),
+            ToolOutcome::Result {
+                value: serde_json::json!({"ok": true})
+            }
+        );
+        assert_eq!(
+            resolution_outcome(DispatchResolution::NotExecuted),
+            ToolOutcome::Error {
+                code: "not_executed".to_owned()
+            }
+        );
+        assert_eq!(
+            resolution_outcome(DispatchResolution::Unknown),
+            ToolOutcome::Error {
+                code: "unknown_outcome".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn maps_dispatch_records_with_optional_outcome() {
+        let pending = dispatch_view(record(None));
+        assert_eq!(pending.call_id, "call_1");
+        assert!(pending.outcome.is_none());
+        let confirmed = dispatch_view(record(Some(ToolOutcome::Error {
+            code: "unknown_outcome".to_owned(),
+        })));
+        assert_eq!(
+            confirmed.outcome,
+            Some(serde_json::json!({"kind": "error", "code": "unknown_outcome"}))
         );
     }
 }

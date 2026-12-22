@@ -66,7 +66,8 @@ L2 approval/grant, and an injectable transport for tests.
    turn leaves no pending attempt. After a crash, the host marks stale running executions
    interrupted and `pending_dispatches` exposes unresolved attempts; a retry of that execution is
    rejected with `UnreconciledDispatch`, and `resolve_dispatch` records the user's confirmed
-   outcome before the retry proceeds. Reading already-confirmed attempts and exposing resolution
-   over IPC remain open.
+   outcome before the retry proceeds. `dispatches` and `resolve_dispatch` are exposed as Tauri
+   commands (`DispatchView` / `DispatchResolution`); the desktop UI for reviewing and resolving
+   pending attempts is still open.
 4. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
    boundary.
