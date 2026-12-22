@@ -61,8 +61,10 @@ L2 approval/grant, and an injectable transport for tests.
    The durable `DispatchJournal` (schema v2) now persists attempts before dispatch and survives
    restart, and the loop calls it around side-effecting external tools: begin failure fails closed
    (`journal_unavailable`, no dispatch), finish failure records `unknown_outcome`, and a completed
-   turn leaves no pending attempt. After a crash, `pending_dispatches` exposes unresolved
-   attempts, a retry of that execution is rejected with `UnreconciledDispatch`, and
-   `resolve_dispatch` records the user's confirmed outcome before the retry proceeds.
+   turn leaves no pending attempt. After a crash, the host marks stale running executions
+   interrupted and `pending_dispatches` exposes unresolved attempts; a retry of that execution is
+   rejected with `UnreconciledDispatch`, and `resolve_dispatch` records the user's confirmed
+   outcome before the retry proceeds. Reading already-confirmed attempts and exposing resolution
+   over IPC remain open.
 4. Add output normalization/redaction and catalog-removal invalidation tests at the gateway
    boundary.

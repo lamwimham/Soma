@@ -218,6 +218,10 @@ impl DesktopHost {
             return Err(HostError::PolicyUnavailable);
         }
         let store = SqliteAgentStore::open(&config.conversation_database)?;
+        // 单进程桌面宿主：启动时回收上一进程遗留的 running 执行，避免永久阻塞重试。
+        let recovery_clock = clock();
+        let now = recovery_clock.ok_or(HostError::InvalidConfig)?;
+        store.recover_interrupted_blocking(now)?;
         let audit = Arc::new(SqliteAuditLog::open(
             &config.audit_database,
             store_clock(&clock),

@@ -1,6 +1,6 @@
 # Wasm network outbound (design)
 
-Status: transport seam implemented; production HTTPS transport pending. This is the remaining #37 item.
+Status: implemented (#37 closed). Host-mediated HTTPS transport, destination binding, L2 approval and journaling are in place.
 
 ## Problem
 
