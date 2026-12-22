@@ -3,6 +3,7 @@
 //! 循环只依赖这个窄接口；M1 网关落地后由宿主提供实现，并可整体移动到 `agent-core`。
 //! 端口在每次出站模型请求和每次工具调用前被询问，未授权时循环不会触达供应商或工具。
 
+use agent_core::conversation::ToolOutcome;
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId};
 use agent_core::model::ModelRequest;
 use agent_core::security::{ActionId, DataScope};
@@ -64,4 +65,13 @@ pub trait AgentAuthorizer: Send + Sync {
         &self,
         facts: ToolCallAuthorization<'_>,
     ) -> Result<(), AuthorizationError>;
+
+    /// 已派发工具的结果上报；实现可据此写入执行结果审计。默认无操作。
+    async fn record_tool_outcome(
+        &self,
+        _facts: ToolCallAuthorization<'_>,
+        _outcome: &ToolOutcome,
+    ) -> Result<(), AuthorizationError> {
+        Ok(())
+    }
 }

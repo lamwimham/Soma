@@ -750,6 +750,26 @@ async fn wasm_tool_runs_through_the_plugin_policy_after_approval() {
             value: json!({"output": "hello wasm"})
         }
     );
+    drop(host);
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 20).unwrap(),
+    )
+    .unwrap();
+    let kinds = records
+        .iter()
+        .map(|record| record.event.body.kind())
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&"execution_outcome"),
+        "missing tool outcome audit: {kinds:?}"
+    );
 }
 
 #[tokio::test]
