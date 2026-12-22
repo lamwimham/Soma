@@ -231,10 +231,11 @@ impl<'a> AgentLoop<'a> {
         self.config.validate()?;
         let scope = turn.scope;
         if let (Some(journal), TurnInput::Retry(previous)) = (self.journal, &turn.input) {
-            if !journal
-                .pending_dispatches(scope, *previous)
+            if journal
+                .dispatches(scope, *previous)
                 .await?
-                .is_empty()
+                .iter()
+                .any(|record| record.outcome.is_none())
             {
                 return Err(AgentLoopError::UnreconciledDispatch);
             }
