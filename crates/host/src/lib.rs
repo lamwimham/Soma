@@ -728,10 +728,9 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
         if evaluation.policy_revision() != Some(action.facts().policy_revision) {
             return Err(AuthorizationError::Unavailable);
         }
-        // 预检记录策略决策，保证非传输模型（开发 echo 提供方）也有审计；传输路径再记录一次。
-        AuditEvents { sink: self.audit }
-            .decision(&action, &evaluation)
-            .map_err(|_| AuthorizationError::Unavailable)?;
+        // 这是有意的非决策预检：不写决策审计、不审批、不签发 grant。模型请求的唯一授权动作
+        // 由 HostModelTransport 在序列化后构造并完成评估、审批、grant 与结果审计，避免同一请求
+        // 产生两份不同的 PreparedAction 决策记录。
         match evaluation.decision() {
             PolicyDecision::Allow | PolicyDecision::RequireApproval => Ok(()),
             PolicyDecision::Deny => Err(AuthorizationError::Denied),

@@ -496,7 +496,11 @@ async fn writes_policy_decisions_to_the_audit_chain() {
     let directory = TempDirectory::new("audit");
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
-    let provider = ScriptedProvider::scripted(vec![Ok(text_response("Audited"))]);
+    // 决策审计来自真正授权的路径（工具授权）；模型预检不写决策审计。
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Audited")),
+    ]);
     {
         let host = open_host(
             host_config(&directory, &agent, Vec::new(), &clock),
