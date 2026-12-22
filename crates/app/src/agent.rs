@@ -567,6 +567,39 @@ impl<'a> AgentLoop<'a> {
         )
     }
 
+    async fn record_tool_outcome(
+        &self,
+        facts: &TurnFacts<'_>,
+        execution: &Execution,
+        tool: &crate::tools::RegisteredTool,
+        call: &ModelToolCall,
+        skill: Option<&SkillMetadata>,
+        outcome: ToolOutcome,
+    ) -> ToolOutcome {
+        let authorization = ToolCallAuthorization {
+            agent_did: &facts.scope.agent_did,
+            device_id: facts.device_id,
+            task_id: execution.task_id,
+            conversation_id: facts.scope.conversation_id,
+            execution_id: execution.execution_id,
+            call_id: &call.call_id,
+            tool: &call.name,
+            action: tool.action(),
+            resource: tool.resource(),
+            arguments: &call.arguments,
+            skill,
+        };
+        match self
+            .authorizer
+            .record_tool_outcome(authorization, &outcome)
+            .await
+        {
+            Ok(()) => outcome,
+            // 结果审计失败时不得让结果看似“已确认可重试”：统一记录为授权服务不可用。
+            Err(_) => crate::tools::error(tools::AUTHORIZATION_UNAVAILABLE),
+        }
+    }
+
     async fn finish_dispatch(
         &self,
         scope: &ConversationScope,
@@ -716,6 +749,9 @@ impl<'a> AgentLoop<'a> {
                     let outcome = self
                         .finish_dispatch(facts.scope, attempt, outcome)
                         .await;
+                    let outcome = self
+                        .record_tool_outcome(facts, execution, tool, call, skill, outcome)
+                        .await;
                     calls.push(record(call, outcome));
                     stop = Some(ExecutionStop::Cancelled);
                     continue;
@@ -749,6 +785,9 @@ impl<'a> AgentLoop<'a> {
                         .await
                 }
             };
+            let outcome = self
+                .record_tool_outcome(facts, execution, tool, call, skill, outcome)
+                .await;
             calls.push(record(call, outcome));
         }
 

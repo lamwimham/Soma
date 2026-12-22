@@ -548,7 +548,7 @@ struct PolicyAuthorizer<'a> {
 }
 
 impl<'a> PolicyAuthorizer<'a> {
-    fn evaluate<'b>(
+    fn prepare_action<'b>(
         &self,
         facts: AuthFacts<'b>,
     ) -> Result<(PreparedAction, PolicyEvaluation), AuthorizationError> {
@@ -632,6 +632,14 @@ impl<'a> PolicyAuthorizer<'a> {
         if evaluation.policy_revision() != Some(revision) {
             return Err(AuthorizationError::Unavailable);
         }
+        Ok((action, evaluation))
+    }
+
+    fn evaluate<'b>(
+        &self,
+        facts: AuthFacts<'b>,
+    ) -> Result<(PreparedAction, PolicyEvaluation), AuthorizationError> {
+        let (action, evaluation) = self.prepare_action(facts)?;
         // 决策审计失败时拒绝出站：审计是强制证据，不是尽力而为。
         AuditEvents { sink: self.audit }
             .decision(&action, &evaluation)
@@ -727,6 +735,26 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
             kind: AuthKind::Tool(&facts),
         })?;
         self.decide(&action, &evaluation).await
+    }
+
+    async fn record_tool_outcome(
+        &self,
+        facts: ToolCallAuthorization<'_>,
+        outcome: &ToolOutcome,
+    ) -> Result<(), AuthorizationError> {
+        let (action, _) = self.prepare_action(AuthFacts {
+            task: facts.task_id,
+            conversation: facts.conversation_id,
+            execution: facts.execution_id,
+            kind: AuthKind::Tool(&facts),
+        })?;
+        let code = match outcome {
+            ToolOutcome::Result { .. } => "completed",
+            ToolOutcome::Error { code } => code.as_str(),
+        };
+        AuditEvents { sink: self.audit }
+            .outcome(&action, code)
+            .map_err(|_| AuthorizationError::Unavailable)
     }
 }
 
