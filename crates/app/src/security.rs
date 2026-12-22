@@ -1,7 +1,6 @@
 use agent_core::security::approval::{
     ApprovalChallenge, ApprovalError, ApprovalVerifier, VerifiedApproval,
 };
-use agent_core::security::grants::{GrantAccess, GrantError, GrantId, GrantIssuance, GrantStore};
 use agent_core::security::policy::PolicyEvaluation;
 use agent_core::security::{ActionFacts, ActionPreparationError, ActionProposal, PreparedAction};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -18,25 +17,6 @@ pub fn prepare_action(
     }
 
     PreparedAction::new(trusted_facts, validated_parameters)
-}
-
-pub fn issue_grant(
-    store: &dyn GrantStore,
-    approval: VerifiedApproval,
-    action: &PreparedAction,
-    policy: &PolicyEvaluation,
-) -> Result<GrantId, GrantError> {
-    let access = GrantAccess::new(action, policy)?;
-    store.issue(&GrantIssuance::new(access, approval)?)
-}
-
-pub fn consume_grant(
-    store: &dyn GrantStore,
-    id: GrantId,
-    action: &PreparedAction,
-    policy: &PolicyEvaluation,
-) -> Result<(), GrantError> {
-    store.consume(id, &GrantAccess::new(action, policy)?)
 }
 
 pub struct ApprovalService<V, C> {

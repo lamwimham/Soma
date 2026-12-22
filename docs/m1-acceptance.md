@@ -8,7 +8,7 @@ working record for [#30](https://github.com/lamwimham/Soma/issues/30). The imple
 
 ## Scope
 
-- Entry points: `agent_app::execution::AuthorizationGateway`, the agent loop's
+- Entry points: `agent_host::DesktopHost` and its shared `authorize_action` path, the agent loop's
   `AgentAuthorizer` port, the credential boundary, the grant store, and the local audit log.
 - External effects, model transports, and platform approval are fakes in the local suite; real
   provider, credential, and OS-backed verification evidence is called out separately.
@@ -22,15 +22,15 @@ working record for [#30](https://github.com/lamwimham/Soma/issues/30). The imple
 | 2 | L1/L2/L3 decision table; deny unknown actions and policy errors by default | `LocalPolicy::evaluate`; `crates/core/tests/policy_contract.rs` (`scope_trust_and_revision_fail_closed`, `invalid_and_missing_policy_deny_without_a_revision`, `overlapping_rules_raise_risk_and_explicit_denial_takes_precedence`) | Implemented and test-verified |
 | 3 | Grants bound to user, agent, device, task, artifact, action, resource, expiry, and use count; atomic consumption, revocation, replay protection | `crates/infra/tests/grant_store.rs` (`concurrent_connections_finalize_at_most_one_issue_and_one_consume`, `bounded_grants_allow_at_most_the_issued_number_of_consumptions`, `restart_preserves_grant_device_and_artifact_revocation`, `scope_expiry_clock_and_revision_deny_without_restoring_permission`, `storage_failure_rolls_back_and_a_successful_consume_cannot_be_retried`) | Implemented and test-verified |
 | 4 | Credential vault port; secrets excluded from prompts, plugin payloads, logs, and sync data | `crates/core/src/credentials.rs`; `crates/infra/src/credentials.rs` inline tests; `crates/plugins/*` boundary | Implemented; platform vault adapter remains M2 |
-| 5 | One authorization path for sensitive execution, including audit evidence before L2 side effects | `crates/app/src/execution.rs`; `crates/app/tests/secured_execution.rs`; production host authorization path in `crates/host/src/lib.rs` | Kernel implemented and test-verified; the production host authorizes tools and model transport through one shared function, writes execution-outcome audit for both, and treats the loop model check as a deliberate non-decision precheck (the transport owns the single model authorization and audit). Retiring the unused app gateway remains an open architecture-review item |
+| 5 | One authorization path for sensitive execution, including audit evidence before L2 side effects | `crates/host/src/lib.rs` (`authorize_action`); `crates/host/tests/desktop_host.rs`; `crates/core/tests/policy_contract.rs`, `crates/infra/tests/grant_store.rs`, `crates/infra/tests/audit_log.rs`; `crates/app/src/authorization.rs` (loop port) | Implemented: the host authorizes tools and model transport through one shared function, writes decision/approval/grant/execution-outcome audit for both, and treats the loop model check as a deliberate non-decision precheck. The unused app gateway was retired in the architecture review |
 | 6 | Append-only local audit events with integrity checking and documented guarantees | `crates/core/src/audit.rs`; `crates/infra/src/audit.rs`; `crates/infra/tests/audit_log.rs`; [audit log contract](audit-log.md) | Implemented and test-verified |
 | 7 | Audit retention, removal, and scoped export decisions and behavior | [audit retention decision](audit-retention.md); `crates/app/src/audit_maintenance.rs`; `crates/infra/tests/audit_lifecycle.rs` | Implemented and test-verified |
-| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `crates/app/src/execution.rs` approval step; contract tests with a fake verifier; desktop `PlatformApprover` with prompt/session/auto modes (macOS LocalAuthentication) | Contract complete and macOS adapter compile-verified; signed platform evidence pending |
+| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `authorize_action` approval step in `crates/host/src/lib.rs`; desktop `PlatformApprover` with prompt/session/auto modes and app-key signing (macOS LocalAuthentication); host approval tests | Contract complete and macOS adapter compile-verified; signed platform evidence pending |
 
 ## Business acceptance scenarios
 
-Run through the real application entry point (`AuthorizationGateway`) with instrumented local
-stores and fake external effects.
+Run through the real application entry points (`DesktopHost` and the shared host authorization
+path) with instrumented local stores and fake external effects.
 
 | Scenario | Expected | Evidence test |
 | --- | --- | --- |
