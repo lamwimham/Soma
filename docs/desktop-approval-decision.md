@@ -136,3 +136,12 @@ credential. Any process running as the user cannot forge evidence without the ke
 malicious same-user process with keychain access could; L3 actions must keep requiring explicit
 trusted-device interaction. Windows support remains unverified until the adapter and platform
 evidence exist.
+
+
+## UX amendment
+
+Approval is presented as an explained decision, not an opaque system prompt: the sheet shows the
+normalized action, target, data scope, artifact, risk, and expiry, and offers `Deny` / `Allow once` /
+`Allow for 5 minutes` for the same action scope. OS presence remains the final gate. The scoped
+choice is explicit, visible, revocable, and never created by a model or plugin. See
+[Desktop approval experience](desktop-approval-ux.md).

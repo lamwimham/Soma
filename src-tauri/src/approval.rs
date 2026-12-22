@@ -116,11 +116,22 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// 审批界面返回的授权范围。Session 只对同一动作作用域、限时有效，可随时取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalChoice {
+    Deny,
+    Once,
+    Session,
+}
+
 /// 平台用户在场确认。失败原因不携带平台错误正文。
 #[async_trait::async_trait]
 pub trait UserConfirmation: Send + Sync {
-    async fn confirm(&self, action: &PreparedAction) -> Result<bool, ()>;
+    async fn confirm(&self, action: &PreparedAction) -> Result<ApprovalChoice, ()>;
 }
+
+/// Prompt 模式下用户选择“本次会话允许”时的默认委托时长。
+const DEFAULT_DELEGATION_TTL: TimeDelta = TimeDelta::minutes(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalMode {
@@ -240,22 +251,23 @@ impl SessionVerifier {
     }
 
     fn session_covered(&self, key: &str, now: DateTime<Utc>) -> bool {
-        match self.mode {
-            ApprovalMode::Session { .. } => self
-                .sessions
-                .lock()
-                .ok()
-                .and_then(|sessions| sessions.get(key).copied())
-                .is_some_and(|expires_at| now < expires_at),
-            ApprovalMode::Prompt | ApprovalMode::Auto => false,
+        self.sessions
+            .lock()
+            .ok()
+            .and_then(|sessions| sessions.get(key).copied())
+            .is_some_and(|expires_at| now < expires_at)
+    }
+
+    fn remember(&self, key: String, now: DateTime<Utc>, ttl: TimeDelta) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.insert(key, now + ttl);
         }
     }
 
-    fn remember(&self, key: String, now: DateTime<Utc>) {
-        if let ApprovalMode::Session { ttl } = self.mode {
-            if let Ok(mut sessions) = self.sessions.lock() {
-                sessions.insert(key, now + ttl);
-            }
+    fn delegation_ttl(&self) -> TimeDelta {
+        match self.mode {
+            ApprovalMode::Session { ttl } => ttl,
+            ApprovalMode::Prompt | ApprovalMode::Auto => DEFAULT_DELEGATION_TTL,
         }
     }
 }
@@ -278,20 +290,26 @@ impl ApprovalVerifier for SessionVerifier {
         if self.session_covered(&key, now) {
             return Ok(Uuid::new_v4());
         }
-        match self.mode {
-            ApprovalMode::Auto => Ok(Uuid::new_v4()),
-            ApprovalMode::Prompt | ApprovalMode::Session { .. } => {
-                if self
-                    .confirmation
-                    .confirm(challenge.action())
-                    .await
-                    .map_err(|_| VerificationFailure::Unavailable)?
-                {
-                    self.remember(key, now);
-                    Ok(Uuid::new_v4())
-                } else {
-                    Err(VerificationFailure::Rejected)
+        if matches!(self.mode, ApprovalMode::Auto) {
+            return Ok(Uuid::new_v4());
+        }
+        let choice = self
+            .confirmation
+            .confirm(challenge.action())
+            .await
+            .map_err(|_| VerificationFailure::Unavailable)?;
+        match choice {
+            ApprovalChoice::Deny => Err(VerificationFailure::Rejected),
+            ApprovalChoice::Once => {
+                // 环境级 session 模式保留原有“确认即委托到 TTL”的行为。
+                if matches!(self.mode, ApprovalMode::Session { .. }) {
+                    self.remember(key, now, self.delegation_ttl());
                 }
+                Ok(Uuid::new_v4())
+            }
+            ApprovalChoice::Session => {
+                self.remember(key, now, self.delegation_ttl());
+                Ok(Uuid::new_v4())
             }
         }
     }
@@ -313,14 +331,14 @@ struct UnsupportedConfirmation;
 #[cfg(not(target_os = "macos"))]
 #[async_trait::async_trait]
 impl UserConfirmation for UnsupportedConfirmation {
-    async fn confirm(&self, _action: &PreparedAction) -> Result<bool, ()> {
+    async fn confirm(&self, _action: &PreparedAction) -> Result<ApprovalChoice, ()> {
         Err(())
     }
 }
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::UserConfirmation;
+    use super::{ApprovalChoice, UserConfirmation};
     use agent_core::security::PreparedAction;
     use block2::RcBlock;
     use objc2::runtime::Bool;
@@ -333,7 +351,7 @@ mod macos {
 
     #[async_trait::async_trait]
     impl UserConfirmation for LocalAuthenticationConfirmation {
-        async fn confirm(&self, _action: &PreparedAction) -> Result<bool, ()> {
+        async fn confirm(&self, _action: &PreparedAction) -> Result<ApprovalChoice, ()> {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let sender = std::sync::Arc::new(std::sync::Mutex::new(Some(sender)));
             {
@@ -364,6 +382,8 @@ mod macos {
                 .await
                 .ok()
                 .and_then(Result::ok)
+                .filter(|confirmed| *confirmed)
+                .map(|_| ApprovalChoice::Once)
                 .ok_or(())
         }
     }
@@ -398,11 +418,11 @@ mod tests {
 
     struct FakeConfirmation {
         calls: AtomicUsize,
-        responses: Mutex<VecDeque<Result<bool, ()>>>,
+        responses: Mutex<VecDeque<Result<ApprovalChoice, ()>>>,
     }
 
     impl FakeConfirmation {
-        fn new(responses: Vec<Result<bool, ()>>) -> Arc<Self> {
+        fn new(responses: Vec<Result<ApprovalChoice, ()>>) -> Arc<Self> {
             Arc::new(Self {
                 calls: AtomicUsize::new(0),
                 responses: Mutex::new(responses.into()),
@@ -416,13 +436,13 @@ mod tests {
 
     #[async_trait::async_trait]
     impl UserConfirmation for FakeConfirmation {
-        async fn confirm(&self, _action: &PreparedAction) -> Result<bool, ()> {
+        async fn confirm(&self, _action: &PreparedAction) -> Result<ApprovalChoice, ()> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.responses
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(Ok(true))
+                .unwrap_or(Ok(ApprovalChoice::Once))
         }
     }
 
@@ -502,7 +522,7 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_mode_confirms_every_time() {
-        let confirmation = FakeConfirmation::new(vec![Ok(true), Ok(true)]);
+        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
         let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
         let policy = policy();
@@ -517,8 +537,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prompt_session_choice_delegates_within_the_ttl() {
+        let confirmation = FakeConfirmation::new(vec![
+            Ok(ApprovalChoice::Once),
+            Ok(ApprovalChoice::Session),
+        ]);
+        let (now, clock) = clock();
+        let approver =
+            PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
+        let policy = policy();
+        let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
+        approver
+            .verify(&action, &evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        approver
+            .verify(&action, &evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        approver
+            .verify(&action, &evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 2);
+
+        *now.lock().unwrap() += TimeDelta::seconds(301);
+        approver
+            .verify(&action, &evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 3);
+    }
+
+    #[tokio::test]
     async fn session_mode_delegates_within_ttl_and_expires() {
-        let confirmation = FakeConfirmation::new(vec![Ok(true), Ok(true)]);
+        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (now, clock) = clock();
         let approver = PlatformApprover::new(
             ApprovalMode::Session {
@@ -550,7 +603,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_scope_does_not_cover_other_destinations() {
-        let confirmation = FakeConfirmation::new(vec![Ok(true), Ok(true)]);
+        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
         let approver = PlatformApprover::new(
             ApprovalMode::Session {
@@ -576,7 +629,7 @@ mod tests {
 
     #[tokio::test]
     async fn rejection_and_unavailable_fail_closed() {
-        for response in [Ok(false), Err(())] {
+        for response in [Ok(ApprovalChoice::Deny), Err(())] {
             let confirmation = FakeConfirmation::new(vec![response]);
             let (_, clock) = clock();
             let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation, test_signer(), clock);
@@ -591,7 +644,7 @@ mod tests {
 
     #[tokio::test]
     async fn verifier_rejects_evidence_that_does_not_match_the_challenge() {
-        let confirmation = FakeConfirmation::new(vec![Ok(true)]);
+        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
         let verifier = SessionVerifier {
             mode: ApprovalMode::Prompt,
