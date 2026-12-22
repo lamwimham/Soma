@@ -65,6 +65,45 @@ impl SqliteAgentStore {
         })
     }
 
+    /// 同步版本：宿主在同步 open 阶段调用，不依赖异步运行时。
+    pub fn recover_interrupted_blocking(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize, ConversationStoreError> {
+        let ended_at = now.to_rfc3339();
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| ConversationStoreError::Unavailable)?;
+        connection
+            .execute(
+                "UPDATE executions SET state = 'interrupted', ended_at = ?1 WHERE state = 'running'",
+                rusqlite::params![ended_at],
+            )
+            .map_err(|_| ConversationStoreError::Unavailable)
+    }
+
+    /// 宿主启动时调用：上一进程遗留的 running 执行标记为 interrupted，使重试与解决流程可达。
+    pub async fn recover_interrupted(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize, ConversationStoreError> {
+        let ended_at = now.to_rfc3339();
+        self.run(
+            || ConversationStoreError::Unavailable,
+            move |connection| {
+                connection
+                    .execute(
+                        "UPDATE executions SET state = 'interrupted', ended_at = ?1 \
+                         WHERE state = 'running'",
+                        rusqlite::params![ended_at],
+                    )
+                    .map_err(|_| ConversationStoreError::Unavailable)
+            },
+        )
+        .await
+    }
+
     async fn run<T, E>(
         &self,
         unavailable: fn() -> E,
