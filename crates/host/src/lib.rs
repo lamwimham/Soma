@@ -15,7 +15,10 @@ use agent_app::authorization::{
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
 use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
-use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
+use agent_app::{
+    Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS,
+    OUTPUT_TOO_LARGE, TIMEOUT, TOOL_FAILED, UNKNOWN_OUTCOME,
+};
 use agent_core::audit::{
     AuditApprovalOutcome, AuditCorrelation, AuditEventBody, AuditEventDraft, AuditEventError,
     AuditSink, AuditStoreError, AuditSubject,
@@ -932,7 +935,7 @@ impl ToolExecutor for HostWasmExecutor {
         let input = arguments
             .get("input")
             .and_then(serde_json::Value::as_str)
-            .ok_or("invalid_arguments")?;
+            .ok_or(INVALID_ARGUMENTS)?;
         Ok(Invocation::External {
             name: "wasm".to_owned(),
             arguments: json!({ "input": input }),
@@ -947,7 +950,7 @@ impl ToolExecutor for HostWasmExecutor {
     ) -> ToolOutcome {
         let Invocation::External { arguments, .. } = invocation else {
             return ToolOutcome::Error {
-                code: "tool_failed".to_owned(),
+                code: TOOL_FAILED.to_owned(),
             };
         };
         let input = arguments
@@ -960,20 +963,20 @@ impl ToolExecutor for HostWasmExecutor {
                     value: json!({ "output": output }),
                 },
                 Err(WasmError::OutputTooLarge) => ToolOutcome::Error {
-                    code: "output_too_large".to_owned(),
+                    code: OUTPUT_TOO_LARGE.to_owned(),
                 },
                 Err(_) => ToolOutcome::Error {
-                    code: "tool_failed".to_owned(),
+                    code: TOOL_FAILED.to_owned(),
                 },
             },
             Err(WasmError::Timeout | WasmError::FuelExhausted) => ToolOutcome::Error {
-                code: "timeout".to_owned(),
+                code: TIMEOUT.to_owned(),
             },
             Err(WasmError::OutputTooLarge) => ToolOutcome::Error {
-                code: "output_too_large".to_owned(),
+                code: OUTPUT_TOO_LARGE.to_owned(),
             },
             Err(_) => ToolOutcome::Error {
-                code: "tool_failed".to_owned(),
+                code: TOOL_FAILED.to_owned(),
             },
         }
     }
@@ -997,7 +1000,7 @@ impl ToolExecutor for HostNetworkExecutor {
         let input = arguments
             .get("input")
             .and_then(serde_json::Value::as_str)
-            .ok_or("invalid_arguments")?;
+            .ok_or(INVALID_ARGUMENTS)?;
         Ok(Invocation::External {
             name: "network".to_owned(),
             arguments: json!({ "input": input }),
@@ -1012,7 +1015,7 @@ impl ToolExecutor for HostNetworkExecutor {
     ) -> ToolOutcome {
         let Invocation::External { arguments, .. } = invocation else {
             return ToolOutcome::Error {
-                code: "tool_failed".to_owned(),
+                code: TOOL_FAILED.to_owned(),
             };
         };
         let input = arguments
@@ -1029,15 +1032,15 @@ impl ToolExecutor for HostNetworkExecutor {
                     value: json!({ "output": output }),
                 },
                 Err(WasmError::OutputTooLarge) => ToolOutcome::Error {
-                    code: "output_too_large".to_owned(),
+                    code: OUTPUT_TOO_LARGE.to_owned(),
                 },
                 Err(_) => ToolOutcome::Error {
-                    code: "tool_failed".to_owned(),
+                    code: TOOL_FAILED.to_owned(),
                 },
             },
             // 请求可能已到达目标；副作用工具不得自动重试。
             Err(()) => ToolOutcome::Error {
-                code: "unknown_outcome".to_owned(),
+                code: UNKNOWN_OUTCOME.to_owned(),
             },
         }
     }

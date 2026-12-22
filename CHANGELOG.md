@@ -9,14 +9,16 @@ All notable changes are recorded here. Tags follow [versioning](docs/versioning.
 - Sandboxed Wasm tool runtime without ambient imports: fuel/epoch timeouts, memory/instance limits,
   bounded output and stable errors.
 - Registered tool catalog: stable names, JSON schemas, policy action identity, resource reference,
-  effect class, duplicate/replacement/removal contracts, and the same path for built-in tools.
+  effect class, duplicate-name rejection, a removal seam (not yet wired to live refresh), and the
+  same path for built-in tools.
 - External executor contract and loop injection (`AgentLoop::with_tools`); denied or invalid calls
   never reach an executor.
 - Wasm tools executed through the plugin policy with verified artifact/manifest facts (L1 read
   action), plus a host-mediated HTTPS transport for `wasm.network_outbound` (L2, bound destination).
 - Effect classification: `unknown_outcome` for cancelled/timed-out side-effecting calls.
 - Durable dispatch journal (schema v2): pending attempts before dispatch, confirmed outcomes,
-  restart recovery, retry blocking with `UnreconciledDispatch`, and explicit resolution APIs.
+  stale-running interruption on reopen, retry blocking with `UnreconciledDispatch`, and explicit
+  resolution APIs (confirmed-outcome reads and IPC exposure still open).
 - Output normalization at the host Wasm boundary (UTF-8, control characters, size bound).
 
 ## Unreleased — milestone verification
