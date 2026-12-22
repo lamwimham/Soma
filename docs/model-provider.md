@@ -61,3 +61,14 @@ when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present.
    criteria.
 
 Until those steps land, no release may claim a configured provider or platform approval.
+
+
+## Model authorization boundary
+
+The loop asks the authorizer for a model precheck before calling a provider. In the desktop host
+this is deliberately a non-decision check: it evaluates policy but writes no decision, approval,
+grant, or outcome audit. The single authorized model action is built by `HostModelTransport` after
+the request body is serialized (resource, provider destination, payload, credential reference) and
+goes through the shared host authorization path, which writes the decision, approval, grant, and
+execution-outcome audit. Provider transports that bypass `HostModelTransport` (for example the
+development echo provider) therefore enforce only the precheck; they are development-only.
