@@ -537,6 +537,75 @@ impl AuditEvents<'_> {
     }
 }
 
+/// 授权流程结果：Allow 不带 grant；L2 携带已签发（工具路径已消费）的 grant。
+enum AuthorizationFlow {
+    Allowed,
+    Granted {
+        evaluation: PolicyEvaluation,
+        grant: GrantId,
+    },
+}
+
+/// 唯一授权实现：策略评估与决策审计、审批与审批审计、签发 grant 与授权审计、可选立即消费。
+/// 工具调用（consume_now = true）与模型出站（false，由凭据代理消费）共用这条路径。
+async fn authorize_action(
+    policy: &LocalPolicy,
+    audit: &dyn AuditSink,
+    grants: &dyn GrantStore,
+    approver: &dyn ActionApprover,
+    action: &PreparedAction,
+    plugin: Option<VerifiedPlugin<'_>>,
+    consume_now: bool,
+) -> Result<AuthorizationFlow, AuthorizationError> {
+    let revision = policy.revision().ok_or(AuthorizationError::Unavailable)?;
+    let evaluation = policy.evaluate(action, SubjectTrust::Verified, plugin);
+    if evaluation.policy_revision() != Some(revision)
+        || evaluation.policy_revision() != Some(action.facts().policy_revision)
+    {
+        return Err(AuthorizationError::Unavailable);
+    }
+    let events = AuditEvents { sink: audit };
+    events
+        .decision(action, &evaluation)
+        .map_err(|_| AuthorizationError::Unavailable)?;
+    match evaluation.decision() {
+        PolicyDecision::Allow => Ok(AuthorizationFlow::Allowed),
+        PolicyDecision::Deny => Err(AuthorizationError::Denied),
+        PolicyDecision::RequireApproval => {
+            let verified = approver
+                .verify(action, &evaluation, chrono::TimeDelta::seconds(90), 1)
+                .await
+                .map_err(|_| AuthorizationError::Denied)?;
+            events
+                .approval(action, &verified)
+                .map_err(|_| AuthorizationError::Unavailable)?;
+            let access = GrantAccess::new(action, &evaluation)
+                .map_err(|_| AuthorizationError::Unavailable)?;
+            let issuance = GrantIssuance::new(access, verified)
+                .map_err(|_| AuthorizationError::Unavailable)?;
+            let grant = grants
+                .issue(&issuance)
+                .map_err(|_| AuthorizationError::Unavailable)?;
+            events
+                .grant_issued(action, grant, &issuance)
+                .map_err(|_| AuthorizationError::Unavailable)?;
+            if consume_now {
+                grants
+                    .consume(
+                        grant,
+                        &GrantAccess::new(action, &evaluation)
+                            .map_err(|_| AuthorizationError::Unavailable)?,
+                    )
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+                events
+                    .grant_used(action, grant)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
+            }
+            Ok(AuthorizationFlow::Granted { evaluation, grant })
+        }
+    }
+}
+
 /// 宿主策略授权：为每次出站模型请求和工具调用构造动作事实，评估本地策略并写入审计。
 struct PolicyAuthorizer<'a> {
     policy: &'a LocalPolicy,
@@ -548,10 +617,10 @@ struct PolicyAuthorizer<'a> {
 }
 
 impl<'a> PolicyAuthorizer<'a> {
-    fn prepare_action<'b>(
-        &self,
-        facts: AuthFacts<'b>,
-    ) -> Result<(PreparedAction, PolicyEvaluation), AuthorizationError> {
+    fn build_action<'s>(
+        &'s self,
+        facts: AuthFacts<'_>,
+    ) -> Result<(PreparedAction, Option<VerifiedPlugin<'s>>), AuthorizationError> {
         let revision = self
             .policy
             .revision()
@@ -626,70 +695,7 @@ impl<'a> PolicyAuthorizer<'a> {
             artifact: &plugin.artifact,
             manifest: &plugin.manifest,
         });
-        let evaluation = self
-            .policy
-            .evaluate(&action, SubjectTrust::Verified, verified_plugin);
-        if evaluation.policy_revision() != Some(revision) {
-            return Err(AuthorizationError::Unavailable);
-        }
-        Ok((action, evaluation))
-    }
-
-    fn evaluate<'b>(
-        &self,
-        facts: AuthFacts<'b>,
-    ) -> Result<(PreparedAction, PolicyEvaluation), AuthorizationError> {
-        let (action, evaluation) = self.prepare_action(facts)?;
-        // 决策审计失败时拒绝出站：审计是强制证据，不是尽力而为。
-        AuditEvents { sink: self.audit }
-            .decision(&action, &evaluation)
-            .map_err(|_| AuthorizationError::Unavailable)?;
-        Ok((action, evaluation))
-    }
-
-    async fn decide(
-        &self,
-        action: &PreparedAction,
-        evaluation: &PolicyEvaluation,
-    ) -> Result<(), AuthorizationError> {
-        match evaluation.decision() {
-            PolicyDecision::Allow => Ok(()),
-            PolicyDecision::Deny => Err(AuthorizationError::Denied),
-            PolicyDecision::RequireApproval => {
-                let lifetime = chrono::TimeDelta::seconds(90);
-                let verified = self
-                    .approver
-                    .verify(action, evaluation, lifetime, 1)
-                    .await
-                    .map_err(|_| AuthorizationError::Denied)?;
-                let events = AuditEvents { sink: self.audit };
-                events
-                    .approval(action, &verified)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                let access = GrantAccess::new(action, evaluation)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                let issuance = GrantIssuance::new(access, verified)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                let grant = self
-                    .grants
-                    .issue(&issuance)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                events
-                    .grant_issued(action, grant, &issuance)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                self.grants
-                    .consume(
-                        grant,
-                        &GrantAccess::new(action, evaluation)
-                            .map_err(|_| AuthorizationError::Unavailable)?,
-                    )
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                events
-                    .grant_used(action, grant)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                Ok(())
-            }
-        }
+        Ok((action, verified_plugin))
     }
 }
 
@@ -711,13 +717,21 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
         &self,
         facts: ModelRequestAuthorization<'_>,
     ) -> Result<(), AuthorizationError> {
-        let (_action, evaluation) = self.evaluate(AuthFacts {
+        // 预检不写审计也不审批：实际出站由传输用同一动作完成唯一一次评估与审计。
+        let (action, _) = self.build_action(AuthFacts {
             task: facts.task_id,
             conversation: facts.conversation_id,
             execution: facts.execution_id,
             kind: AuthKind::Model(facts.request),
         })?;
-        // 模型请求在此只做策略预检；实际出站由凭据传输在代理前完成审批与 grant。
+        let evaluation = self.policy.evaluate(&action, SubjectTrust::Verified, None);
+        if evaluation.policy_revision() != Some(action.facts().policy_revision) {
+            return Err(AuthorizationError::Unavailable);
+        }
+        // 预检记录策略决策，保证非传输模型（开发 echo 提供方）也有审计；传输路径再记录一次。
+        AuditEvents { sink: self.audit }
+            .decision(&action, &evaluation)
+            .map_err(|_| AuthorizationError::Unavailable)?;
         match evaluation.decision() {
             PolicyDecision::Allow | PolicyDecision::RequireApproval => Ok(()),
             PolicyDecision::Deny => Err(AuthorizationError::Denied),
@@ -728,13 +742,23 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
         &self,
         facts: ToolCallAuthorization<'_>,
     ) -> Result<(), AuthorizationError> {
-        let (action, evaluation) = self.evaluate(AuthFacts {
+        let (action, plugin) = self.build_action(AuthFacts {
             task: facts.task_id,
             conversation: facts.conversation_id,
             execution: facts.execution_id,
             kind: AuthKind::Tool(&facts),
         })?;
-        self.decide(&action, &evaluation).await
+        authorize_action(
+            self.policy,
+            self.audit,
+            self.grants,
+            self.approver,
+            &action,
+            plugin,
+            true,
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn record_tool_outcome(
@@ -742,7 +766,7 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
         facts: ToolCallAuthorization<'_>,
         outcome: &ToolOutcome,
     ) -> Result<(), AuthorizationError> {
-        let (action, _) = self.prepare_action(AuthFacts {
+        let (action, _) = self.build_action(AuthFacts {
             task: facts.task_id,
             conversation: facts.conversation_id,
             execution: facts.execution_id,
@@ -816,41 +840,24 @@ impl ModelTransport for HostModelTransport {
         });
         let action = prepare_action(proposal, facts, parameters)
             .map_err(|_| ModelTransportError::Unavailable)?;
-        let evaluation = self.policy.evaluate(&action, SubjectTrust::Verified, None);
-        if evaluation.policy_revision() != Some(revision) {
+        // 模型动作固定为 L2：只有签发了 grant 才能调用凭据代理；评估、审批与审计由共享授权实现完成。
+        let AuthorizationFlow::Granted { evaluation, grant } = authorize_action(
+            self.policy.as_ref(),
+            self.audit.as_ref(),
+            self.grants.as_ref(),
+            self.approver.as_ref(),
+            &action,
+            None,
+            false,
+        )
+        .await
+        .map_err(|_| ModelTransportError::Unavailable)?
+        else {
             return Err(ModelTransportError::Unavailable);
-        }
+        };
         let events = AuditEvents {
             sink: self.audit.as_ref(),
         };
-        events
-            .decision(&action, &evaluation)
-            .map_err(|_| ModelTransportError::Unavailable)?;
-        let verified = match evaluation.decision() {
-            PolicyDecision::RequireApproval => self
-                .approver
-                .verify(&action, &evaluation, chrono::TimeDelta::seconds(90), 1)
-                .await
-                .map_err(|_| ModelTransportError::Unavailable)?,
-            // 模型动作固定为 L2；没有审批时不签发凭证授权。
-            PolicyDecision::Allow | PolicyDecision::Deny => {
-                return Err(ModelTransportError::Unavailable)
-            }
-        };
-        events
-            .approval(&action, &verified)
-            .map_err(|_| ModelTransportError::Unavailable)?;
-        let access =
-            GrantAccess::new(&action, &evaluation).map_err(|_| ModelTransportError::Unavailable)?;
-        let issuance =
-            GrantIssuance::new(access, verified).map_err(|_| ModelTransportError::Unavailable)?;
-        let grant = self
-            .grants
-            .issue(&issuance)
-            .map_err(|_| ModelTransportError::Unavailable)?;
-        events
-            .grant_issued(&action, grant, &issuance)
-            .map_err(|_| ModelTransportError::Unavailable)?;
         let response = self
             .proxy
             .execute_authorized(
