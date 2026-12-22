@@ -20,29 +20,29 @@ use crate::skill::{SkillLoadError, SkillSource};
 pub(crate) const MEMORY_SEARCH: &str = "memory_search";
 pub(crate) const LOAD_SKILL: &str = "load_skill";
 
-pub(crate) const UNKNOWN_TOOL: &str = "unknown_tool";
-pub(crate) const INVALID_ARGUMENTS: &str = "invalid_arguments";
+pub const UNKNOWN_TOOL: &str = "unknown_tool";
+pub const INVALID_ARGUMENTS: &str = "invalid_arguments";
 // 重复调用 ID 的批次无法持久化（执行内唯一），循环会在提交前安全停止；该码保留在稳定
 // 词汇表中供宿主日志与后续执行时间线使用。
 #[allow(dead_code)]
 pub(crate) const DUPLICATE_CALL_ID: &str = "duplicate_call_id";
-pub(crate) const TOOL_CALL_LIMIT: &str = "tool_call_limit";
-pub(crate) const PERMISSION_DENIED: &str = "permission_denied";
-pub(crate) const AUTHORIZATION_UNAVAILABLE: &str = "authorization_unavailable";
-pub(crate) const TIMEOUT: &str = "timeout";
+pub const TOOL_CALL_LIMIT: &str = "tool_call_limit";
+pub const PERMISSION_DENIED: &str = "permission_denied";
+pub const AUTHORIZATION_UNAVAILABLE: &str = "authorization_unavailable";
+pub const TIMEOUT: &str = "timeout";
 /// 已派发但结果未确认的外部副作用；不得自动重试，需显式核对。
-pub(crate) const UNKNOWN_OUTCOME: &str = "unknown_outcome";
+pub const UNKNOWN_OUTCOME: &str = "unknown_outcome";
 /// 派发日志不可用：副作用调用未开始执行，可安全重试。
-pub(crate) const JOURNAL_UNAVAILABLE: &str = "journal_unavailable";
-pub(crate) const CANCELLED: &str = "cancelled";
-pub(crate) const NOT_EXECUTED: &str = "not_executed";
-pub(crate) const OUTPUT_TOO_LARGE: &str = "output_too_large";
-pub(crate) const TOOL_FAILED: &str = "tool_failed";
-pub(crate) const SKILL_NOT_FOUND: &str = "skill_not_found";
-pub(crate) const SKILL_AMBIGUOUS: &str = "skill_ambiguous";
-pub(crate) const SKILL_CHANGED: &str = "skill_changed";
-pub(crate) const SKILL_TOO_LARGE: &str = "skill_too_large";
-pub(crate) const SKILL_INVALID: &str = "skill_invalid";
+pub const JOURNAL_UNAVAILABLE: &str = "journal_unavailable";
+pub const CANCELLED: &str = "cancelled";
+pub const NOT_EXECUTED: &str = "not_executed";
+pub const OUTPUT_TOO_LARGE: &str = "output_too_large";
+pub const TOOL_FAILED: &str = "tool_failed";
+pub const SKILL_NOT_FOUND: &str = "skill_not_found";
+pub const SKILL_AMBIGUOUS: &str = "skill_ambiguous";
+pub const SKILL_CHANGED: &str = "skill_changed";
+pub const SKILL_TOO_LARGE: &str = "skill_too_large";
+pub const SKILL_INVALID: &str = "skill_invalid";
 
 const MAX_QUERY_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;
