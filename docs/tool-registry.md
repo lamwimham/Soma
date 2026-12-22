@@ -14,11 +14,13 @@
   order is part of the model-visible contract.
 - `prepare` validates arguments and returns a typed invocation; the loop authorizes the call
   between `prepare` and `execute`. Unknown tools and invalid arguments never reach an executor.
-- `remove` is the catalog-removal seam for disconnected MCP servers or withdrawn tools; the
-  loop's next turn no longer offers or dispatches a removed tool.
+- `remove` is the catalog-removal seam for disconnected MCP servers or withdrawn tools. It is not
+  yet wired to a live catalogue refresh, so the loop's next turn does not currently drop removed
+  tools; the removal contract is covered by registry tests only.
 - Effect class controls interruption semantics: a read-only tool records `timeout`/`cancelled`;
   a side-effecting tool whose result is not confirmed records `unknown_outcome` and is never
-  retried automatically. Explicit reconciliation/attempt persistence is still pending.
+  retried automatically. Attempts are persisted in the dispatch journal; a restart interrupts stale
+  running executions.
 - The loop passes the declared action identity and resource in the tool-call authorization facts;
   the host builds the action from those facts instead of matching tool names. Tools without a
   declared identity fail closed.
