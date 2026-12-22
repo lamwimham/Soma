@@ -59,8 +59,19 @@ where
         policy: &PolicyEvaluation,
         lifetime: TimeDelta,
     ) -> Result<ApprovalChallenge<'a>, ApprovalError> {
+        self.start_with_uses(action, policy, lifetime, 1)
+    }
+
+    /// 审批证据允许的次数随挑战一起签名；零次在构造时被拒绝。
+    pub fn start_with_uses<'a>(
+        &self,
+        action: &'a PreparedAction,
+        policy: &PolicyEvaluation,
+        lifetime: TimeDelta,
+        max_uses: u8,
+    ) -> Result<ApprovalChallenge<'a>, ApprovalError> {
         let now = (self.clock)().ok_or(ApprovalError::ClockUnavailable)?;
-        ApprovalChallenge::new(action, policy, now, lifetime)
+        ApprovalChallenge::new_with_uses(action, policy, now, lifetime, max_uses)
     }
 
     pub async fn verify(

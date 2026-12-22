@@ -8,7 +8,8 @@ Maintained in English. Keeps the M1 evidence contract; changes only what the use
    what data leaves the device, which plugin/artifact, and the risk level. The preview is rendered
    from the same `PreparedAction` that will execute, so the text cannot drift from the effect.
 2. **One decision, three scopes.** `Deny` / `Allow once` / `Allow for 5 minutes` (same action,
-   destination, and data scope only). The scoped choice is explicit, visible, and revocable.
+   destination, data scope, resource, and plugin identity+artifact only). The scoped choice is
+   explicit, visible, and revocable.
 3. **Progressive trust, never silent.** Repetition may *offer* a session scope; the system never
    auto-escalates. L3 actions always require a fresh explicit decision.
 4. **OS presence stays the final gate.** The in-app sheet collects intent; LocalAuthentication or
@@ -42,8 +43,11 @@ action summary, and keeps a readable timeout.
 
 - Evidence binds the complete action and is signed by the app key; verification is constant time.
 - Grants remain single-use, expiring, and audited; denial/cancel leaves zero side effects.
-- The scoped choice only shortens friction for the exact same action scope; it never widens
-  permissions, and it cannot be created by a model, plugin, or remote request.
+- The scoped choice only shortens friction for the exact same action scope (action, destination,
+  data scope, resource, plugin identity and artifact digest); changing any of those prompts again.
+  It never widens permissions, and it cannot be created by a model, plugin, or remote request.
+- `max_uses` from the approval request is carried into the signed challenge; a zero-use request is
+  rejected before any prompt appears.
 
 ## Implementation status
 

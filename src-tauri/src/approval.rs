@@ -205,7 +205,6 @@ impl ActionApprover for PlatformApprover {
         lifetime: TimeDelta,
         max_uses: u8,
     ) -> Result<VerifiedApproval, ApprovalError> {
-        let _ = max_uses;
         let clock = Arc::clone(&self.clock);
         let verifier = SessionVerifier {
             mode: self.mode,
@@ -215,7 +214,7 @@ impl ActionApprover for PlatformApprover {
             clock: Arc::clone(&self.clock),
         };
         let service = ApprovalService::new(verifier, move || clock());
-        let challenge = service.start(action, evaluation, lifetime)?;
+        let challenge = service.start_with_uses(action, evaluation, lifetime, max_uses)?;
         let signing = challenge.signing_bytes()?;
         let evidence = self
             .signer
@@ -242,11 +241,21 @@ impl SessionVerifier {
             ActionDestination::Https(endpoint) => endpoint.as_str().to_owned(),
             ActionDestination::Local => "local".to_owned(),
         };
+        // 委托只覆盖完全相同的动作作用域：资源与插件制品变化必须重新询问。
+        let plugin = facts
+            .target
+            .plugin
+            .as_ref()
+            .map(|plugin| format!("{}#{}", plugin.identity(), plugin.artifact_sha256()))
+            .unwrap_or_default();
         format!(
-            "{}|{}|{:?}",
+            "{}|{}|{:?}|{}|{}|{}",
             facts.action_id.as_str(),
             destination,
-            facts.target.data_scope
+            facts.target.data_scope,
+            facts.target.resource.agent_did.as_str(),
+            facts.target.resource.reference(),
+            plugin
         )
     }
 
@@ -625,6 +634,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(confirmation.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn session_scope_does_not_cover_another_resource() {
+        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Session), Ok(ApprovalChoice::Once)]);
+        let (_, clock) = clock();
+        let approver = PlatformApprover::new(
+            ApprovalMode::Prompt,
+            confirmation.clone(),
+            test_signer(),
+            clock,
+        );
+        let policy = policy();
+        let (first, first_eval) = prepared(&policy, "https://provider.example/chat");
+        let agent = AgentDid::try_from("did:web:local.soma".to_owned()).unwrap();
+        let facts = ActionFacts {
+            action_id: ActionId::try_from("model.invoke".to_owned()).unwrap(),
+            context: ActionContext {
+                owner: UserId::from(Uuid::from_u128(1)),
+                agent_did: agent.clone(),
+                device: DeviceId::from(Uuid::from_u128(2)),
+                task: TaskId::from(Uuid::from_u128(3)),
+                request_id: Uuid::from_u128(4),
+                attempt_id: Uuid::from_u128(5),
+            },
+            target: ActionTarget {
+                resource: ActionResource::new(agent, "provider/other".to_owned()).unwrap(),
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Https(
+                    HttpsEndpoint::try_from("https://provider.example/chat").unwrap(),
+                ),
+                plugin: None,
+            },
+            policy_revision: policy.revision().unwrap(),
+        };
+        let proposal: ActionProposal =
+            serde_json::from_value(json!({"action_id": "model.invoke"})).unwrap();
+        let second = prepare_action(proposal, facts, json!({"payload": {"messages": []}})).unwrap();
+        let second_eval = policy.evaluate(&second, SubjectTrust::Verified, None);
+        approver
+            .verify(&first, &first_eval, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        approver
+            .verify(&second, &second_eval, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn zero_approved_uses_are_rejected_before_prompting() {
+        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once)]);
+        let (_, clock) = clock();
+        let approver =
+            PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
+        let policy = policy();
+        let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
+        assert!(approver
+            .verify(&action, &evaluation, TimeDelta::seconds(90), 0)
+            .await
+            .is_err());
+        assert_eq!(confirmation.calls(), 0);
     }
 
     #[tokio::test]
