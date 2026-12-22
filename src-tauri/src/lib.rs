@@ -23,6 +23,8 @@ pub fn run() {
             commands::memory_delete,
             commands::list_skills,
             commands::translate,
+            commands::dispatches,
+            commands::resolve_dispatch,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Soma desktop");
