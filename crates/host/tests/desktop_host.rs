@@ -630,6 +630,11 @@ async fn configured_provider_runs_through_the_credential_proxy() {
     assert!(kinds.contains(&"approval_outcome"));
     assert!(kinds.contains(&"grant_issued"));
     assert!(kinds.contains(&"grant_used"));
+    // 生产模型路径在取得结果后写入执行结果审计。
+    assert!(
+        kinds.contains(&"execution_outcome"),
+        "missing execution outcome: {kinds:?}"
+    );
 }
 
 const WASM_POLICY: &str = r#"{

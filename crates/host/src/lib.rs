@@ -20,8 +20,8 @@ use agent_app::{
     OUTPUT_TOO_LARGE, TIMEOUT, TOOL_FAILED, UNKNOWN_OUTCOME,
 };
 use agent_core::audit::{
-    AuditApprovalOutcome, AuditCorrelation, AuditEventBody, AuditEventDraft, AuditEventError,
-    AuditSink, AuditStoreError, AuditSubject,
+    AuditApprovalOutcome, AuditCode, AuditCorrelation, AuditEventBody, AuditEventDraft,
+    AuditEventError, AuditExecutionOutcome, AuditSink, AuditStoreError, AuditSubject,
 };
 use agent_core::conversation::{
     ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError,
@@ -458,6 +458,85 @@ impl DesktopHost {
     }
 }
 
+/// 共享审计写入：工具与模型路径使用同一套事件构造与执行结果映射。
+struct AuditEvents<'a> {
+    sink: &'a dyn AuditSink,
+}
+
+impl AuditEvents<'_> {
+    fn append(&self, action: &PreparedAction, body: AuditEventBody) -> Result<(), ()> {
+        let draft = AuditEventDraft {
+            subject: AuditSubject::for_action(action),
+            correlation: AuditCorrelation::for_action(action),
+            body,
+        };
+        self.sink.append(draft).map(|_| ()).map_err(|_| ())
+    }
+
+    fn decision(&self, action: &PreparedAction, evaluation: &PolicyEvaluation) -> Result<(), ()> {
+        let revision = evaluation.policy_revision().ok_or(())?;
+        self.append(
+            action,
+            AuditEventBody::PolicyDecision {
+                decision: evaluation.decision(),
+                reason: evaluation.reason(),
+                policy_revision: revision,
+            },
+        )
+    }
+
+    fn approval(&self, action: &PreparedAction, verified: &VerifiedApproval) -> Result<(), ()> {
+        self.append(
+            action,
+            AuditEventBody::ApprovalOutcome {
+                outcome: AuditApprovalOutcome::Approved,
+                evidence_id: Some(verified.evidence_id()),
+                expires_at: Some(verified.expires_at()),
+                max_uses: Some(verified.max_uses()),
+            },
+        )
+    }
+
+    fn grant_issued(
+        &self,
+        action: &PreparedAction,
+        grant: GrantId,
+        issuance: &GrantIssuance<'_>,
+    ) -> Result<(), ()> {
+        self.append(
+            action,
+            AuditEventBody::GrantIssued {
+                grant_id: grant,
+                evidence_id: issuance.evidence_id(),
+                expires_at: issuance.expires_at(),
+                max_uses: issuance.max_uses(),
+            },
+        )
+    }
+
+    fn grant_used(&self, action: &PreparedAction, grant: GrantId) -> Result<(), ()> {
+        self.append(
+            action,
+            AuditEventBody::GrantUsed {
+                grant_id: grant,
+                use_number: 1,
+            },
+        )
+    }
+
+    fn outcome(&self, action: &PreparedAction, code: &str) -> Result<(), ()> {
+        let outcome = match code {
+            "completed" => AuditExecutionOutcome::Succeeded,
+            "policy_denied" => AuditExecutionOutcome::Denied,
+            "unknown_outcome" => AuditExecutionOutcome::Unknown,
+            "cancelled" => AuditExecutionOutcome::Cancelled,
+            _ => AuditExecutionOutcome::Failed,
+        };
+        let code = AuditCode::new(code).map_err(|_| ())?;
+        self.append(action, AuditEventBody::ExecutionOutcome { outcome, code })
+    }
+}
+
 /// 宿主策略授权：为每次出站模型请求和工具调用构造动作事实，评估本地策略并写入审计。
 struct PolicyAuthorizer<'a> {
     policy: &'a LocalPolicy,
@@ -554,31 +633,10 @@ impl<'a> PolicyAuthorizer<'a> {
             return Err(AuthorizationError::Unavailable);
         }
         // 决策审计失败时拒绝出站：审计是强制证据，不是尽力而为。
-        self.audit_decision(&action, &evaluation)?;
+        AuditEvents { sink: self.audit }
+            .decision(&action, &evaluation)
+            .map_err(|_| AuthorizationError::Unavailable)?;
         Ok((action, evaluation))
-    }
-
-    fn audit_decision(
-        &self,
-        action: &PreparedAction,
-        evaluation: &PolicyEvaluation,
-    ) -> Result<(), AuthorizationError> {
-        let revision = evaluation
-            .policy_revision()
-            .ok_or(AuthorizationError::Unavailable)?;
-        let draft = AuditEventDraft {
-            subject: AuditSubject::for_action(action),
-            correlation: AuditCorrelation::for_action(action),
-            body: AuditEventBody::PolicyDecision {
-                decision: evaluation.decision(),
-                reason: evaluation.reason(),
-                policy_revision: revision,
-            },
-        };
-        self.audit
-            .append(draft)
-            .map(|_| ())
-            .map_err(|_| AuthorizationError::Unavailable)
     }
 
     async fn decide(
@@ -596,7 +654,10 @@ impl<'a> PolicyAuthorizer<'a> {
                     .verify(action, evaluation, lifetime, 1)
                     .await
                     .map_err(|_| AuthorizationError::Denied)?;
-                self.audit_approval(action, &verified)?;
+                let events = AuditEvents { sink: self.audit };
+                events
+                    .approval(action, &verified)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
                 let access = GrantAccess::new(action, evaluation)
                     .map_err(|_| AuthorizationError::Unavailable)?;
                 let issuance = GrantIssuance::new(access, verified)
@@ -605,7 +666,9 @@ impl<'a> PolicyAuthorizer<'a> {
                     .grants
                     .issue(&issuance)
                     .map_err(|_| AuthorizationError::Unavailable)?;
-                self.audit_grant_issued(action, grant, &issuance)?;
+                events
+                    .grant_issued(action, grant, &issuance)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
                 self.grants
                     .consume(
                         grant,
@@ -613,73 +676,12 @@ impl<'a> PolicyAuthorizer<'a> {
                             .map_err(|_| AuthorizationError::Unavailable)?,
                     )
                     .map_err(|_| AuthorizationError::Unavailable)?;
-                self.audit_grant_used(action, grant)?;
+                events
+                    .grant_used(action, grant)
+                    .map_err(|_| AuthorizationError::Unavailable)?;
                 Ok(())
             }
         }
-    }
-
-    fn audit_approval(
-        &self,
-        action: &PreparedAction,
-        verified: &VerifiedApproval,
-    ) -> Result<(), AuthorizationError> {
-        self.audit_event(
-            action,
-            AuditEventBody::ApprovalOutcome {
-                outcome: AuditApprovalOutcome::Approved,
-                evidence_id: Some(verified.evidence_id()),
-                expires_at: Some(verified.expires_at()),
-                max_uses: Some(verified.max_uses()),
-            },
-        )
-    }
-
-    fn audit_grant_issued(
-        &self,
-        action: &PreparedAction,
-        grant: GrantId,
-        issuance: &GrantIssuance<'_>,
-    ) -> Result<(), AuthorizationError> {
-        self.audit_event(
-            action,
-            AuditEventBody::GrantIssued {
-                grant_id: grant,
-                evidence_id: issuance.evidence_id(),
-                expires_at: issuance.expires_at(),
-                max_uses: issuance.max_uses(),
-            },
-        )
-    }
-
-    fn audit_grant_used(
-        &self,
-        action: &PreparedAction,
-        grant: GrantId,
-    ) -> Result<(), AuthorizationError> {
-        self.audit_event(
-            action,
-            AuditEventBody::GrantUsed {
-                grant_id: grant,
-                use_number: 1,
-            },
-        )
-    }
-
-    fn audit_event(
-        &self,
-        action: &PreparedAction,
-        body: AuditEventBody,
-    ) -> Result<(), AuthorizationError> {
-        let draft = AuditEventDraft {
-            subject: AuditSubject::for_action(action),
-            correlation: AuditCorrelation::for_action(action),
-            body,
-        };
-        self.audit
-            .append(draft)
-            .map(|_| ())
-            .map_err(|_| AuthorizationError::Unavailable)
     }
 }
 
@@ -790,7 +792,12 @@ impl ModelTransport for HostModelTransport {
         if evaluation.policy_revision() != Some(revision) {
             return Err(ModelTransportError::Unavailable);
         }
-        self.audit_decision(&action, &evaluation)?;
+        let events = AuditEvents {
+            sink: self.audit.as_ref(),
+        };
+        events
+            .decision(&action, &evaluation)
+            .map_err(|_| ModelTransportError::Unavailable)?;
         let verified = match evaluation.decision() {
             PolicyDecision::RequireApproval => self
                 .approver
@@ -802,7 +809,9 @@ impl ModelTransport for HostModelTransport {
                 return Err(ModelTransportError::Unavailable)
             }
         };
-        self.audit_approval(&action, &verified)?;
+        events
+            .approval(&action, &verified)
+            .map_err(|_| ModelTransportError::Unavailable)?;
         let access =
             GrantAccess::new(&action, &evaluation).map_err(|_| ModelTransportError::Unavailable)?;
         let issuance =
@@ -811,7 +820,9 @@ impl ModelTransport for HostModelTransport {
             .grants
             .issue(&issuance)
             .map_err(|_| ModelTransportError::Unavailable)?;
-        self.audit_grant(&action, grant, &issuance)?;
+        events
+            .grant_issued(&action, grant, &issuance)
+            .map_err(|_| ModelTransportError::Unavailable)?;
         let response = self
             .proxy
             .execute_authorized(
@@ -822,88 +833,28 @@ impl ModelTransport for HostModelTransport {
                 &self.reference,
             )
             .await
-            .map_err(map_credential_error)?;
-        self.audit_event(
-            &action,
-            AuditEventBody::GrantUsed {
-                grant_id: grant,
-                use_number: 1,
-            },
-        )?;
-        match response.status() {
+            .map_err(|error| {
+                // 凭据代理失败时请求可能已到达目标；尽力写入失败结果，但不自动重试。
+                let _ = events.outcome(&action, "failed");
+                map_credential_error(error)
+            })?;
+        events
+            .grant_used(&action, grant)
+            .map_err(|_| ModelTransportError::Unavailable)?;
+        let result = match response.status() {
             200..=299 => Ok(response.body().to_vec()),
             401 | 403 => Err(ModelTransportError::CredentialUnavailable),
             _ => Err(ModelTransportError::Unavailable),
-        }
-    }
-}
-
-impl HostModelTransport {
-    fn audit_decision(
-        &self,
-        action: &PreparedAction,
-        evaluation: &PolicyEvaluation,
-    ) -> Result<(), ModelTransportError> {
-        let revision = evaluation
-            .policy_revision()
-            .ok_or(ModelTransportError::Unavailable)?;
-        self.audit_event(
-            action,
-            AuditEventBody::PolicyDecision {
-                decision: evaluation.decision(),
-                reason: evaluation.reason(),
-                policy_revision: revision,
-            },
-        )
-    }
-
-    fn audit_approval(
-        &self,
-        action: &PreparedAction,
-        verified: &VerifiedApproval,
-    ) -> Result<(), ModelTransportError> {
-        self.audit_event(
-            action,
-            AuditEventBody::ApprovalOutcome {
-                outcome: AuditApprovalOutcome::Approved,
-                evidence_id: Some(verified.evidence_id()),
-                expires_at: Some(verified.expires_at()),
-                max_uses: Some(verified.max_uses()),
-            },
-        )
-    }
-
-    fn audit_grant(
-        &self,
-        action: &PreparedAction,
-        grant: GrantId,
-        issuance: &GrantIssuance<'_>,
-    ) -> Result<(), ModelTransportError> {
-        self.audit_event(
-            action,
-            AuditEventBody::GrantIssued {
-                grant_id: grant,
-                evidence_id: issuance.evidence_id(),
-                expires_at: issuance.expires_at(),
-                max_uses: issuance.max_uses(),
-            },
-        )
-    }
-
-    fn audit_event(
-        &self,
-        action: &PreparedAction,
-        body: AuditEventBody,
-    ) -> Result<(), ModelTransportError> {
-        let draft = AuditEventDraft {
-            subject: AuditSubject::for_action(action),
-            correlation: AuditCorrelation::for_action(action),
-            body,
         };
-        self.audit
-            .append(draft)
-            .map(|_| ())
-            .map_err(|_| ModelTransportError::Unavailable)
+        let code = if result.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        };
+        events
+            .outcome(&action, code)
+            .map_err(|_| ModelTransportError::Unavailable)?;
+        result
     }
 }
 
