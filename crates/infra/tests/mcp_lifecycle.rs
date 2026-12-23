@@ -270,18 +270,18 @@ async fn connect_discovers_capabilities_with_origin_and_version() {
     ]);
     let manager = McpManager::new(Arc::clone(&factory) as Arc<dyn McpTransportFactory>, None);
     let config = stdio_config("alpha");
-    manager.add_server(config).await.unwrap();
+    manager.add_server(config).unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Configured)
     );
 
     manager.connect(&server_id("alpha")).await.unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Ready)
     );
-    let catalog = manager.server_catalog(&server_id("alpha")).await.unwrap();
+    let catalog = manager.server_catalog(&server_id("alpha")).unwrap();
     assert_eq!(catalog.server_name, "fake");
     assert_eq!(catalog.server_version, "1.2.3");
     assert_eq!(catalog.transport, "stdio");
@@ -313,7 +313,7 @@ async fn connect_discovers_capabilities_with_origin_and_version() {
             "prompts/list",
         ]
     );
-    let events = manager.take_events().await;
+    let events = manager.take_events();
     assert!(events.iter().any(|event| matches!(
         event,
         McpCatalogEvent::CatalogUpdated(catalog) if catalog.server_id == server_id("alpha")
@@ -337,24 +337,24 @@ async fn auth_failure_enters_needs_auth_without_leaking_the_secret() {
         "https://mcp.example/rpc",
         Some(credential_reference("https://mcp.example/rpc")),
     );
-    manager.add_server(config).await.unwrap();
+    manager.add_server(config).unwrap();
     let error = manager.connect(&server_id("secure")).await.unwrap_err();
     assert!(matches!(
         error,
         McpError::Transport(McpTransportError::Unauthorized)
     ));
     assert_eq!(
-        manager.state(&server_id("secure")).await,
+        manager.state(&server_id("secure")),
         Some(McpConnectionState::NeedsAuth)
     );
-    assert!(manager.server_catalog(&server_id("secure")).await.is_none());
+    assert!(manager.server_catalog(&server_id("secure")).is_none());
     assert_eq!(
         factory.credentials(),
         vec![Some(sentinel.as_bytes().to_vec())]
     );
     assert!(!format!("{error:?}").contains(sentinel));
     assert!(!error.to_string().contains(sentinel));
-    let events = manager.take_events().await;
+    let events = manager.take_events();
     assert!(!format!("{events:?}").contains(sentinel));
 
     // A missing credential also enters needs_auth and never reaches the factory.
@@ -370,14 +370,13 @@ async fn auth_failure_enters_needs_auth_without_leaking_the_secret() {
             "https://mcp.example/rpc",
             Some(credential_reference("https://mcp.example/rpc")),
         ))
-        .await
         .unwrap();
     assert!(matches!(
         manager2.connect(&server_id("secure")).await,
         Err(McpError::NeedsAuth)
     ));
     assert_eq!(
-        manager2.state(&server_id("secure")).await,
+        manager2.state(&server_id("secure")),
         Some(McpConnectionState::NeedsAuth)
     );
     assert_eq!(factory2.opened_count(), 0);
@@ -390,20 +389,20 @@ async fn reconnect_replaces_stale_capabilities_when_a_tool_is_removed() {
         Script::tools(&["echo"]),
     ]);
     let manager = McpManager::new(Arc::clone(&factory) as Arc<dyn McpTransportFactory>, None);
-    manager.add_server(stdio_config("alpha")).await.unwrap();
+    manager.add_server(stdio_config("alpha")).unwrap();
     manager.connect(&server_id("alpha")).await.unwrap();
-    let first = manager.server_catalog(&server_id("alpha")).await.unwrap();
+    let first = manager.server_catalog(&server_id("alpha")).unwrap();
     assert_eq!(first.capabilities.len(), 2);
 
     manager.reconnect(&server_id("alpha")).await.unwrap();
-    let second = manager.server_catalog(&server_id("alpha")).await.unwrap();
+    let second = manager.server_catalog(&server_id("alpha")).unwrap();
     assert_eq!(second.capabilities.len(), 1);
     assert_eq!(second.capabilities[0].name, "echo");
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Ready)
     );
-    let events = manager.take_events().await;
+    let events = manager.take_events();
     assert!(events
         .iter()
         .any(|event| matches!(event, McpCatalogEvent::CatalogCleared { .. })));
@@ -413,15 +412,15 @@ async fn reconnect_replaces_stale_capabilities_when_a_tool_is_removed() {
 async fn disconnect_and_removal_drop_catalog_and_close_transport() {
     let factory = ScriptedFactory::new(vec![Script::tools(&["echo"])]);
     let manager = McpManager::new(Arc::clone(&factory) as Arc<dyn McpTransportFactory>, None);
-    manager.add_server(stdio_config("alpha")).await.unwrap();
+    manager.add_server(stdio_config("alpha")).unwrap();
     manager.connect(&server_id("alpha")).await.unwrap();
     let transport = factory.last();
     manager.disconnect(&server_id("alpha")).await.unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Configured)
     );
-    assert!(manager.server_catalog(&server_id("alpha")).await.is_none());
+    assert!(manager.server_catalog(&server_id("alpha")).is_none());
     assert!(transport.closed());
 
     // No second script is available: the second connect fails, leaving no stale catalog.
@@ -429,16 +428,16 @@ async fn disconnect_and_removal_drop_catalog_and_close_transport() {
         manager.connect(&server_id("alpha")).await,
         Err(McpError::Transport(McpTransportError::Unavailable))
     ));
-    assert!(manager.server_catalog(&server_id("alpha")).await.is_none());
+    assert!(manager.server_catalog(&server_id("alpha")).is_none());
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Failed)
     );
 
     manager.remove_server(&server_id("alpha")).await.unwrap();
-    assert_eq!(manager.state(&server_id("alpha")).await, None);
-    assert!(manager.catalog().await.is_empty());
-    let events = manager.take_events().await;
+    assert_eq!(manager.state(&server_id("alpha")), None);
+    assert!(manager.catalog().is_empty());
+    let events = manager.take_events();
     assert!(events
         .iter()
         .any(|event| matches!(event, McpCatalogEvent::ServerRemoved { .. })));
@@ -454,9 +453,9 @@ async fn duplicate_and_invalid_server_identities_are_rejected() {
             McpConfigError::InvalidServerId
         );
     }
-    manager.add_server(stdio_config("alpha")).await.unwrap();
+    manager.add_server(stdio_config("alpha")).unwrap();
     assert!(matches!(
-        manager.add_server(stdio_config("alpha")).await,
+        manager.add_server(stdio_config("alpha")),
         Err(McpError::Config(McpConfigError::DuplicateServer))
     ));
     assert!(matches!(
@@ -471,9 +470,9 @@ async fn disabled_servers_stay_disabled_until_enabled() {
     let manager = McpManager::new(Arc::clone(&factory) as Arc<dyn McpTransportFactory>, None);
     let mut config = stdio_config("alpha");
     config.enabled = false;
-    manager.add_server(config).await.unwrap();
+    manager.add_server(config).unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Disabled)
     );
     assert!(matches!(
@@ -482,17 +481,17 @@ async fn disabled_servers_stay_disabled_until_enabled() {
     ));
     manager.enable(&server_id("alpha")).await.unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Configured)
     );
     manager.connect(&server_id("alpha")).await.unwrap();
     let transport = factory.last();
     manager.disable(&server_id("alpha")).await.unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Disabled)
     );
-    assert!(manager.server_catalog(&server_id("alpha")).await.is_none());
+    assert!(manager.server_catalog(&server_id("alpha")).is_none());
     assert!(transport.closed());
     assert!(matches!(
         manager.connect(&server_id("alpha")).await,
@@ -516,7 +515,6 @@ async fn credential_change_closes_the_connection_and_allows_a_fresh_connect() {
             "https://mcp.example/rpc",
             Some(reference),
         ))
-        .await
         .unwrap();
     manager.connect(&server_id("secure")).await.unwrap();
     let first_transport = factory.last();
@@ -529,16 +527,16 @@ async fn credential_change_closes_the_connection_and_allows_a_fresh_connect() {
         vec![server_id("secure")]
     );
     assert_eq!(
-        manager.state(&server_id("secure")).await,
+        manager.state(&server_id("secure")),
         Some(McpConnectionState::Configured)
     );
-    assert!(manager.server_catalog(&server_id("secure")).await.is_none());
+    assert!(manager.server_catalog(&server_id("secure")).is_none());
     assert!(first_transport.closed());
 
     secrets.set(Ok(b"second-token"));
     manager.connect(&server_id("secure")).await.unwrap();
     assert_eq!(
-        manager.state(&server_id("secure")).await,
+        manager.state(&server_id("secure")),
         Some(McpConnectionState::Ready)
     );
     let credentials = factory.credentials();
@@ -555,19 +553,19 @@ async fn transport_failures_set_failed_and_a_later_connect_recovers() {
         .unwrap()
         .push_back(McpTransportError::Unavailable);
     let manager = McpManager::new(Arc::clone(&factory) as Arc<dyn McpTransportFactory>, None);
-    manager.add_server(stdio_config("alpha")).await.unwrap();
+    manager.add_server(stdio_config("alpha")).unwrap();
     assert!(matches!(
         manager.connect(&server_id("alpha")).await,
         Err(McpError::Transport(McpTransportError::Unavailable))
     ));
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Failed)
     );
-    assert!(manager.server_catalog(&server_id("alpha")).await.is_none());
+    assert!(manager.server_catalog(&server_id("alpha")).is_none());
     manager.connect(&server_id("alpha")).await.unwrap();
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Ready)
     );
 }
@@ -583,38 +581,38 @@ async fn malformed_tool_catalog_is_a_protocol_failure() {
         open_error: None,
     }]);
     let manager = McpManager::new(factory as Arc<dyn McpTransportFactory>, None);
-    manager.add_server(stdio_config("alpha")).await.unwrap();
+    manager.add_server(stdio_config("alpha")).unwrap();
     assert!(matches!(
         manager.connect(&server_id("alpha")).await,
         Err(McpError::Transport(McpTransportError::Protocol))
     ));
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Failed)
     );
-    assert!(manager.server_catalog(&server_id("alpha")).await.is_none());
+    assert!(manager.server_catalog(&server_id("alpha")).is_none());
 }
 
 #[tokio::test]
 async fn shutdown_closes_every_connection_and_clears_catalogs() {
     let factory = ScriptedFactory::new(vec![Script::tools(&["echo"]), Script::tools(&["calc"])]);
     let manager = McpManager::new(Arc::clone(&factory) as Arc<dyn McpTransportFactory>, None);
-    manager.add_server(stdio_config("alpha")).await.unwrap();
-    manager.add_server(stdio_config("beta")).await.unwrap();
+    manager.add_server(stdio_config("alpha")).unwrap();
+    manager.add_server(stdio_config("beta")).unwrap();
     manager.connect(&server_id("alpha")).await.unwrap();
     manager.connect(&server_id("beta")).await.unwrap();
     let opened = factory.opened.lock().unwrap().clone();
     assert_eq!(opened.len(), 2);
     manager.shutdown().await;
     assert_eq!(
-        manager.state(&server_id("alpha")).await,
+        manager.state(&server_id("alpha")),
         Some(McpConnectionState::Configured)
     );
     assert_eq!(
-        manager.state(&server_id("beta")).await,
+        manager.state(&server_id("beta")),
         Some(McpConnectionState::Configured)
     );
-    assert!(manager.catalog().await.is_empty());
+    assert!(manager.catalog().is_empty());
     assert!(opened.iter().all(|transport| transport.closed()));
 }
 
@@ -625,7 +623,7 @@ async fn configuration_validation_rejects_bad_timeouts_and_credential_targets() 
     let mut zero = stdio_config("alpha");
     zero.request_timeout = Duration::ZERO;
     assert!(matches!(
-        manager.add_server(zero).await,
+        manager.add_server(zero),
         Err(McpError::Config(McpConfigError::InvalidTimeout))
     ));
     let mismatched = http_config(
@@ -634,7 +632,7 @@ async fn configuration_validation_rejects_bad_timeouts_and_credential_targets() 
         Some(credential_reference("https://other.example/rpc")),
     );
     assert!(matches!(
-        manager.add_server(mismatched).await,
+        manager.add_server(mismatched),
         Err(McpError::Config(McpConfigError::CredentialMismatch))
     ));
 }

@@ -58,6 +58,7 @@ dependencies = [
  "tokio",
  "uuid",
  "wat",
+ "zeroize",
 ]
 
 [[package]]

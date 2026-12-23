@@ -53,7 +53,17 @@ HTTP and stdio clients; `McpTransportFactory` builds them per configuration.
 - `InfraMcpTransportFactory` builds either adapter from `McpServerConfig`; HTTP tests inject a fake
   `McpHttpClient`, stdio tests use in-memory duplex streams (spawn failure covered separately).
 
+## Host exposure
+
+`HostConfig.mcp` (`McpSetup`) carries configured servers plus optional transport factory and
+secret store; `open` registers the servers without connecting (Configured/Disabled). The host
+exposes `mcp_state`, `mcp_catalogs`, `mcp_take_events` (sync) and `mcp_connect`, `mcp_disconnect`,
+`mcp_reconnect`, `mcp_disable`, `mcp_enable`, `mcp_remove`, `mcp_credential_changed`, `mcp_shutdown`
+(async); `McpError` maps to `HostError::Mcp`. The registry lock no longer crosses awaits, so
+registration and catalog reads are synchronous while lifecycle operations remain async.
+
 ## Not yet implemented
 
-- Application/host exposure of server status, tool registration (#39), and resource/prompt/Skill
-  exposure (#40); grant invalidation on catalog removal is wired with #39.
+- Application-level binding of server status and catalog entries to the current Agent context;
+  tool registration (#39) and resource/prompt/Skill exposure (#40); grant invalidation on catalog
+  removal is wired with #39. The desktop shell does not expose MCP IPC/configuration yet.

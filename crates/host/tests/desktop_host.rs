@@ -28,10 +28,14 @@ use agent_core::security::PreparedAction;
 use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_core::skill::SkillScope;
 use agent_host::{
-    ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, ModelCredential,
+    ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, McpSetup, ModelCredential,
     WasmToolSetup,
 };
 use agent_infra::audit::SqliteAuditLog;
+use agent_infra::mcp::{
+    McpCatalogEvent, McpConnectionState, McpServerConfig, McpServerId, McpTransport,
+    McpTransportConfig, McpTransportError, McpTransportFactory,
+};
 use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest, PluginRuntime};
 use async_trait::async_trait;
 use chrono::TimeDelta;
@@ -245,6 +249,7 @@ fn host_config(
         model_credential: None,
         wasm_tools: Vec::new(),
         http_transport: None,
+        mcp: Default::default(),
     }
 }
 
@@ -917,4 +922,112 @@ impl HttpTransport for FakeTransport {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.response.clone())
     }
+}
+
+struct HostMcpTransport;
+
+#[async_trait]
+impl McpTransport for HostMcpTransport {
+    async fn request(
+        &self,
+        method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, McpTransportError> {
+        match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "host-fake", "version": "0.1"}
+            })),
+            "tools/list" => Ok(json!({
+                "tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]
+            })),
+            _ => Err(McpTransportError::Protocol),
+        }
+    }
+
+    async fn notify(
+        &self,
+        _method: &str,
+        _params: serde_json::Value,
+    ) -> Result<(), McpTransportError> {
+        Ok(())
+    }
+
+    async fn close(&self) {}
+}
+
+struct HostMcpFactory;
+
+#[async_trait]
+impl McpTransportFactory for HostMcpFactory {
+    async fn open(
+        &self,
+        _config: &McpServerConfig,
+        _credential: Option<zeroize::Zeroizing<Vec<u8>>>,
+    ) -> Result<std::sync::Arc<dyn McpTransport>, McpTransportError> {
+        Ok(std::sync::Arc::new(HostMcpTransport))
+    }
+}
+
+#[tokio::test]
+async fn mcp_servers_are_configured_and_exposed_through_the_host() {
+    let directory = TempDirectory::new("mcp-host");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    let server = McpServerConfig::new(
+        McpServerId::try_from("alpha").unwrap(),
+        McpTransportConfig::Stdio {
+            program: "/bin/echo".into(),
+            args: Vec::new(),
+            env: Default::default(),
+        },
+    );
+    config.mcp = McpSetup {
+        servers: vec![server],
+        transport: Some(std::sync::Arc::new(HostMcpFactory)),
+        secrets: None,
+    };
+    let provider = ScriptedProvider::scripted(vec![Ok(text_response("unused"))]);
+    let host = open_host(config, provider, &clock);
+    let id = McpServerId::try_from("alpha").unwrap();
+    assert_eq!(host.mcp_state(&id), Some(McpConnectionState::Configured));
+    assert!(host.mcp_catalogs().is_empty());
+
+    host.mcp_connect(&id).await.unwrap();
+    assert_eq!(host.mcp_state(&id), Some(McpConnectionState::Ready));
+    let catalogs = host.mcp_catalogs();
+    assert_eq!(catalogs.len(), 1);
+    assert_eq!(catalogs[0].server_name, "host-fake");
+    assert_eq!(catalogs[0].capabilities[0].name, "echo");
+    let events = host.mcp_take_events();
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, McpCatalogEvent::CatalogUpdated(_))));
+
+    let missing = McpServerId::try_from("missing").unwrap();
+    assert!(matches!(
+        host.mcp_connect(&missing).await,
+        Err(HostError::Mcp(_))
+    ));
+
+    host.mcp_disconnect(&id).await.unwrap();
+    assert_eq!(host.mcp_state(&id), Some(McpConnectionState::Configured));
+    assert!(host.mcp_catalogs().is_empty());
+
+    host.mcp_connect(&id).await.unwrap();
+    host.mcp_disable(&id).await.unwrap();
+    assert_eq!(host.mcp_state(&id), Some(McpConnectionState::Disabled));
+    assert!(host.mcp_catalogs().is_empty());
+    assert!(matches!(
+        host.mcp_connect(&id).await,
+        Err(HostError::Mcp(agent_infra::mcp::McpError::Disabled))
+    ));
+    host.mcp_enable(&id).await.unwrap();
+    assert_eq!(host.mcp_state(&id), Some(McpConnectionState::Configured));
+
+    host.mcp_remove(&id).await.unwrap();
+    assert_eq!(host.mcp_state(&id), None);
+    host.mcp_shutdown().await;
 }

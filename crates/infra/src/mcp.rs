@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_core::credentials::CredentialReference;
@@ -15,7 +15,6 @@ use agent_core::security::HttpsEndpoint;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use thiserror::Error;
-use tokio::sync::Mutex;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -282,9 +281,13 @@ impl McpManager {
         }
     }
 
-    pub async fn add_server(&self, config: McpServerConfig) -> Result<(), McpError> {
+    fn lock_registry(&self) -> Result<std::sync::MutexGuard<'_, Registry>, McpError> {
+        self.registry.lock().map_err(|_| McpError::Unavailable)
+    }
+
+    pub fn add_server(&self, config: McpServerConfig) -> Result<(), McpError> {
         config.validate()?;
-        let mut registry = self.registry.lock().await;
+        let mut registry = self.lock_registry()?;
         if registry.servers.contains_key(&config.id) {
             return Err(McpConfigError::DuplicateServer.into());
         }
@@ -310,42 +313,43 @@ impl McpManager {
         Ok(())
     }
 
-    pub async fn state(&self, id: &McpServerId) -> Option<McpConnectionState> {
-        self.registry
-            .lock()
-            .await
-            .servers
-            .get(id)
-            .map(|entry| entry.state)
+    pub fn state(&self, id: &McpServerId) -> Option<McpConnectionState> {
+        self.lock_registry()
+            .ok()
+            .and_then(|registry| registry.servers.get(id).map(|entry| entry.state))
     }
 
-    pub async fn catalog(&self) -> Vec<McpServerCatalog> {
-        self.registry
-            .lock()
-            .await
-            .servers
-            .values()
-            .filter_map(|entry| entry.catalog.clone())
-            .collect()
+    pub fn catalog(&self) -> Vec<McpServerCatalog> {
+        self.lock_registry()
+            .map(|registry| {
+                registry
+                    .servers
+                    .values()
+                    .filter_map(|entry| entry.catalog.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
-    pub async fn server_catalog(&self, id: &McpServerId) -> Option<McpServerCatalog> {
-        self.registry
-            .lock()
-            .await
-            .servers
-            .get(id)
-            .and_then(|entry| entry.catalog.clone())
+    pub fn server_catalog(&self, id: &McpServerId) -> Option<McpServerCatalog> {
+        self.lock_registry().ok().and_then(|registry| {
+            registry
+                .servers
+                .get(id)
+                .and_then(|entry| entry.catalog.clone())
+        })
     }
 
     /// Drains lifecycle/catalog events for the host or UI.
-    pub async fn take_events(&self) -> Vec<McpCatalogEvent> {
-        std::mem::take(&mut self.registry.lock().await.events)
+    pub fn take_events(&self) -> Vec<McpCatalogEvent> {
+        self.lock_registry()
+            .map(|mut registry| std::mem::take(&mut registry.events))
+            .unwrap_or_default()
     }
 
     pub async fn connect(&self, id: &McpServerId) -> Result<(), McpError> {
         let (config, transport) = {
-            let mut registry = self.registry.lock().await;
+            let mut registry = self.lock_registry()?;
             let entry = registry.servers.get_mut(id).ok_or(McpError::NotFound)?;
             if entry.state == McpConnectionState::Disabled {
                 return Err(McpError::Disabled);
@@ -426,32 +430,43 @@ impl McpManager {
             transport: config.transport.kind(),
             capabilities,
         };
-        let mut registry = self.registry.lock().await;
-        let Some(entry) = registry.servers.get_mut(id) else {
-            drop(registry);
-            transport.close().await;
-            return Err(McpError::NotFound);
+        let installed = {
+            let mut registry = self.lock_registry()?;
+            match registry.servers.get_mut(id) {
+                Some(entry) if entry.state == McpConnectionState::Connecting => {
+                    entry.transport = Some(Arc::clone(&transport));
+                    entry.state = McpConnectionState::Ready;
+                    entry.catalog = Some(catalog.clone());
+                    registry.events.push(McpCatalogEvent::StateChanged {
+                        server_id: id.clone(),
+                        state: McpConnectionState::Ready,
+                    });
+                    registry
+                        .events
+                        .push(McpCatalogEvent::CatalogUpdated(catalog));
+                    Some(true)
+                }
+                Some(_) => Some(false),
+                None => None,
+            }
         };
-        if entry.state != McpConnectionState::Connecting {
-            drop(registry);
-            transport.close().await;
-            return Err(McpError::Unavailable);
+        match installed {
+            Some(true) => Ok(()),
+            Some(false) => {
+                transport.close().await;
+                Err(McpError::Unavailable)
+            }
+            None => {
+                transport.close().await;
+                Err(McpError::NotFound)
+            }
         }
-        entry.transport = Some(transport);
-        entry.state = McpConnectionState::Ready;
-        entry.catalog = Some(catalog.clone());
-        registry.events.push(McpCatalogEvent::StateChanged {
-            server_id: id.clone(),
-            state: McpConnectionState::Ready,
-        });
-        registry
-            .events
-            .push(McpCatalogEvent::CatalogUpdated(catalog));
-        Ok(())
     }
 
     async fn fail_connect(&self, id: &McpServerId, state: McpConnectionState) {
-        let mut registry = self.registry.lock().await;
+        let Ok(mut registry) = self.lock_registry() else {
+            return;
+        };
         if let Some(entry) = registry.servers.get_mut(id) {
             if entry.state != McpConnectionState::Disabled {
                 entry.state = state;
@@ -643,7 +658,7 @@ impl McpManager {
 
     pub async fn disconnect(&self, id: &McpServerId) -> Result<(), McpError> {
         let transport = {
-            let mut registry = self.registry.lock().await;
+            let mut registry = self.lock_registry()?;
             let entry = registry.servers.get_mut(id).ok_or(McpError::NotFound)?;
             if entry.state == McpConnectionState::Disabled {
                 return Err(McpError::Disabled);
@@ -668,7 +683,7 @@ impl McpManager {
 
     /// Re-resolves the credential and rediscovers capabilities, dropping stale entries.
     pub async fn reconnect(&self, id: &McpServerId) -> Result<(), McpError> {
-        if self.state(id).await == Some(McpConnectionState::Ready) {
+        if self.state(id) == Some(McpConnectionState::Ready) {
             self.disconnect(id).await?;
         }
         self.connect(id).await
@@ -679,7 +694,9 @@ impl McpManager {
         let mut affected = Vec::new();
         let mut transports = Vec::new();
         {
-            let mut registry = self.registry.lock().await;
+            let Ok(mut registry) = self.lock_registry() else {
+                return affected;
+            };
             let mut events = Vec::new();
             for (id, entry) in registry.servers.iter_mut() {
                 let uses_credential = entry
@@ -719,7 +736,7 @@ impl McpManager {
 
     pub async fn disable(&self, id: &McpServerId) -> Result<(), McpError> {
         let transport = {
-            let mut registry = self.registry.lock().await;
+            let mut registry = self.lock_registry()?;
             let entry = registry.servers.get_mut(id).ok_or(McpError::NotFound)?;
             entry.state = McpConnectionState::Disabled;
             let transport = entry.transport.take();
@@ -741,7 +758,7 @@ impl McpManager {
     }
 
     pub async fn enable(&self, id: &McpServerId) -> Result<(), McpError> {
-        let mut registry = self.registry.lock().await;
+        let mut registry = self.lock_registry()?;
         let entry = registry.servers.get_mut(id).ok_or(McpError::NotFound)?;
         if entry.state == McpConnectionState::Disabled {
             entry.state = McpConnectionState::Configured;
@@ -756,7 +773,7 @@ impl McpManager {
     /// Removes a server, closes its transport and clears its catalog.
     pub async fn remove_server(&self, id: &McpServerId) -> Result<(), McpError> {
         let transport = {
-            let mut registry = self.registry.lock().await;
+            let mut registry = self.lock_registry()?;
             let entry = registry.servers.remove(id).ok_or(McpError::NotFound)?;
             registry.events.push(McpCatalogEvent::ServerRemoved {
                 server_id: id.clone(),
@@ -773,7 +790,9 @@ impl McpManager {
     pub async fn shutdown(&self) {
         let mut transports = Vec::new();
         {
-            let mut registry = self.registry.lock().await;
+            let Ok(mut registry) = self.lock_registry() else {
+                return;
+            };
             let mut events = Vec::new();
             for (id, entry) in registry.servers.iter_mut() {
                 if let Some(transport) = entry.transport.take() {

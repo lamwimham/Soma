@@ -42,8 +42,14 @@ use agent_core::security::{
 };
 use agent_core::skill::{SkillMetadata, SkillScope};
 use agent_infra::audit::SqliteAuditLog;
+use agent_infra::credentials::CredentialSecretStore;
 use agent_infra::grants::SqliteGrantStore;
 use agent_infra::local::SqliteAgentStore;
+use agent_infra::mcp::{
+    McpCatalogEvent, McpConnectionState, McpError, McpManager, McpServerCatalog, McpServerConfig,
+    McpServerId, McpTransportFactory,
+};
+use agent_infra::mcp_transport::InfraMcpTransportFactory;
 use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
 use agent_infra::wasm::{normalize_output, WasmError, WasmLimits, WasmModule};
 use agent_plugin_sdk::manifest::PluginManifest;
@@ -76,6 +82,8 @@ pub enum HostError {
     PolicyUnavailable,
     #[error("the host configuration is invalid")]
     InvalidConfig,
+    #[error(transparent)]
+    Mcp(#[from] McpError),
 }
 
 /// 可信审批端口。桌面宿主用平台 verifier 与界面实现；测试用本地 fake 实现。
@@ -91,6 +99,14 @@ pub trait ActionApprover: Send + Sync {
         lifetime: chrono::TimeDelta,
         max_uses: u8,
     ) -> Result<VerifiedApproval, ApprovalError>;
+}
+
+/// MCP 配置与传输/密钥来源。未注入传输时使用内置 HTTP/stdio 工厂；默认不连接任何服务器。
+#[derive(Default)]
+pub struct McpSetup {
+    pub servers: Vec<McpServerConfig>,
+    pub transport: Option<Arc<dyn McpTransportFactory>>,
+    pub secrets: Option<Arc<dyn CredentialSecretStore>>,
 }
 
 /// 宿主的本地配置。每个数据库使用独立文件；技能根由宿主显式给出。
@@ -114,6 +130,8 @@ pub struct HostConfig {
     pub wasm_tools: Vec<WasmToolSetup>,
     /// 网络工具使用的宿主传输；含 destination 的 Wasm 工具需要它。
     pub http_transport: Option<Arc<dyn HttpTransport>>,
+    /// 已配置的 MCP 服务器与连接依赖。
+    pub mcp: McpSetup,
 }
 
 /// 生产 HTTPS 传输：禁止重定向、仅 TLS、请求超时由调用方给定。
@@ -202,6 +220,7 @@ pub struct DesktopHost {
     approver: Arc<dyn ActionApprover>,
     tools: ToolRegistry,
     wasm_plugins: HashMap<String, WasmPluginPolicy>,
+    mcp: Arc<McpManager>,
 }
 
 struct WasmPluginPolicy {
@@ -237,6 +256,16 @@ impl DesktopHost {
             .activate_policy(policy.revision().ok_or(HostError::PolicyUnavailable)?)
             .map_err(|_| HostError::PolicyUnavailable)?;
         let skills = SkillCatalog::discover(config.skill_roots.clone())?;
+        let mcp_factory: Arc<dyn McpTransportFactory> = match config.mcp.transport.clone() {
+            Some(factory) => factory,
+            None => {
+                Arc::new(InfraMcpTransportFactory::new().map_err(|_| HostError::InvalidConfig)?)
+            }
+        };
+        let mcp = Arc::new(McpManager::new(mcp_factory, config.mcp.secrets.clone()));
+        for server in &config.mcp.servers {
+            mcp.add_server(server.clone())?;
+        }
         let approver = Arc::clone(&config.approver);
         let provider = match provider {
             Some(provider) => provider,
@@ -317,6 +346,7 @@ impl DesktopHost {
             approver,
             tools,
             wasm_plugins,
+            mcp,
         })
     }
 
@@ -368,6 +398,55 @@ impl DesktopHost {
                 cancellation,
             )
             .await?)
+    }
+
+    /// 已配置 MCP 服务器的当前状态；未配置的 id 返回 None。
+    pub fn mcp_state(&self, id: &McpServerId) -> Option<McpConnectionState> {
+        self.mcp.state(id)
+    }
+
+    /// 所有 ready 服务器的目录（含来源与协议版本）。
+    pub fn mcp_catalogs(&self) -> Vec<McpServerCatalog> {
+        self.mcp.catalog()
+    }
+
+    /// 取出待处理的生命周期/目录事件。
+    pub fn mcp_take_events(&self) -> Vec<McpCatalogEvent> {
+        self.mcp.take_events()
+    }
+
+    pub async fn mcp_connect(&self, id: &McpServerId) -> Result<(), HostError> {
+        Ok(self.mcp.connect(id).await?)
+    }
+
+    pub async fn mcp_disconnect(&self, id: &McpServerId) -> Result<(), HostError> {
+        Ok(self.mcp.disconnect(id).await?)
+    }
+
+    pub async fn mcp_reconnect(&self, id: &McpServerId) -> Result<(), HostError> {
+        Ok(self.mcp.reconnect(id).await?)
+    }
+
+    pub async fn mcp_disable(&self, id: &McpServerId) -> Result<(), HostError> {
+        Ok(self.mcp.disable(id).await?)
+    }
+
+    pub async fn mcp_enable(&self, id: &McpServerId) -> Result<(), HostError> {
+        Ok(self.mcp.enable(id).await?)
+    }
+
+    pub async fn mcp_remove(&self, id: &McpServerId) -> Result<(), HostError> {
+        Ok(self.mcp.remove_server(id).await?)
+    }
+
+    /// 凭据变更后关闭受影响连接并清理目录，返回受影响的服务器。
+    pub async fn mcp_credential_changed(&self, credential_id: Uuid) -> Vec<McpServerId> {
+        self.mcp.credential_changed(credential_id).await
+    }
+
+    /// 关闭全部 MCP 连接并清理目录（应用关闭时调用）。
+    pub async fn mcp_shutdown(&self) {
+        self.mcp.shutdown().await;
     }
 
     pub async fn history(

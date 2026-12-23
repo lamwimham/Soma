@@ -182,11 +182,11 @@ async fn http_transport_connects_with_auth_session_and_discovers_tools() {
         factory as Arc<dyn McpTransportFactory>,
         Some(secrets as Arc<dyn CredentialSecretStore>),
     );
-    manager.add_server(http_config(true)).await.unwrap();
+    manager.add_server(http_config(true)).unwrap();
     let id = McpServerId::try_from("remote").unwrap();
     manager.connect(&id).await.unwrap();
-    assert_eq!(manager.state(&id).await, Some(McpConnectionState::Ready));
-    let catalog = manager.server_catalog(&id).await.unwrap();
+    assert_eq!(manager.state(&id), Some(McpConnectionState::Ready));
+    let catalog = manager.server_catalog(&id).unwrap();
     assert_eq!(catalog.server_name, "http-fake");
     assert_eq!(catalog.server_version, "9.9");
     assert_eq!(catalog.transport, "http");
@@ -220,7 +220,7 @@ async fn http_transport_connects_with_auth_session_and_discovers_tools() {
     assert_eq!(requests[2].body["method"], "tools/list");
     assert_eq!(requests[2].header("Mcp-Session-Id"), Some("session-1"));
 
-    let events = manager.take_events().await;
+    let events = manager.take_events();
     assert!(!format!("{catalog:?}").contains(sentinel));
     assert!(!format!("{events:?}").contains(sentinel));
 }
@@ -236,17 +236,14 @@ async fn http_401_enters_needs_auth_without_leaking_the_credential() {
         )) as Arc<dyn McpTransportFactory>,
         Some(secrets as Arc<dyn CredentialSecretStore>),
     );
-    manager.add_server(http_config(true)).await.unwrap();
+    manager.add_server(http_config(true)).unwrap();
     let id = McpServerId::try_from("remote").unwrap();
     let error = manager.connect(&id).await.unwrap_err();
     assert!(matches!(
         error,
         agent_infra::mcp::McpError::Transport(McpTransportError::Unauthorized)
     ));
-    assert_eq!(
-        manager.state(&id).await,
-        Some(McpConnectionState::NeedsAuth)
-    );
+    assert_eq!(manager.state(&id), Some(McpConnectionState::NeedsAuth));
     assert!(!format!("{error:?}").contains(sentinel));
     assert!(!error.to_string().contains(sentinel));
     let requests = fake.requests();

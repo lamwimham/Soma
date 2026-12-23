@@ -193,6 +193,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         http_transport: Some(std::sync::Arc::new(
             agent_host::ReqwestHttpTransport::new()?,
         )),
+        mcp: Default::default(),
     };
     let host = DesktopHost::open(config, provider, clock)?;
     app.manage(AppState {
