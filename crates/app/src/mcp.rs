@@ -4,7 +4,9 @@
 //! management stay in `agent-infra` and are surfaced by the host.
 
 use agent_core::identity::AgentDid;
-use agent_core::mcp::{McpCapability, McpConnectionState, McpServerCatalog, McpServerId};
+use agent_core::mcp::{
+    McpCapability, McpCapabilityKind, McpConnectionState, McpServerCatalog, McpServerId,
+};
 
 /// One configured server as seen from the current Agent context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,4 +137,84 @@ fn stable_hash(server_id: &str, tool: &str) -> String {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     format!("{hash:08x}")
+}
+
+/// 只读资源引用：与可执行工具、prompt、远端 Skill 保持独立类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpResourceRef {
+    pub server_id: McpServerId,
+    pub server_name: String,
+    pub server_version: String,
+    pub uri: String,
+    pub description: String,
+}
+
+/// 可取得的 prompt 引用，同样记录服务器来源与版本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPromptRef {
+    pub server_id: McpServerId,
+    pub server_name: String,
+    pub server_version: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// 远端 Skill 引用；内容按需加载，当前只暴露目录中实际广告的条目及来源版本。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpRemoteSkillRef {
+    pub server_id: McpServerId,
+    pub server_name: String,
+    pub server_version: String,
+    pub name: String,
+    pub description: String,
+}
+
+impl AgentMcpContext {
+    fn capability_refs(
+        &self,
+        kind: McpCapabilityKind,
+    ) -> impl Iterator<Item = (&McpServerCatalog, &McpCapability)> {
+        self.ready_servers()
+            .filter_map(|server| server.catalog.as_ref())
+            .flat_map(move |catalog| {
+                catalog
+                    .capabilities
+                    .iter()
+                    .filter(move |capability| capability.kind == kind)
+                    .map(move |capability| (catalog, capability))
+            })
+    }
+
+    pub fn resources(&self) -> impl Iterator<Item = McpResourceRef> + '_ {
+        self.capability_refs(McpCapabilityKind::Resource)
+            .map(|(catalog, capability)| McpResourceRef {
+                server_id: catalog.server_id.clone(),
+                server_name: catalog.server_name.clone(),
+                server_version: catalog.server_version.clone(),
+                uri: capability.name.clone(),
+                description: capability.description.clone(),
+            })
+    }
+
+    pub fn prompts(&self) -> impl Iterator<Item = McpPromptRef> + '_ {
+        self.capability_refs(McpCapabilityKind::Prompt)
+            .map(|(catalog, capability)| McpPromptRef {
+                server_id: catalog.server_id.clone(),
+                server_name: catalog.server_name.clone(),
+                server_version: catalog.server_version.clone(),
+                name: capability.name.clone(),
+                description: capability.description.clone(),
+            })
+    }
+
+    pub fn remote_skills(&self) -> impl Iterator<Item = McpRemoteSkillRef> + '_ {
+        self.capability_refs(McpCapabilityKind::Skill)
+            .map(|(catalog, capability)| McpRemoteSkillRef {
+                server_id: catalog.server_id.clone(),
+                server_name: catalog.server_name.clone(),
+                server_version: catalog.server_version.clone(),
+                name: capability.name.clone(),
+                description: capability.description.clone(),
+            })
+    }
 }

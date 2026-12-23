@@ -1,4 +1,5 @@
 use agent_app::mcp::{AgentMcpContext, McpServerStatus};
+use agent_app::mcp::{McpPromptRef, McpRemoteSkillRef, McpResourceRef};
 use agent_core::identity::AgentDid;
 use agent_core::mcp::{
     McpCapability, McpCapabilityKind, McpConnectionState, McpServerCatalog, McpServerId,
@@ -74,4 +75,68 @@ fn empty_context_has_no_ready_servers() {
     let context = AgentMcpContext::new(did(), Vec::new());
     assert_eq!(context.ready_servers().count(), 0);
     assert_eq!(context.ready_capabilities().count(), 0);
+}
+
+#[test]
+fn resources_prompts_and_remote_skills_are_separate_sourced_interfaces() {
+    let capability = |kind, name: &str| McpCapability {
+        server_id: server_id("alpha"),
+        kind,
+        name: name.to_owned(),
+        description: "desc".to_owned(),
+        input_schema: None,
+    };
+    let context = AgentMcpContext::new(
+        did(),
+        vec![McpServerStatus {
+            server_id: server_id("alpha"),
+            state: McpConnectionState::Ready,
+            catalog: Some(McpServerCatalog {
+                server_id: server_id("alpha"),
+                server_name: "alpha-server".to_owned(),
+                server_version: "2.3".to_owned(),
+                transport: "stdio",
+                capabilities: vec![
+                    capability(McpCapabilityKind::Tool, "echo"),
+                    capability(McpCapabilityKind::Resource, "doc://guide"),
+                    capability(McpCapabilityKind::Prompt, "summarize"),
+                    capability(McpCapabilityKind::Skill, "notes"),
+                ],
+            }),
+        }],
+    );
+    let resources = context.resources().collect::<Vec<_>>();
+    assert_eq!(
+        resources,
+        vec![McpResourceRef {
+            server_id: server_id("alpha"),
+            server_name: "alpha-server".to_owned(),
+            server_version: "2.3".to_owned(),
+            uri: "doc://guide".to_owned(),
+            description: "desc".to_owned(),
+        }]
+    );
+    let prompts = context.prompts().collect::<Vec<_>>();
+    assert_eq!(
+        prompts,
+        vec![McpPromptRef {
+            server_id: server_id("alpha"),
+            server_name: "alpha-server".to_owned(),
+            server_version: "2.3".to_owned(),
+            name: "summarize".to_owned(),
+            description: "desc".to_owned(),
+        }]
+    );
+    let skills = context.remote_skills().collect::<Vec<_>>();
+    assert_eq!(
+        skills,
+        vec![McpRemoteSkillRef {
+            server_id: server_id("alpha"),
+            server_name: "alpha-server".to_owned(),
+            server_version: "2.3".to_owned(),
+            name: "notes".to_owned(),
+            description: "desc".to_owned(),
+        }]
+    );
+    assert_eq!(context.ready_capabilities().count(), 4);
 }

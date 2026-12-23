@@ -112,7 +112,30 @@ tool results, errors or audit), policy denial without any server call, and disco
 tool from the model catalog. MCP grants are consumed atomically during authorization, so no stale
 MCP grant survives a catalog change; there is no retained MCP grant to revoke.
 
+## Sourced resources, prompts and remote Skills (#40 slice)
+
+Capabilities advertised by a ready server stay distinct from executable tools: `read_resource`
+only accepts a URI present in the current catalog, calls `resources/read`, and returns bounded,
+credential-redacted items (text, binary metadata, unsupported markers); `get_prompt` requires an
+object argument map, calls `prompts/get`, and returns bounded, redacted text messages. Unknown or
+unadvertised capabilities fail closed before any transport request; malformed replies, transport
+failures and timeouts clear the server catalog and move it to failed/needs_auth. `AgentMcpContext`
+exposes separate `resources()`, `prompts()` and `remote_skills()` views carrying server id, name and
+version for UI/audit references; none of these paths change the tool inventory or permission policy.
+Remote Skills are manifests advertised through the optional `skills/list` capability:
+each manifest requires a name, version, hex digest and an optional list of listed files
+(relative paths only; duplicates, absolute paths and `..` are rejected). `load_remote_skill` calls
+`skills/get` on demand, verifies name/version/digest and the file list against the manifest, and
+returns bounded, credential-redacted instructions; results are cached per server and dropped on
+every disconnect, failure, credential change, reconnect or shutdown. `read_remote_skill_file`
+accepts only paths listed in that server's current manifest (unlisted paths fail before any
+transport request), verifies the returned path and digest when the manifest provides one, and
+returns bounded, redacted text. Mismatched versions, digests or file sets fail closed and clear the
+server catalog, so a changed source cannot retain old content or approvals. Tests cover on-demand
+loading and caching, per-server isolation, unlisted paths, digest mismatch, and version changes
+(`crates/infra/tests/mcp_skills.rs`).
+
 ## Not yet implemented
 
-- Resource/prompt/Skill exposure (#40); desktop MCP IPC/configuration and a settings UI. The
-  developer shell still starts with no configured MCP servers by default.
+- Remote Skill loading with file/digest validation and version invalidation; desktop MCP IPC and a
+  settings UI. The developer shell still starts with no configured MCP servers by default.
