@@ -112,7 +112,19 @@ tool results, errors or audit), policy denial without any server call, and disco
 tool from the model catalog. MCP grants are consumed atomically during authorization, so no stale
 MCP grant survives a catalog change; there is no retained MCP grant to revoke.
 
+## Sourced resources, prompts and remote Skills (#40 slice)
+
+Capabilities advertised by a ready server stay distinct from executable tools: `read_resource`
+only accepts a URI present in the current catalog, calls `resources/read`, and returns bounded,
+credential-redacted items (text, binary metadata, unsupported markers); `get_prompt` requires an
+object argument map, calls `prompts/get`, and returns bounded, redacted text messages. Unknown or
+unadvertised capabilities fail closed before any transport request; malformed replies, transport
+failures and timeouts clear the server catalog and move it to failed/needs_auth. `AgentMcpContext`
+exposes separate `resources()`, `prompts()` and `remote_skills()` views carrying server id, name and
+version for UI/audit references; none of these paths change the tool inventory or permission policy.
+Remote Skill manifest loading, file/digest validation and cache invalidation are the next #40 slice.
+
 ## Not yet implemented
 
-- Resource/prompt/Skill exposure (#40); desktop MCP IPC/configuration and a settings UI. The
-  developer shell still starts with no configured MCP servers by default.
+- Remote Skill loading with file/digest validation and version invalidation; desktop MCP IPC and a
+  settings UI. The developer shell still starts with no configured MCP servers by default.

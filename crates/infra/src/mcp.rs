@@ -143,9 +143,9 @@ pub enum McpError {
     Transport(#[from] McpTransportError),
     #[error("mcp server is unavailable")]
     Unavailable,
-    #[error("mcp tool is not in the current catalog")]
+    #[error("mcp capability is not in the current catalog")]
     UnknownCapability,
-    #[error("mcp tool arguments are invalid")]
+    #[error("mcp arguments are invalid")]
     InvalidArguments,
 }
 
@@ -171,6 +171,47 @@ pub struct McpToolOutput {
     pub is_error: bool,
     pub truncated: bool,
 }
+
+/// 读取出的 MCP 资源内容：只保留有界文本与二进制元数据，不作为可信指令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpResourceItem {
+    Text {
+        uri: String,
+        mime_type: Option<String>,
+        text: String,
+    },
+    Binary {
+        uri: String,
+        mime_type: Option<String>,
+        bytes: usize,
+    },
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpResourceContent {
+    pub server_id: McpServerId,
+    pub uri: String,
+    pub items: Vec<McpResourceItem>,
+    pub truncated: bool,
+}
+
+/// 取得并规范化的 MCP prompt 消息；文本同样被视为不可信模型输入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPromptMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPromptResult {
+    pub server_id: McpServerId,
+    pub name: String,
+    pub messages: Vec<McpPromptMessage>,
+    pub truncated: bool,
+}
+
+type CapabilityTarget = (Arc<dyn McpTransport>, Duration, Option<Zeroizing<Vec<u8>>>);
 
 struct ServerEntry {
     config: McpServerConfig,
@@ -653,6 +694,115 @@ impl McpManager {
         }
     }
 
+    fn capability_target(
+        &self,
+        server_id: &McpServerId,
+        kind: McpCapabilityKind,
+        name: &str,
+    ) -> Result<CapabilityTarget, McpError> {
+        let registry = self.lock_registry()?;
+        let entry = registry.servers.get(server_id).ok_or(McpError::NotFound)?;
+        if entry.state != McpConnectionState::Ready {
+            return Err(McpError::Unavailable);
+        }
+        let catalog = entry.catalog.as_ref().ok_or(McpError::Unavailable)?;
+        if !catalog
+            .capabilities
+            .iter()
+            .any(|capability| capability.kind == kind && capability.name == name)
+        {
+            return Err(McpError::UnknownCapability);
+        }
+        let transport = entry.transport.clone().ok_or(McpError::Unavailable)?;
+        Ok((
+            transport,
+            entry.config.request_timeout,
+            entry.secret.clone(),
+        ))
+    }
+
+    /// 读取目录中声明的 MCP 资源；仅允许目录中存在的 URI，内容有界并按凭据脱敏。
+    pub async fn read_resource(
+        &self,
+        server_id: &McpServerId,
+        uri: &str,
+    ) -> Result<McpResourceContent, McpError> {
+        let (transport, timeout, secret) =
+            self.capability_target(server_id, McpCapabilityKind::Resource, uri)?;
+        let result = tokio::time::timeout(
+            timeout,
+            transport.request("resources/read", json!({ "uri": uri })),
+        )
+        .await;
+        match result {
+            Ok(Ok(value)) => match normalize_resource(
+                server_id,
+                uri,
+                value,
+                secret.as_ref().map(|s| s.as_slice()),
+            ) {
+                Ok(content) => Ok(content),
+                Err(error) => {
+                    self.fail_call(server_id, McpTransportError::Protocol).await;
+                    Err(error)
+                }
+            },
+            Ok(Err(error)) => {
+                self.fail_call(server_id, error).await;
+                Err(McpError::Transport(error))
+            }
+            Err(_) => {
+                self.fail_call(server_id, McpTransportError::Timeout).await;
+                Err(McpError::Transport(McpTransportError::Timeout))
+            }
+        }
+    }
+
+    /// 取得目录中声明的 MCP prompt；参数必须为对象，返回文本消息视为不可信模型输入。
+    pub async fn get_prompt(
+        &self,
+        server_id: &McpServerId,
+        name: &str,
+        arguments: Value,
+    ) -> Result<McpPromptResult, McpError> {
+        if !arguments.is_object() {
+            return Err(McpError::InvalidArguments);
+        }
+        let (transport, timeout, secret) =
+            self.capability_target(server_id, McpCapabilityKind::Prompt, name)?;
+        let result = tokio::time::timeout(
+            timeout,
+            transport.request(
+                "prompts/get",
+                json!({ "name": name, "arguments": arguments }),
+            ),
+        )
+        .await;
+        let value = match result {
+            Ok(Ok(value)) => value,
+            Ok(Err(error)) => {
+                self.fail_call(server_id, error).await;
+                return Err(McpError::Transport(error));
+            }
+            Err(_) => {
+                self.fail_call(server_id, McpTransportError::Timeout).await;
+                return Err(McpError::Transport(McpTransportError::Timeout));
+            }
+        };
+        match normalize_prompt(
+            server_id,
+            name,
+            value,
+            secret.as_ref().map(|s| s.as_slice()),
+        ) {
+            Ok(prompt) => Ok(prompt),
+            Err(error) => {
+                self.fail_call(server_id, McpTransportError::Protocol).await;
+                Err(error)
+            }
+        }
+    }
+
     async fn fail_call(&self, id: &McpServerId, error: McpTransportError) {
         let transport = {
             let Ok(mut registry) = self.lock_registry() else {
@@ -991,6 +1141,113 @@ fn normalize_tool_result(value: Value, secret: Option<&[u8]>) -> Result<McpToolO
     Ok(McpToolOutput {
         content,
         is_error,
+        truncated,
+    })
+}
+
+fn opt_string(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn normalize_resource(
+    server_id: &McpServerId,
+    requested_uri: &str,
+    value: Value,
+    secret: Option<&[u8]>,
+) -> Result<McpResourceContent, McpError> {
+    let items = value
+        .get("contents")
+        .and_then(Value::as_array)
+        .ok_or(McpError::Transport(McpTransportError::Protocol))?;
+    let mut remaining = MAX_TOOL_CONTENT_BYTES;
+    let mut truncated = false;
+    let mut out = Vec::new();
+    for item in items {
+        let uri = item
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or(requested_uri);
+        let mime_type = opt_string(item, "mimeType");
+        if let Some(raw) = item.get("text").and_then(Value::as_str) {
+            let (bounded, cut) = bound_text(redact_secret(raw, secret), remaining);
+            remaining = remaining.saturating_sub(bounded.len());
+            truncated |= cut;
+            out.push(McpResourceItem::Text {
+                uri: uri.to_owned(),
+                mime_type,
+                text: bounded,
+            });
+        } else if let Some(blob) = item.get("blob").and_then(Value::as_str) {
+            out.push(McpResourceItem::Binary {
+                uri: uri.to_owned(),
+                mime_type,
+                bytes: blob.len(),
+            });
+        } else {
+            out.push(McpResourceItem::Unsupported);
+        }
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+    }
+    Ok(McpResourceContent {
+        server_id: server_id.clone(),
+        uri: requested_uri.to_owned(),
+        items: out,
+        truncated,
+    })
+}
+
+fn normalize_prompt(
+    server_id: &McpServerId,
+    name: &str,
+    value: Value,
+    secret: Option<&[u8]>,
+) -> Result<McpPromptResult, McpError> {
+    let messages = value
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or(McpError::Transport(McpTransportError::Protocol))?;
+    let mut remaining = MAX_TOOL_CONTENT_BYTES;
+    let mut truncated = false;
+    let mut out = Vec::new();
+    for message in messages {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+            .to_owned();
+        let content = message.get("content").cloned().unwrap_or(Value::Null);
+        let raw = match content {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Value::Object(object) => object
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("[unsupported content]")
+                .to_owned(),
+            _ => "[unsupported content]".to_owned(),
+        };
+        let (bounded, cut) = bound_text(redact_secret(&raw, secret), remaining);
+        remaining = remaining.saturating_sub(bounded.len());
+        truncated |= cut;
+        out.push(McpPromptMessage {
+            role,
+            text: bounded,
+        });
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+    }
+    Ok(McpPromptResult {
+        server_id: server_id.clone(),
+        name: name.to_owned(),
+        messages: out,
         truncated,
     })
 }
