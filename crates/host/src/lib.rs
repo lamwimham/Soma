@@ -3,6 +3,10 @@
 //! Tauri 或其它本地宿主只依赖本 crate，不直接访问存储、授权或供应商适配器。授权策略由
 //! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
 
+mod model_setup;
+
+pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

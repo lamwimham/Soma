@@ -72,3 +72,26 @@ the request body is serialized (resource, provider destination, payload, credent
 goes through the shared host authorization path, which writes the decision, approval, grant, and
 execution-outcome audit. Provider transports that bypass `HostModelTransport` (for example the
 development echo provider) therefore enforce only the precheck; they are development-only.
+
+
+## Host model composition
+
+`agent-host::assemble_model` owns model composition so the desktop shell only reads environment
+configuration and supplies platform adapters:
+
+- `ModelSetup::Development` selects the local echo provider and the development policy
+  (`crates/host/src/dev-policy.json`); no network access.
+- `ModelSetup::Configured { provider_id, model_name, destination, api_key, catalog, secrets,
+  transport }` derives the stable UUIDv5 credential reference, registers it through
+  `CredentialCatalog::register`, optionally provisions the API key through
+  `CredentialSecretStore::store_secret`, and enables the configured provider only when the secret
+  can be resolved (`provisioned || load_secret`). The development policy is rewritten to the
+  configured destination; the credential proxy (`HostCredentialBoundary`) is built in the host.
+- If a configured endpoint has no usable credential, `ModelAssembly::fell_back_to_development`
+  reports the explicit fallback to the development provider instead of silently failing.
+- `DEFAULT_INSTRUCTIONS` now lives in the host. The shell keeps keychain/approval platform
+  adapters and passes `ModelAssembly` fields into `HostConfig`.
+
+`CredentialCatalog` gains a `register` method (default unavailable) and `CredentialSecretStore`
+gains optional `store_secret`/`load_secret` methods so platform adapters can expose provisioning
+without leaking secrets to workflows.
