@@ -6,29 +6,20 @@ use agent_app::agent::Cancellation;
 use agent_app::catalog::Translator;
 use agent_app::skill::SkillRoot;
 use agent_core::conversation::ConversationScope;
-use agent_core::credentials::{
-    CredentialProviderId, CredentialReference, CredentialScope, CredentialSecret,
-};
+use agent_core::credentials::CredentialSecret;
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
-use agent_core::model::{
-    ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
-    ModelStopReason,
-};
-use agent_core::security::{ActionId, HttpsEndpoint};
+use agent_core::security::HttpsEndpoint;
 use agent_core::skill::SkillScope;
-use agent_host::{DesktopHost, HostConfig, ModelCredential};
-use agent_infra::credentials::{HostCredentialBoundary, ReqwestCredentialTransport};
+use agent_host::{DesktopHost, HostConfig, ModelSetup};
+use agent_infra::credentials::ReqwestCredentialTransport;
 
 use crate::approval::{
     platform_confirmation, ApprovalMode, KeychainApprovalSigner, PlatformApprover,
 };
 use crate::credential_store::KeyringCredentialStore;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use tauri::Manager;
 use uuid::Uuid;
-
-const DEV_POLICY: &str = include_str!("../dev-policy.json");
-const DEV_PROVIDER_DESTINATION: &str = "https://provider.example/chat";
 
 /// 前端命令共享的宿主状态。
 pub struct AppState {
@@ -56,96 +47,59 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let owner = UserId::from(Uuid::from_u128(1));
     let device_id = DeviceId::from(Uuid::from_u128(2));
 
-    // 配置化模型：设置 SOMA_MODEL_ENDPOINT 后，秘密放系统钥匙串；首次可用
-    // SOMA_MODEL_API_KEY 写入，之后可只保留端点配置。没有端点时使用本地回显 provider。
+    // 配置化模型：宿主组合根负责引用派生、密钥登记与策略文档；这里只读环境变量并构造平台适配器。
     let endpoint_value = std::env::var("SOMA_MODEL_ENDPOINT")
         .ok()
         .filter(|value| !value.trim().is_empty());
     let api_key = std::env::var("SOMA_MODEL_API_KEY")
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let (provider, model_credential, model_destination, policy_document) = match endpoint_value {
+    let store = Arc::new(KeyringCredentialStore::new("com.soma.agent.model"));
+    let model_setup = match endpoint_value {
         Some(endpoint) => {
             let destination = HttpsEndpoint::try_from(endpoint.as_str())?;
             let provider_id =
                 std::env::var("SOMA_MODEL_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
             let model_name =
                 std::env::var("SOMA_MODEL_NAME").unwrap_or_else(|_| "deepseek-chat".to_owned());
-            let now = Utc::now();
-            let scope = CredentialScope::new(
-                owner,
-                agent_did.clone(),
-                ActionId::try_from("model.invoke".to_owned())?,
-                CredentialProviderId::try_from(provider_id.clone())?,
-                destination.clone(),
-                now - TimeDelta::minutes(1),
-                now + TimeDelta::days(365),
-            )?;
-            // 稳定 ID：同一提供方与端点复用同一个钥匙串条目。
-            let credential_id = Uuid::new_v5(
-                &Uuid::NAMESPACE_URL,
-                format!("{provider_id}|{}", destination.as_str()).as_bytes(),
-            );
-            let reference = CredentialReference::from_parts(credential_id, scope);
-            let store = Arc::new(KeyringCredentialStore::new("com.soma.agent.model"));
-            store.register(&reference)?;
-            let provisioned = if let Some(api_key) = api_key {
-                store.store(&reference, &CredentialSecret::new(api_key.into_bytes())?)?;
-                true
-            } else {
-                false
+            let api_key = match api_key {
+                Some(api_key) => Some(CredentialSecret::new(api_key.into_bytes())?),
+                None => None,
             };
-            let available = || provisioned || store.load(&reference).is_ok();
-            if available() {
-                let policy_document =
-                    DEV_POLICY.replace(DEV_PROVIDER_DESTINATION, destination.as_str());
-                let proxy = Arc::new(HostCredentialBoundary::new(
-                    Arc::clone(&store) as Arc<dyn agent_core::credentials::CredentialCatalog>,
-                    store as Arc<dyn agent_infra::credentials::CredentialSecretStore>,
-                    Arc::new(ReqwestCredentialTransport::new()?),
-                    Arc::clone(&clock),
-                ));
-                eprintln!(
-                    "Soma desktop is using the configured model provider at {} \
-                             (credential in the system keyring).",
-                    destination.as_str()
-                );
-                (
-                    None,
-                    Some(ModelCredential {
-                        reference,
-                        proxy,
-                        model_name,
-                    }),
-                    destination,
-                    policy_document,
-                )
-            } else {
-                eprintln!(
-                    "SOMA_MODEL_ENDPOINT is set but no API key is available; \
-                             set SOMA_MODEL_API_KEY once to provision the keyring."
-                );
-                (
-                    Some(Arc::new(DevProvider) as Arc<dyn ModelProvider>),
-                    None,
-                    HttpsEndpoint::try_from(DEV_PROVIDER_DESTINATION)?,
-                    DEV_POLICY.to_owned(),
-                )
+            ModelSetup::Configured {
+                provider_id,
+                model_name,
+                destination,
+                api_key,
+                catalog: Arc::clone(&store) as Arc<dyn agent_core::credentials::CredentialCatalog>,
+                secrets: store as Arc<dyn agent_infra::credentials::CredentialSecretStore>,
+                transport: Arc::new(ReqwestCredentialTransport::new()?),
             }
         }
-        None => {
-            eprintln!(
-                "Soma desktop is using the development echo provider; set \
-                     SOMA_MODEL_ENDPOINT and SOMA_MODEL_API_KEY for a configured provider."
-            );
-            (
-                Some(Arc::new(DevProvider) as Arc<dyn ModelProvider>),
-                None,
-                HttpsEndpoint::try_from(DEV_PROVIDER_DESTINATION)?,
-                DEV_POLICY.to_owned(),
-            )
-        }
+        None => ModelSetup::Development,
     };
+    let assembly = agent_host::assemble_model(model_setup, owner, &agent_did, Arc::clone(&clock))?;
+    let provider = assembly.provider;
+    let model_credential = assembly.credential;
+    let model_destination = assembly.destination;
+    let policy_document = assembly.policy_document;
+    if assembly.fell_back_to_development {
+        eprintln!(
+            "SOMA_MODEL_ENDPOINT is set but no API key is available; \
+                     set SOMA_MODEL_API_KEY once to provision the keyring; using the development provider."
+        );
+    } else if model_credential.is_some() {
+        eprintln!(
+            "Soma desktop is using the configured model provider at {} \
+                     (credential in the system keyring).",
+            model_destination.as_str()
+        );
+    } else {
+        eprintln!(
+            "Soma desktop is using the development echo provider; set \
+                     SOMA_MODEL_ENDPOINT and SOMA_MODEL_API_KEY for a configured provider."
+        );
+    }
     let approval_mode = ApprovalMode::from_env().unwrap_or_else(|error| {
         eprintln!("{error}; falling back to prompt approval.");
         ApprovalMode::Prompt
@@ -181,11 +135,9 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 directory: project_skills,
             },
         ],
-        policy_document: Some(policy_document),
+        policy_document,
         model_destination,
-        instructions:
-            "You are Soma, a local-first personal agent. Be concise and cite what you use."
-                .to_owned(),
+        instructions: agent_host::DEFAULT_INSTRUCTIONS.to_owned(),
         loop_config: Default::default(),
         approver,
         model_credential,
@@ -208,33 +160,4 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         active: Mutex::new(None),
     });
     Ok(())
-}
-
-/// M2 本地占位模型适配器：回显最后一条用户消息，不访问网络。
-struct DevProvider;
-
-#[async_trait::async_trait]
-impl ModelProvider for DevProvider {
-    async fn generate(
-        &self,
-        _context: &ModelContext,
-        request: &ModelRequest,
-    ) -> Result<ModelResponse, ModelProviderError> {
-        let text = request
-            .messages
-            .iter()
-            .rev()
-            .find(|message| message.role == ModelRole::User)
-            .map(|message| message.text.clone())
-            .unwrap_or_default();
-        Ok(ModelResponse {
-            text: format!("Development provider reply: {text}"),
-            tool_calls: Vec::new(),
-            stop_reason: ModelStopReason::EndTurn,
-        })
-    }
-
-    fn supports_tool_calls(&self) -> bool {
-        true
-    }
 }

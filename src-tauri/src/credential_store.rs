@@ -28,14 +28,6 @@ impl KeyringCredentialStore {
     }
 
     /// 启动时重建内存中的范围元数据；秘密本身只存在于平台存储。
-    pub fn register(&self, reference: &CredentialReference) -> Result<(), CredentialError> {
-        self.scopes
-            .write()
-            .map_err(|_| CredentialError::CredentialUnavailable)?
-            .insert(reference.id(), reference.scope().clone());
-        Ok(())
-    }
-
     pub fn store(
         &self,
         reference: &CredentialReference,
@@ -69,6 +61,14 @@ impl KeyringCredentialStore {
 }
 
 impl CredentialCatalog for KeyringCredentialStore {
+    fn register(&self, reference: &CredentialReference) -> Result<(), CredentialError> {
+        self.scopes
+            .write()
+            .map_err(|_| CredentialError::CredentialUnavailable)?
+            .insert(reference.id(), reference.scope().clone());
+        Ok(())
+    }
+
     fn load_scope(&self, id: Uuid) -> Result<CredentialScope, CredentialError> {
         self.scopes
             .read()
@@ -99,5 +99,17 @@ impl CredentialSecretStore for KeyringCredentialStore {
             .get_password()
             .map_err(|_| CredentialError::CredentialUnavailable)?;
         Ok(Zeroizing::new(value.into_bytes()))
+    }
+
+    fn store_secret(
+        &self,
+        reference: &CredentialReference,
+        secret: &CredentialSecret,
+    ) -> Result<(), CredentialError> {
+        KeyringCredentialStore::store(self, reference, secret)
+    }
+
+    fn load_secret(&self, reference: &CredentialReference) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+        KeyringCredentialStore::load(self, reference)
     }
 }

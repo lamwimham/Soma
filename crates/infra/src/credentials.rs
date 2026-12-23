@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use agent_core::credentials::{
     CredentialCatalog, CredentialError, CredentialProxy, CredentialReference, CredentialResponse,
+    CredentialSecret,
 };
 use agent_core::security::grants::{GrantAccess, GrantError, GrantId, GrantStore};
 use agent_core::security::policy::PolicyEvaluation;
@@ -13,6 +14,25 @@ use zeroize::Zeroizing;
 #[async_trait]
 pub trait CredentialSecretStore: Send + Sync {
     async fn resolve(&self, id: uuid::Uuid) -> Result<Zeroizing<Vec<u8>>, CredentialError>;
+
+    /// 可选：写入新派生的密钥（仅平台组合根调用；默认不可用）。
+    fn store_secret(
+        &self,
+        reference: &CredentialReference,
+        secret: &CredentialSecret,
+    ) -> Result<(), CredentialError> {
+        let _ = (reference, secret);
+        Err(CredentialError::CredentialUnavailable)
+    }
+
+    /// 可选：检查已持久化密钥是否可用（默认视为不可用）。
+    fn load_secret(
+        &self,
+        reference: &CredentialReference,
+    ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+        let _ = reference;
+        Err(CredentialError::CredentialUnavailable)
+    }
 }
 
 pub struct CredentialTransportResponse {

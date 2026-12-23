@@ -61,7 +61,7 @@ values. Secrets and raw audit bodies are never returned.
 - The capability grants only `core:default`; no shell, filesystem, dialog, or network
   plugin is installed.
 - The window loads local assets with a restrictive CSP.
-- `dev-policy.json` is a development fixture. A release host must load a reviewed policy
+- `crates/host/src/dev-policy.json` is the development policy fixture used by the host model assembly. A release host must load a reviewed policy
   document; the development approver must be replaced before any platform claim.
 
 Windowed acceptance evidence is recorded with the runbook in `docs/desktop-acceptance.md`.
