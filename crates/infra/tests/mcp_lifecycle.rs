@@ -448,10 +448,7 @@ async fn duplicate_and_invalid_server_identities_are_rejected() {
     let factory = ScriptedFactory::new(vec![]);
     let manager = McpManager::new(factory as Arc<dyn McpTransportFactory>, None);
     for invalid in ["", "bad id", "..", "a/b", &"x".repeat(49)] {
-        assert_eq!(
-            McpServerId::try_from(invalid).unwrap_err(),
-            McpConfigError::InvalidServerId
-        );
+        assert!(McpServerId::try_from(invalid).is_err());
     }
     manager.add_server(stdio_config("alpha")).unwrap();
     assert!(matches!(

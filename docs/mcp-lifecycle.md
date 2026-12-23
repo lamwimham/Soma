@@ -62,8 +62,16 @@ exposes `mcp_state`, `mcp_catalogs`, `mcp_take_events` (sync) and `mcp_connect`,
 (async); `McpError` maps to `HostError::Mcp`. The registry lock no longer crosses awaits, so
 registration and catalog reads are synchronous while lifecycle operations remain async.
 
+## Application view
+
+Read-only MCP models (server id, connection state, capability, catalog, events) live in
+`agent-core::mcp`; `agent-infra::mcp` re-exports them and keeps configuration, adapters and
+connection management. `agent-app::mcp::AgentMcpContext` binds the configured servers to the
+current Agent (`agent_did`) and turns ready servers' catalogs into `ready_capabilities()`;
+snapshots on non-ready servers are ignored so stale entries cannot leak into the Agent view.
+`DesktopHost::mcp_context()` builds this view from the host's manager and configured Agent.
+
 ## Not yet implemented
 
-- Application-level binding of server status and catalog entries to the current Agent context;
-  tool registration (#39) and resource/prompt/Skill exposure (#40); grant invalidation on catalog
+- Tool registration (#39) and resource/prompt/Skill exposure (#40); grant invalidation on catalog
   removal is wired with #39. The desktop shell does not expose MCP IPC/configuration yet.
