@@ -1063,9 +1063,12 @@ const MCP_POLICY: &str = r#"{
   ]
 }"#;
 
+const MCP_LOOP_SENTINEL: &str = "mcp-capability-sentinel";
+
 struct McpLoopTransport {
     output: String,
     calls: AtomicUsize,
+    capability_calls: AtomicUsize,
 }
 
 impl McpLoopTransport {
@@ -1073,12 +1076,21 @@ impl McpLoopTransport {
         Arc::new(Self {
             output,
             calls: AtomicUsize::new(0),
+            capability_calls: AtomicUsize::new(0),
         })
     }
 
     fn tool_calls(&self) -> usize {
         self.calls.load(AtomicOrdering::SeqCst)
     }
+
+    fn capability_calls(&self) -> usize {
+        self.capability_calls.load(AtomicOrdering::SeqCst)
+    }
+}
+
+fn loop_skill_digest(ch: char) -> String {
+    std::iter::repeat_n(ch, 64).collect()
 }
 
 #[async_trait]
@@ -1091,8 +1103,8 @@ impl McpTransport for McpLoopTransport {
         match method {
             "initialize" => Ok(json!({
                 "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "loop-fake", "version": "1.0"}
+                "capabilities": {"tools": {}, "resources": {}, "prompts": {}, "skills": {}},
+                "serverInfo": {"name": "loop-fake", "version": "2.0"}
             })),
             "tools/list" => Ok(json!({
                 "tools": [{
@@ -1111,6 +1123,59 @@ impl McpTransport for McpLoopTransport {
                 Ok(json!({
                     "isError": false,
                     "content": [{"type": "text", "text": self.output}]
+                }))
+            }
+            "resources/list" => Ok(json!({
+                "resources": [{"uri": "doc://guide", "name": "Guide", "description": "A guide"}]
+            })),
+            "prompts/list" => Ok(json!({
+                "prompts": [{"name": "summarize", "description": "Summarize text"}]
+            })),
+            "skills/list" => Ok(json!({
+                "skills": [{
+                    "name": "notes",
+                    "description": "Remote notes",
+                    "version": "1",
+                    "digest": loop_skill_digest('a'),
+                    "files": [{"path": "guide.md", "digest": loop_skill_digest('b')}]
+                }]
+            })),
+            "resources/read" => {
+                self.capability_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(json!({
+                    "contents": [{
+                        "uri": "doc://guide",
+                        "mimeType": "text/plain",
+                        "text": format!("resource {MCP_LOOP_SENTINEL}")
+                    }]
+                }))
+            }
+            "prompts/get" => {
+                self.capability_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(json!({
+                    "messages": [{
+                        "role": "user",
+                        "content": {"type": "text", "text": format!("prompt {MCP_LOOP_SENTINEL}")}
+                    }]
+                }))
+            }
+            "skills/get" => {
+                self.capability_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(json!({
+                    "name": "notes",
+                    "version": "1",
+                    "digest": loop_skill_digest('a'),
+                    "description": "Remote notes",
+                    "instructions": format!("skill {MCP_LOOP_SENTINEL}"),
+                    "files": [{"path": "guide.md", "digest": loop_skill_digest('b')}]
+                }))
+            }
+            "skills/read" => {
+                self.capability_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(json!({
+                    "path": "guide.md",
+                    "digest": loop_skill_digest('b'),
+                    "text": format!("file {MCP_LOOP_SENTINEL}")
                 }))
             }
             _ => Err(McpTransportError::Protocol),
@@ -1409,4 +1474,194 @@ async fn stdio_mcp_tool_runs_under_a_local_destination_policy_rule() {
         panic!("expected MCP tool result, got {:?}", record.outcome);
     };
     assert_eq!(value["content"][0]["text"], "local stdio output");
+}
+
+const MCP_READ_POLICY: &str = r#"{
+  "schema_version": 1,
+  "revision": 7,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    },
+    {
+      "action_id": "mcp.invoke",
+      "destination": "https://mcp.example/rpc",
+      "resource": "mcp/alpha",
+      "max_data_scope": "agent_private"
+    },
+    {
+      "action_id": "mcp.read",
+      "destination": "https://mcp.example/rpc",
+      "resource": "mcp/alpha",
+      "max_data_scope": "agent_private"
+    }
+  ]
+}"#;
+
+fn loop_mcp_host(
+    directory: &TempDirectory,
+    clock: &Arc<Clock>,
+    agent: &AgentDid,
+    policy: &str,
+    transport: &Arc<McpLoopTransport>,
+) -> DesktopHost {
+    let mut config = host_config(directory, agent, Vec::new(), clock);
+    config.policy_document = Some(policy.to_owned());
+    config.mcp = McpSetup {
+        servers: vec![mcp_http_server()],
+        transport: Some(std::sync::Arc::new(McpLoopFactory {
+            transport: std::sync::Arc::clone(transport),
+        })),
+        secrets: Some(std::sync::Arc::new(McpHostSecrets {
+            secret: MCP_LOOP_SENTINEL.to_owned(),
+        })),
+    };
+    open_host(
+        config,
+        ScriptedProvider::scripted(vec![Ok(text_response("unused"))]),
+        clock,
+    )
+}
+
+#[tokio::test]
+async fn mcp_capability_reads_are_authorized_redacted_and_audited() {
+    let directory = TempDirectory::new("mcp-cap-read");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let transport = McpLoopTransport::new("unused".to_owned());
+    let host = loop_mcp_host(
+        &directory,
+        &clock,
+        &agent,
+        MCP_READ_POLICY,
+        &Arc::clone(&transport),
+    );
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+
+    let context = host.mcp_context();
+    assert_eq!(context.resources().count(), 1);
+    assert_eq!(context.prompts().count(), 1);
+    assert_eq!(context.remote_skills().count(), 1);
+    let resource_ref = context.resources().next().unwrap();
+    assert_eq!(resource_ref.server_name, "loop-fake");
+    assert_eq!(resource_ref.server_version, "2.0");
+    assert_eq!(resource_ref.uri, "doc://guide");
+
+    let resource = host
+        .mcp_read_resource(&scope(), Uuid::now_v7(), &id, "doc://guide")
+        .await
+        .unwrap();
+    assert!(!format!("{resource:?}").contains(MCP_LOOP_SENTINEL));
+    assert!(format!("{resource:?}").contains("[redacted]"));
+
+    let prompt = host
+        .mcp_get_prompt(
+            &scope(),
+            Uuid::now_v7(),
+            &id,
+            "summarize",
+            json!({"topic": "x"}),
+        )
+        .await
+        .unwrap();
+    assert!(format!("{prompt:?}").contains("[redacted]"));
+    assert!(!format!("{prompt:?}").contains(MCP_LOOP_SENTINEL));
+
+    let skill = host
+        .mcp_load_remote_skill(&scope(), Uuid::now_v7(), &id, "notes")
+        .await
+        .unwrap();
+    assert!(skill.instructions.contains("[redacted]"));
+    let file = host
+        .mcp_read_remote_skill_file(&scope(), Uuid::now_v7(), &id, "notes", "guide.md")
+        .await
+        .unwrap();
+    assert!(file.text.contains("[redacted]"));
+    assert!(!format!("{skill:?}{file:?}").contains(MCP_LOOP_SENTINEL));
+
+    let calls = transport.capability_calls();
+    assert!(matches!(
+        host.mcp_read_resource(&scope(), Uuid::now_v7(), &id, "doc://other")
+            .await,
+        Err(HostError::Mcp(
+            agent_infra::mcp::McpError::UnknownCapability
+        ))
+    ));
+    assert!(matches!(
+        host.mcp_read_remote_skill_file(&scope(), Uuid::now_v7(), &id, "notes", "secret.txt")
+            .await,
+        Err(HostError::Mcp(
+            agent_infra::mcp::McpError::UnlistedSkillFile
+        ))
+    ));
+    assert_eq!(transport.capability_calls(), calls);
+
+    // Reading remote content never adds executable tools or changes the catalog.
+    assert_eq!(
+        host.mcp_context()
+            .ready_capabilities()
+            .filter(|capability| capability.kind == agent_core::mcp::McpCapabilityKind::Tool)
+            .count(),
+        1
+    );
+    drop(host);
+    let store_clock = std::sync::Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 60).unwrap(),
+    )
+    .unwrap();
+    let debug = format!("{records:?}");
+    assert!(!debug.contains(MCP_LOOP_SENTINEL));
+    for kind in ["policy_decision", "approval_outcome", "grant_used"] {
+        assert!(
+            records
+                .iter()
+                .any(|record| record.event.body.kind() == kind),
+            "missing {kind}"
+        );
+    }
+    assert!(debug.contains("mcp.read"));
+}
+
+#[tokio::test]
+async fn mcp_capability_reads_without_policy_are_denied_without_server_calls() {
+    let directory = TempDirectory::new("mcp-cap-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let transport = McpLoopTransport::new("unused".to_owned());
+    let host = loop_mcp_host(&directory, &clock, &agent, POLICY, &Arc::clone(&transport));
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+    assert!(matches!(
+        host.mcp_read_resource(&scope(), Uuid::now_v7(), &id, "doc://guide")
+            .await,
+        Err(HostError::Denied)
+    ));
+    assert!(matches!(
+        host.mcp_get_prompt(&scope(), Uuid::now_v7(), &id, "summarize", json!({}))
+            .await,
+        Err(HostError::Denied)
+    ));
+    assert!(matches!(
+        host.mcp_load_remote_skill(&scope(), Uuid::now_v7(), &id, "notes")
+            .await,
+        Err(HostError::Denied)
+    ));
+    assert!(matches!(
+        host.mcp_read_remote_skill_file(&scope(), Uuid::now_v7(), &id, "notes", "guide.md")
+            .await,
+        Err(HostError::Denied)
+    ));
+    assert_eq!(transport.capability_calls(), 0);
 }

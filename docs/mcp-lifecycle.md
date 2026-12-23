@@ -135,7 +135,23 @@ server catalog, so a changed source cannot retain old content or approvals. Test
 loading and caching, per-server isolation, unlisted paths, digest mismatch, and version changes
 (`crates/infra/tests/mcp_skills.rs`).
 
+## Host-authorized capability reads (#40)
+
+`DesktopHost` exposes `mcp_read_resource`, `mcp_get_prompt`, `mcp_load_remote_skill` and
+`mcp_read_remote_skill_file`. Each first checks the capability against the ready server's catalog
+(unknown/unready → fail closed, unlisted Skill paths fail before authorization) and then builds an
+`mcp.read` action with resource `mcp/<server>`, the same destination mapping as tools, and parameters
+`{kind, name, arguments}`; it runs through the shared `authorize_action` path (policy, L2 approval,
+single-use grant, decision/approval/grant audit). Denied or invalid requests never reach the MCP
+transport. These reads are not tools: they never enter `ToolRegistry`, never change the model tool
+inventory, and grant no authority. `AgentMcpContext` reference views carry server id/name/version
+for UI references; redacted content and credentials never appear in audit records. Host tests cover
+authorized reads with redaction, audit kinds, unchanged tool inventory, unknown/unlisted paths with
+zero transport calls, and policy denial with zero server calls.
+
 ## Not yet implemented
 
-- Remote Skill loading with file/digest validation and version invalidation; desktop MCP IPC and a
-  settings UI. The developer shell still starts with no configured MCP servers by default.
+- Audit records currently capture `mcp.read` action identity and binding hash (not server/version);
+  UI reference views carry origin/version. Desktop MCP IPC/configuration UI and remote Skill
+  approval-retention fixtures remain. The developer shell still starts with no configured MCP
+  servers by default.

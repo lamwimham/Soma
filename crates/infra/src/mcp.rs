@@ -917,6 +917,23 @@ impl McpManager {
         }
     }
 
+    /// 当前清单列出的远端 Skill 文件（只读目录信息，不触发传输）。
+    pub fn remote_skill_files(
+        &self,
+        server_id: &McpServerId,
+        name: &str,
+    ) -> Option<Vec<McpRemoteSkillFile>> {
+        let registry = self.lock_registry().ok()?;
+        let entry = registry.servers.get(server_id)?;
+        if entry.state != McpConnectionState::Ready {
+            return None;
+        }
+        entry
+            .remote_skills
+            .get(name)
+            .map(|skill| skill.files.clone())
+    }
+
     /// 按需加载远端 Skill 指令：清单必须来自当前目录，版本/摘要/文件不一致即失败关闭。
     pub async fn load_remote_skill(
         &self,
@@ -996,6 +1013,21 @@ impl McpManager {
         name: &str,
         path: &str,
     ) -> Result<McpRemoteSkillFileContent, McpError> {
+        // 先按当前清单校验路径，未列路径不得触发任何传输调用。
+        {
+            let registry = self.lock_registry()?;
+            let entry = registry.servers.get(server_id).ok_or(McpError::NotFound)?;
+            if entry.state != McpConnectionState::Ready {
+                return Err(McpError::Unavailable);
+            }
+            let manifest = entry
+                .remote_skills
+                .get(name)
+                .ok_or(McpError::UnknownCapability)?;
+            if !manifest.files.iter().any(|file| file.path == path) {
+                return Err(McpError::UnlistedSkillFile);
+            }
+        }
         let loaded = self.load_remote_skill(server_id, name).await?;
         let manifest_file = loaded
             .skill
