@@ -71,7 +71,21 @@ current Agent (`agent_did`) and turns ready servers' catalogs into `ready_capabi
 snapshots on non-ready servers are ignored so stale entries cannot leak into the Agent view.
 `DesktopHost::mcp_context()` builds this view from the host's manager and configured Agent.
 
+## Tool calls (#39 slice)
+
+`McpManager::call_tool(server, tool, arguments)` only runs against a `Ready` server and a tool in
+its current catalog (unknown capability → fail closed). Arguments must be an object matching the
+tool's `inputSchema` at the top level (`required`, property types, and `additionalProperties:
+false` when declared); validation happens before any transport request, so rejected calls never
+reach the server. `tools/call` is bounded by `request_timeout`. Results are normalized into
+`McpToolOutput` (`content` of text, resource text, binary metadata without raw data, or an
+unsupported marker; `is_error`; `truncated`) with a 32 KiB aggregate text limit and the
+connection's configured credential replaced by `[redacted]`. Transport failures, timeouts and
+malformed result envelopes close the connection, clear the catalog and move the server to
+`failed`/`needs_auth`; the credential copy used for redaction is dropped on every close path.
+
 ## Not yet implemented
 
-- Tool registration (#39) and resource/prompt/Skill exposure (#40); grant invalidation on catalog
-  removal is wired with #39. The desktop shell does not expose MCP IPC/configuration yet.
+- Registration of MCP tools into the shared tool loop/gateway, grant invalidation on catalog
+  removal, and provider-request/audit end-to-end sentinel coverage (#39b); resource/prompt/Skill
+  exposure (#40). The desktop shell does not expose MCP IPC/configuration yet.
