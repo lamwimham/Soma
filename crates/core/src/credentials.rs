@@ -300,6 +300,12 @@ pub trait CredentialCatalog: Send + Sync {
         reference: &CredentialReference,
         scope: &CredentialScope,
     ) -> Result<(), CredentialError>;
+
+    /// 宿主组合根登记新派生的不透明引用；默认实现视为不可用，平台适配器可覆盖。
+    fn register(&self, reference: &CredentialReference) -> Result<(), CredentialError> {
+        let _ = reference;
+        Err(CredentialError::CredentialUnavailable)
+    }
 }
 
 #[derive(PartialEq, Eq)]

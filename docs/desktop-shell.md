@@ -55,7 +55,7 @@ user-verification step changes. The macOS adapter is compile-verified here; Touc
 behaviour and the signed-host evidence still need the platform acceptance run (#24).
 
 Both are marked in the startup log and documented as development-only. They must be
-replaced before packaging or any platform-support claim; `dev-policy.json` is likewise a
+replaced before packaging or any platform-support claim; `crates/host/src/dev-policy.json` is likewise a
 fixture, not a release policy.
 
 ## Related
