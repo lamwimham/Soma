@@ -93,8 +93,26 @@ stable hash of the original pair is appended so distinct MCP names cannot collid
 description carries the server origin. `ToolRegistry` accepts up to three name segments and now
 exposes `remove` for catalog sync on disconnect/removal.
 
+## Shared loop and gateway wiring (#39b)
+
+`DesktopHost` keeps the tool registry behind a mutex and takes a snapshot for each turn. After every
+MCP lifecycle change (`connect`, `reconnect`, `disconnect`, `disable`, `enable`, `remove`,
+credential change, shutdown) it rebuilds the MCP portion of the catalog from `McpManager::statuses()`:
+each ready server's tools register as `mcp/<server>/<tool>` with action `mcp.invoke`, resource
+`mcp/<server>`, `SideEffecting` effect and an `McpToolExecutor` that calls
+`McpManager::call_tool`. Removing/disconnecting a server unregisters its tools, so later model calls
+fail closed as `unknown_tool` before authorization or any server call.
+
+`PolicyAuthorizer` resolves each tool's destination from the host's registration map (HTTP endpoint
+or `Local` for stdio) instead of deriving it from Wasm plugin metadata; the existing shared
+`authorize_action` path applies policy, L2 approval, single-use grant consumption, audit and dispatch
+recording for MCP tools unchanged. Host tests cover a model-selected MCP call authorized through the
+gateway (executed once, same call ID, redacted output, no credential sentinel in provider requests,
+tool results, errors or audit), policy denial without any server call, and disconnect removing the
+tool from the model catalog. MCP grants are consumed atomically during authorization, so no stale
+MCP grant survives a catalog change; there is no retained MCP grant to revoke.
+
 ## Not yet implemented
 
-- Registration of MCP tools into the shared tool loop/gateway, grant invalidation on catalog
-  removal, and provider-request/audit end-to-end sentinel coverage (#39b); resource/prompt/Skill
-  exposure (#40). The desktop shell does not expose MCP IPC/configuration yet.
+- Resource/prompt/Skill exposure (#40); desktop MCP IPC/configuration and a settings UI. The
+  developer shell still starts with no configured MCP servers by default.
