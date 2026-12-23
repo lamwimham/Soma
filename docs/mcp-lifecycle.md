@@ -122,7 +122,18 @@ unadvertised capabilities fail closed before any transport request; malformed re
 failures and timeouts clear the server catalog and move it to failed/needs_auth. `AgentMcpContext`
 exposes separate `resources()`, `prompts()` and `remote_skills()` views carrying server id, name and
 version for UI/audit references; none of these paths change the tool inventory or permission policy.
-Remote Skill manifest loading, file/digest validation and cache invalidation are the next #40 slice.
+Remote Skills are manifests advertised through the optional `skills/list` capability:
+each manifest requires a name, version, hex digest and an optional list of listed files
+(relative paths only; duplicates, absolute paths and `..` are rejected). `load_remote_skill` calls
+`skills/get` on demand, verifies name/version/digest and the file list against the manifest, and
+returns bounded, credential-redacted instructions; results are cached per server and dropped on
+every disconnect, failure, credential change, reconnect or shutdown. `read_remote_skill_file`
+accepts only paths listed in that server's current manifest (unlisted paths fail before any
+transport request), verifies the returned path and digest when the manifest provides one, and
+returns bounded, redacted text. Mismatched versions, digests or file sets fail closed and clear the
+server catalog, so a changed source cannot retain old content or approvals. Tests cover on-demand
+loading and caching, per-server isolation, unlisted paths, digest mismatch, and version changes
+(`crates/infra/tests/mcp_skills.rs`).
 
 ## Not yet implemented
 
