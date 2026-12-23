@@ -143,6 +143,33 @@ pub enum McpError {
     Transport(#[from] McpTransportError),
     #[error("mcp server is unavailable")]
     Unavailable,
+    #[error("mcp tool is not in the current catalog")]
+    UnknownCapability,
+    #[error("mcp tool arguments are invalid")]
+    InvalidArguments,
+}
+
+/// 规范化后的 MCP 工具结果。只保留有界文本与二进制元数据，不透传原始二进制或诊断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpToolContent {
+    Text(String),
+    ResourceText {
+        uri: String,
+        text: String,
+    },
+    Binary {
+        kind: &'static str,
+        mime_type: String,
+        bytes: usize,
+    },
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolOutput {
+    pub content: Vec<McpToolContent>,
+    pub is_error: bool,
+    pub truncated: bool,
 }
 
 struct ServerEntry {
@@ -150,6 +177,8 @@ struct ServerEntry {
     state: McpConnectionState,
     transport: Option<Arc<dyn McpTransport>>,
     catalog: Option<McpServerCatalog>,
+    /// 连接期间保留凭据的 zeroizing 副本，仅用于清洗工具输出；断开/失败即清除。
+    secret: Option<Zeroizing<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -199,6 +228,7 @@ impl McpManager {
                 state,
                 transport: None,
                 catalog: None,
+                secret: None,
             },
         );
         registry.events.push(McpCatalogEvent::StateChanged {
@@ -294,6 +324,7 @@ impl McpManager {
             None => None,
         };
 
+        let redaction_secret = credential.clone();
         let opened = tokio::time::timeout(
             config.connect_timeout,
             self.factory.open(&config, credential),
@@ -343,6 +374,7 @@ impl McpManager {
             match registry.servers.get_mut(id) {
                 Some(entry) if entry.state == McpConnectionState::Connecting => {
                     entry.transport = Some(Arc::clone(&transport));
+                    entry.secret = redaction_secret.clone();
                     entry.state = McpConnectionState::Ready;
                     entry.catalog = Some(catalog.clone());
                     registry.events.push(McpCatalogEvent::StateChanged {
@@ -380,6 +412,7 @@ impl McpManager {
                 entry.state = state;
                 entry.catalog = None;
                 entry.transport = None;
+                entry.secret = None;
                 registry.events.push(McpCatalogEvent::StateChanged {
                     server_id: id.clone(),
                     state,
@@ -564,6 +597,83 @@ impl McpManager {
         Err(McpTransportError::Protocol)
     }
 
+    /// 调用当前目录中的 MCP 工具：先校验能力与参数（不触碰传输），再限时调用并规范化结果。
+    pub async fn call_tool(
+        &self,
+        server_id: &McpServerId,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<McpToolOutput, McpError> {
+        let (transport, schema, timeout, secret) = {
+            let registry = self.lock_registry()?;
+            let entry = registry.servers.get(server_id).ok_or(McpError::NotFound)?;
+            if entry.state != McpConnectionState::Ready {
+                return Err(McpError::Unavailable);
+            }
+            let catalog = entry.catalog.as_ref().ok_or(McpError::Unavailable)?;
+            let capability = catalog
+                .capabilities
+                .iter()
+                .find(|capability| {
+                    capability.kind == McpCapabilityKind::Tool && capability.name == tool
+                })
+                .ok_or(McpError::UnknownCapability)?;
+            let transport = entry.transport.clone().ok_or(McpError::Unavailable)?;
+            (
+                transport,
+                capability.input_schema.clone(),
+                entry.config.request_timeout,
+                entry.secret.clone(),
+            )
+        };
+        validate_arguments(&arguments, schema.as_ref())?;
+        let result = tokio::time::timeout(
+            timeout,
+            transport.request("tools/call", json!({"name": tool, "arguments": arguments})),
+        )
+        .await;
+        match result {
+            Ok(Ok(value)) => {
+                match normalize_tool_result(value, secret.as_ref().map(|s| s.as_slice())) {
+                    Ok(output) => Ok(output),
+                    Err(error) => {
+                        self.fail_call(server_id, McpTransportError::Protocol).await;
+                        Err(error)
+                    }
+                }
+            }
+            Ok(Err(error)) => {
+                self.fail_call(server_id, error).await;
+                Err(McpError::Transport(error))
+            }
+            Err(_) => {
+                self.fail_call(server_id, McpTransportError::Timeout).await;
+                Err(McpError::Transport(McpTransportError::Timeout))
+            }
+        }
+    }
+
+    async fn fail_call(&self, id: &McpServerId, error: McpTransportError) {
+        let transport = {
+            let Ok(mut registry) = self.lock_registry() else {
+                return;
+            };
+            registry
+                .servers
+                .get_mut(id)
+                .and_then(|entry| entry.transport.take())
+        };
+        if let Some(transport) = transport {
+            transport.close().await;
+        }
+        let state = if error == McpTransportError::Unauthorized {
+            McpConnectionState::NeedsAuth
+        } else {
+            McpConnectionState::Failed
+        };
+        self.fail_connect(id, state).await;
+    }
+
     pub async fn disconnect(&self, id: &McpServerId) -> Result<(), McpError> {
         let transport = {
             let mut registry = self.lock_registry()?;
@@ -573,6 +683,7 @@ impl McpManager {
             }
             entry.state = McpConnectionState::Configured;
             entry.catalog = None;
+            entry.secret = None;
             let transport = entry.transport.take();
             registry.events.push(McpCatalogEvent::StateChanged {
                 server_id: id.clone(),
@@ -647,6 +758,7 @@ impl McpManager {
             let mut registry = self.lock_registry()?;
             let entry = registry.servers.get_mut(id).ok_or(McpError::NotFound)?;
             entry.state = McpConnectionState::Disabled;
+            entry.secret = None;
             let transport = entry.transport.take();
             if entry.catalog.take().is_some() {
                 registry.events.push(McpCatalogEvent::CatalogCleared {
@@ -703,6 +815,7 @@ impl McpManager {
             };
             let mut events = Vec::new();
             for (id, entry) in registry.servers.iter_mut() {
+                entry.secret = None;
                 if let Some(transport) = entry.transport.take() {
                     transports.push(transport);
                 }
@@ -727,4 +840,157 @@ impl McpManager {
             transport.close().await;
         }
     }
+}
+
+const MAX_TOOL_CONTENT_BYTES: usize = 32 * 1024;
+
+fn validate_arguments(arguments: &Value, schema: Option<&Value>) -> Result<(), McpError> {
+    let Some(object) = arguments.as_object() else {
+        return Err(McpError::InvalidArguments);
+    };
+    let Some(schema) = schema else {
+        return Ok(());
+    };
+    let Some(schema) = schema.as_object() else {
+        return Err(McpError::Transport(McpTransportError::Protocol));
+    };
+    if let Some(required) = schema.get("required").and_then(Value::as_array) {
+        for key in required {
+            let Some(key) = key.as_str() else {
+                return Err(McpError::Transport(McpTransportError::Protocol));
+            };
+            if !object.contains_key(key) {
+                return Err(McpError::InvalidArguments);
+            }
+        }
+    }
+    if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+        for (key, value) in object {
+            let Some(property_schema) = properties.get(key) else {
+                if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+                    return Err(McpError::InvalidArguments);
+                }
+                continue;
+            };
+            if !matches_json_type(value, property_schema) {
+                return Err(McpError::InvalidArguments);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn matches_json_type(value: &Value, schema: &Value) -> bool {
+    match schema.get("type").and_then(Value::as_str) {
+        None => true,
+        Some("object") => value.is_object(),
+        Some("array") => value.is_array(),
+        Some("string") => value.is_string(),
+        Some("boolean") => value.is_boolean(),
+        Some("number") => value.is_number(),
+        Some("integer") => value.as_i64().is_some() || value.as_u64().is_some(),
+        Some("null") => value.is_null(),
+        Some(_) => false,
+    }
+}
+
+fn redact_secret(text: &str, secret: Option<&[u8]>) -> String {
+    let Some(secret) = secret else {
+        return text.to_owned();
+    };
+    let Ok(secret) = std::str::from_utf8(secret) else {
+        return text.to_owned();
+    };
+    if secret.is_empty() {
+        return text.to_owned();
+    }
+    text.replace(secret, "[redacted]")
+}
+
+fn bound_text(text: String, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
+}
+
+fn normalize_tool_result(value: Value, secret: Option<&[u8]>) -> Result<McpToolOutput, McpError> {
+    let object = value
+        .as_object()
+        .ok_or(McpError::Transport(McpTransportError::Protocol))?;
+    let is_error = object
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let items = object
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or(McpError::Transport(McpTransportError::Protocol))?;
+    let mut remaining = MAX_TOOL_CONTENT_BYTES;
+    let mut truncated = false;
+    let mut content = Vec::new();
+    for item in items {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "text" => {
+                let raw = item.get("text").and_then(Value::as_str).unwrap_or_default();
+                let (bounded, cut) = bound_text(redact_secret(raw, secret), remaining);
+                remaining = remaining.saturating_sub(bounded.len());
+                truncated |= cut;
+                content.push(McpToolContent::Text(bounded));
+            }
+            "resource" => {
+                let resource = item.get("resource").and_then(Value::as_object);
+                let uri = resource
+                    .and_then(|value| value.get("uri"))
+                    .and_then(Value::as_str);
+                let text = resource
+                    .and_then(|value| value.get("text"))
+                    .and_then(Value::as_str);
+                match (uri, text) {
+                    (Some(uri), Some(text)) => {
+                        let (bounded, cut) = bound_text(redact_secret(text, secret), remaining);
+                        remaining = remaining.saturating_sub(bounded.len());
+                        truncated |= cut;
+                        content.push(McpToolContent::ResourceText {
+                            uri: uri.to_owned(),
+                            text: bounded,
+                        });
+                    }
+                    _ => content.push(McpToolContent::Unsupported),
+                }
+            }
+            "image" | "audio" => {
+                let bytes = item
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .map(str::len)
+                    .unwrap_or(0);
+                let mime_type = item
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("application/octet-stream")
+                    .to_owned();
+                content.push(McpToolContent::Binary {
+                    kind: if kind == "image" { "image" } else { "audio" },
+                    mime_type,
+                    bytes,
+                });
+            }
+            _ => content.push(McpToolContent::Unsupported),
+        }
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+    }
+    Ok(McpToolOutput {
+        content,
+        is_error,
+        truncated,
+    })
 }
