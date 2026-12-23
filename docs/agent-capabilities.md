@@ -68,6 +68,8 @@ Model provider -- final text --> conversation response
 
 ## MCP integration
 
+Connection lifecycle and catalog mechanics are recorded in [MCP lifecycle](mcp-lifecycle.md).
+
 - MCP is a configured transport and capability adapter. It can expose server tools and optional resources, prompts, or Skills. Availability depends on server capabilities and protocol support.
 - The host catalogs external tools under a stable server namespace and includes schemas. Server, destination, transport, credential reference, and origin are available to policy evaluation before a call.
 - Connection state is explicit (`configured`, `connecting`, `ready`, `needs_auth`, `failed`, `disabled`). Catalog changes replace or invalidate the corresponding server entries and grants. Stop, credential change, server removal, timeout, and session recovery have defined lifecycle behavior.
