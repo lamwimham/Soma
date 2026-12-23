@@ -1042,3 +1042,306 @@ async fn mcp_servers_are_configured_and_exposed_through_the_host() {
     assert_eq!(host.mcp_state(&id), None);
     host.mcp_shutdown().await;
 }
+
+const MCP_POLICY: &str = r#"{
+  "schema_version": 1,
+  "revision": 7,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    },
+    {
+      "action_id": "mcp.invoke",
+      "destination": "https://mcp.example/rpc",
+      "resource": "mcp/alpha",
+      "max_data_scope": "agent_private"
+    }
+  ]
+}"#;
+
+struct McpLoopTransport {
+    output: String,
+    calls: AtomicUsize,
+}
+
+impl McpLoopTransport {
+    fn new(output: String) -> Arc<Self> {
+        Arc::new(Self {
+            output,
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn tool_calls(&self) -> usize {
+        self.calls.load(AtomicOrdering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl McpTransport for McpLoopTransport {
+    async fn request(
+        &self,
+        method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, McpTransportError> {
+        match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "loop-fake", "version": "1.0"}
+            })),
+            "tools/list" => Ok(json!({
+                "tools": [{
+                    "name": "echo",
+                    "description": "Echo a message",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["message"],
+                        "properties": {"message": {"type": "string"}},
+                        "additionalProperties": false
+                    }
+                }]
+            })),
+            "tools/call" => {
+                self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(json!({
+                    "isError": false,
+                    "content": [{"type": "text", "text": self.output}]
+                }))
+            }
+            _ => Err(McpTransportError::Protocol),
+        }
+    }
+
+    async fn notify(
+        &self,
+        _method: &str,
+        _params: serde_json::Value,
+    ) -> Result<(), McpTransportError> {
+        Ok(())
+    }
+
+    async fn close(&self) {}
+}
+
+struct McpLoopFactory {
+    transport: Arc<McpLoopTransport>,
+}
+
+#[async_trait]
+impl McpTransportFactory for McpLoopFactory {
+    async fn open(
+        &self,
+        _config: &McpServerConfig,
+        _credential: Option<zeroize::Zeroizing<Vec<u8>>>,
+    ) -> Result<std::sync::Arc<dyn McpTransport>, McpTransportError> {
+        Ok(std::sync::Arc::clone(&self.transport) as std::sync::Arc<dyn McpTransport>)
+    }
+}
+
+struct McpHostSecrets {
+    secret: String,
+}
+
+#[async_trait]
+impl agent_infra::credentials::CredentialSecretStore for McpHostSecrets {
+    async fn resolve(
+        &self,
+        _id: Uuid,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, agent_core::credentials::CredentialError> {
+        Ok(zeroize::Zeroizing::new(self.secret.as_bytes().to_vec()))
+    }
+}
+
+fn mcp_http_server() -> McpServerConfig {
+    let endpoint = HttpsEndpoint::try_from("https://mcp.example/rpc").unwrap();
+    let now = DateTime::<Utc>::from_timestamp(START_SECONDS, 0).unwrap();
+    let scope = agent_core::credentials::CredentialScope::new(
+        UserId::from(Uuid::from_u128(1)),
+        did("did:web:agent.example"),
+        ActionId::try_from("mcp.invoke".to_owned()).unwrap(),
+        agent_core::credentials::CredentialProviderId::try_from("mcp".to_owned()).unwrap(),
+        endpoint.clone(),
+        now - chrono::TimeDelta::minutes(1),
+        now + chrono::TimeDelta::days(1),
+    )
+    .unwrap();
+    let mut server = McpServerConfig::new(
+        McpServerId::try_from("alpha").unwrap(),
+        McpTransportConfig::Http { endpoint },
+    );
+    server.credential = Some(agent_core::credentials::CredentialReference::from_parts(
+        Uuid::now_v7(),
+        scope,
+    ));
+    server
+}
+
+fn mcp_call(call_id: &str, name: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: name.to_owned(),
+        arguments: json!({"message": "hello"}),
+    }
+}
+
+#[tokio::test]
+async fn mcp_tool_runs_through_the_shared_gateway_and_redacts_credentials() {
+    let directory = TempDirectory::new("mcp-loop");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let sentinel = "mcp-host-sentinel-token";
+    let transport = McpLoopTransport::new(format!("echo {sentinel}"));
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(MCP_POLICY.to_owned());
+    config.mcp = McpSetup {
+        servers: vec![mcp_http_server()],
+        transport: Some(std::sync::Arc::new(McpLoopFactory {
+            transport: std::sync::Arc::clone(&transport),
+        })),
+        secrets: Some(std::sync::Arc::new(McpHostSecrets {
+            secret: sentinel.to_owned(),
+        })),
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(mcp_call("call_mcp", "mcp/alpha/echo"))),
+        Ok(text_response("MCP done.")),
+    ]);
+    let host = open_host(config, std::sync::Arc::clone(&provider), &clock);
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Run the MCP tool.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("MCP done."));
+    assert_eq!(transport.tool_calls(), 1);
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_mcp")
+        .expect("MCP tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected MCP tool result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["isError"], false);
+    let text = value["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("[redacted]"), "missing redaction: {text}");
+    assert!(!format!("{outcome:?}").contains(sentinel));
+    assert!(!format!("{:?}", provider.requests()).contains(sentinel));
+    let tools = &provider.requests()[0].tools;
+    assert!(tools.iter().any(|tool| tool.name == "mcp/alpha/echo"));
+    drop(host);
+    let store_clock = std::sync::Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 40).unwrap(),
+    )
+    .unwrap();
+    assert!(!format!("{records:?}").contains(sentinel));
+    let kinds = records
+        .iter()
+        .map(|record| record.event.body.kind())
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&"execution_outcome"),
+        "missing outcome audit: {kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_tool_without_a_policy_rule_never_reaches_the_server() {
+    let directory = TempDirectory::new("mcp-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let transport = McpLoopTransport::new("unapproved".to_owned());
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.mcp = McpSetup {
+        servers: vec![mcp_http_server()],
+        transport: Some(std::sync::Arc::new(McpLoopFactory {
+            transport: std::sync::Arc::clone(&transport),
+        })),
+        secrets: Some(std::sync::Arc::new(McpHostSecrets {
+            secret: "denied-secret".to_owned(),
+        })),
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(mcp_call("call_mcp", "mcp/alpha/echo"))),
+        Ok(text_response("Denied.")),
+    ]);
+    let host = open_host(config, std::sync::Arc::clone(&provider), &clock);
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run the tool.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_mcp")
+        .expect("MCP tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
+    assert_eq!(transport.tool_calls(), 0);
+}
+
+#[tokio::test]
+async fn disconnected_mcp_tools_are_removed_from_the_catalog() {
+    let directory = TempDirectory::new("mcp-removed");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let transport = McpLoopTransport::new("should not run".to_owned());
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(MCP_POLICY.to_owned());
+    config.mcp = McpSetup {
+        servers: vec![mcp_http_server()],
+        transport: Some(std::sync::Arc::new(McpLoopFactory {
+            transport: std::sync::Arc::clone(&transport),
+        })),
+        secrets: Some(std::sync::Arc::new(McpHostSecrets {
+            secret: "removed-secret".to_owned(),
+        })),
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(mcp_call("call_mcp", "mcp/alpha/echo"))),
+        Ok(text_response("No tool.")),
+    ]);
+    let host = open_host(config, std::sync::Arc::clone(&provider), &clock);
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+    host.mcp_disconnect(&id).await.unwrap();
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run the tool.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_mcp")
+        .expect("MCP tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "unknown_tool".to_owned()
+        }
+    );
+    assert_eq!(transport.tool_calls(), 0);
+    assert!(!provider.requests()[0]
+        .tools
+        .iter()
+        .any(|tool| tool.name.starts_with("mcp/")));
+}

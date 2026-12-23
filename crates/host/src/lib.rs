@@ -5,20 +5,20 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_app::agent::{AgentLoop, AgentLoopConfig, Cancellation, TurnOutcome, TurnRequest};
 use agent_app::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
-use agent_app::mcp::{AgentMcpContext, McpServerStatus};
+use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
 use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
 use agent_app::{
     Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS,
-    OUTPUT_TOO_LARGE, TIMEOUT, TOOL_FAILED, UNKNOWN_OUTCOME,
+    OUTPUT_TOO_LARGE, TIMEOUT, TOOL_FAILED, UNKNOWN_OUTCOME, UNKNOWN_TOOL,
 };
 use agent_core::audit::{
     AuditApprovalOutcome, AuditCode, AuditCorrelation, AuditEventBody, AuditEventDraft,
@@ -47,8 +47,9 @@ use agent_infra::credentials::CredentialSecretStore;
 use agent_infra::grants::SqliteGrantStore;
 use agent_infra::local::SqliteAgentStore;
 use agent_infra::mcp::{
-    McpCatalogEvent, McpConnectionState, McpError, McpManager, McpServerCatalog, McpServerConfig,
-    McpServerId, McpTransportFactory,
+    McpCapabilityKind, McpCatalogEvent, McpConnectionState, McpError, McpManager, McpServerCatalog,
+    McpServerConfig, McpServerId, McpToolContent, McpToolOutput, McpTransportError,
+    McpTransportFactory,
 };
 use agent_infra::mcp_transport::InfraMcpTransportFactory;
 use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
@@ -219,9 +220,11 @@ pub struct DesktopHost {
     provider: Arc<dyn ModelProvider>,
     clock: Clock,
     approver: Arc<dyn ActionApprover>,
-    tools: ToolRegistry,
+    tools: Mutex<ToolRegistry>,
     wasm_plugins: HashMap<String, WasmPluginPolicy>,
     mcp: Arc<McpManager>,
+    /// 已注册 MCP 工具名到策略 destination 的映射；目录同步时整体替换。
+    mcp_tools: Mutex<HashMap<String, ActionDestination>>,
 }
 
 struct WasmPluginPolicy {
@@ -345,9 +348,10 @@ impl DesktopHost {
             provider,
             clock,
             approver,
-            tools,
+            tools: Mutex::new(tools),
             wasm_plugins,
             mcp,
+            mcp_tools: Mutex::new(HashMap::new()),
         })
     }
 
@@ -368,12 +372,36 @@ impl DesktopHost {
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
+        let tools = self
+            .tools
+            .lock()
+            .map_err(|_| HostError::InvalidConfig)?
+            .clone();
+        let mut tool_destinations: HashMap<String, ActionDestination> = self
+            .wasm_plugins
+            .iter()
+            .map(|(name, plugin)| {
+                let destination = match &plugin.destination {
+                    Some(endpoint) => ActionDestination::Https(endpoint.clone()),
+                    None => ActionDestination::Local,
+                };
+                (name.clone(), destination)
+            })
+            .collect();
+        if let Ok(mcp_tools) = self.mcp_tools.lock() {
+            tool_destinations.extend(
+                mcp_tools
+                    .iter()
+                    .map(|(name, dest)| (name.clone(), dest.clone())),
+            );
+        }
         let authorizer = PolicyAuthorizer {
             policy: &self.policy,
             audit: self.audit.as_ref(),
             grants: self.grants.as_ref(),
             approver: self.approver.as_ref(),
             wasm_plugins: &self.wasm_plugins,
+            tool_destinations: &tool_destinations,
             config: &self.config,
         };
         let agent_loop = AgentLoop::with_dispatch(
@@ -383,7 +411,7 @@ impl DesktopHost {
             &self.skills,
             &authorizer,
             self.config.loop_config.clone(),
-            self.tools.clone(),
+            tools,
             Some(&self.store),
         );
         Ok(agent_loop
@@ -433,37 +461,129 @@ impl DesktopHost {
     }
 
     pub async fn mcp_connect(&self, id: &McpServerId) -> Result<(), HostError> {
-        Ok(self.mcp.connect(id).await?)
+        self.mcp.connect(id).await?;
+        self.sync_mcp_tools();
+        Ok(())
     }
 
     pub async fn mcp_disconnect(&self, id: &McpServerId) -> Result<(), HostError> {
-        Ok(self.mcp.disconnect(id).await?)
+        self.mcp.disconnect(id).await?;
+        self.sync_mcp_tools();
+        Ok(())
     }
 
     pub async fn mcp_reconnect(&self, id: &McpServerId) -> Result<(), HostError> {
-        Ok(self.mcp.reconnect(id).await?)
+        self.mcp.reconnect(id).await?;
+        self.sync_mcp_tools();
+        Ok(())
     }
 
     pub async fn mcp_disable(&self, id: &McpServerId) -> Result<(), HostError> {
-        Ok(self.mcp.disable(id).await?)
+        self.mcp.disable(id).await?;
+        self.sync_mcp_tools();
+        Ok(())
     }
 
     pub async fn mcp_enable(&self, id: &McpServerId) -> Result<(), HostError> {
-        Ok(self.mcp.enable(id).await?)
+        self.mcp.enable(id).await?;
+        self.sync_mcp_tools();
+        Ok(())
     }
 
     pub async fn mcp_remove(&self, id: &McpServerId) -> Result<(), HostError> {
-        Ok(self.mcp.remove_server(id).await?)
+        self.mcp.remove_server(id).await?;
+        self.sync_mcp_tools();
+        Ok(())
     }
 
     /// 凭据变更后关闭受影响连接并清理目录，返回受影响的服务器。
     pub async fn mcp_credential_changed(&self, credential_id: Uuid) -> Vec<McpServerId> {
-        self.mcp.credential_changed(credential_id).await
+        let affected = self.mcp.credential_changed(credential_id).await;
+        self.sync_mcp_tools();
+        affected
     }
 
     /// 关闭全部 MCP 连接并清理目录（应用关闭时调用）。
     pub async fn mcp_shutdown(&self) {
         self.mcp.shutdown().await;
+        self.sync_mcp_tools();
+    }
+
+    /// 按当前目录重建 MCP 工具：先注销全部已登记的 MCP 工具，再为 ready 服务器的工具注册执行器。
+    /// 工具名使用 server 作用域命名空间，destination 记录在宿主映射中供策略评估使用。
+    fn sync_mcp_tools(&self) {
+        let Ok(mut tools) = self.tools.lock() else {
+            return;
+        };
+        let old_names = self
+            .mcp_tools
+            .lock()
+            .map(|map| map.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for name in old_names {
+            tools.remove(&name);
+        }
+        let mut registered = HashMap::new();
+        let serde_action = ActionId::try_from("mcp.invoke".to_owned());
+        if let Ok(action) = serde_action {
+            for (server_id, state, catalog) in self.mcp.statuses() {
+                if state != McpConnectionState::Ready {
+                    continue;
+                }
+                let Some(catalog) = catalog else {
+                    continue;
+                };
+                let destination = self
+                    .config
+                    .mcp
+                    .servers
+                    .iter()
+                    .find(|server| server.id == server_id)
+                    .map(|server| match &server.transport {
+                        agent_infra::mcp::McpTransportConfig::Http { endpoint } => {
+                            ActionDestination::Https(endpoint.clone())
+                        }
+                        agent_infra::mcp::McpTransportConfig::Stdio { .. } => {
+                            ActionDestination::Local
+                        }
+                    })
+                    .unwrap_or(ActionDestination::Local);
+                for capability in catalog
+                    .capabilities
+                    .iter()
+                    .filter(|capability| capability.kind == McpCapabilityKind::Tool)
+                {
+                    let route = McpToolRoute::new(server_id.as_str(), &capability.name);
+                    let definition = route.definition(
+                        &capability.description,
+                        capability
+                            .input_schema
+                            .clone()
+                            .unwrap_or_else(|| json!({"type": "object"})),
+                    );
+                    let executor = Arc::new(McpToolExecutor {
+                        manager: Arc::clone(&self.mcp),
+                        server_id: server_id.clone(),
+                        tool: capability.name.clone(),
+                    });
+                    if tools
+                        .register(
+                            definition,
+                            action.clone(),
+                            route.resource,
+                            ToolEffect::SideEffecting,
+                            executor,
+                        )
+                        .is_ok()
+                    {
+                        registered.insert(route.name, destination.clone());
+                    }
+                }
+            }
+        }
+        if let Ok(mut map) = self.mcp_tools.lock() {
+            *map = registered;
+        }
     }
 
     pub async fn history(
@@ -710,6 +830,7 @@ struct PolicyAuthorizer<'a> {
     grants: &'a dyn GrantStore,
     approver: &'a dyn ActionApprover,
     wasm_plugins: &'a HashMap<String, WasmPluginPolicy>,
+    tool_destinations: &'a HashMap<String, ActionDestination>,
 }
 
 impl<'a> PolicyAuthorizer<'a> {
@@ -742,14 +863,12 @@ impl<'a> PolicyAuthorizer<'a> {
                 )
             }
             AuthKind::Tool(tool) => {
-                // 动作身份由工具目录声明，宿主不再按工具名称硬编码。
-                let destination = match self.wasm_plugins.get(tool.tool) {
-                    Some(plugin) => match &plugin.destination {
-                        Some(endpoint) => ActionDestination::Https(endpoint.clone()),
-                        None => ActionDestination::Local,
-                    },
-                    None => ActionDestination::Local,
-                };
+                // 动作身份由工具目录声明，宿主不再按工具名称硬编码；destination 来自工具注册时记录的映射。
+                let destination = self
+                    .tool_destinations
+                    .get(tool.tool)
+                    .cloned()
+                    .unwrap_or(ActionDestination::Local);
                 (
                     tool.action.as_str(),
                     tool.resource.to_owned(),
@@ -1000,6 +1119,81 @@ fn map_credential_error(error: CredentialError) -> ModelTransportError {
 }
 
 /// 本地 Wasm 工具执行器：输入/输出为 JSON 字符串，错误映射为稳定工具错误码。
+struct McpToolExecutor {
+    manager: Arc<McpManager>,
+    server_id: McpServerId,
+    tool: String,
+}
+
+#[async_trait]
+impl ToolExecutor for McpToolExecutor {
+    fn prepare(
+        &self,
+        arguments: &serde_json::Value,
+        _config: &agent_app::agent::AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        Ok(Invocation::External {
+            name: "mcp".to_owned(),
+            arguments: arguments.clone(),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        let Invocation::External { arguments, .. } = invocation else {
+            return ToolOutcome::Error {
+                code: TOOL_FAILED.to_owned(),
+            };
+        };
+        match self
+            .manager
+            .call_tool(&self.server_id, &self.tool, arguments.clone())
+            .await
+        {
+            Ok(output) => ToolOutcome::Result {
+                value: mcp_output_value(output),
+            },
+            Err(error) => ToolOutcome::Error {
+                code: match error {
+                    McpError::InvalidArguments => INVALID_ARGUMENTS,
+                    McpError::UnknownCapability => UNKNOWN_TOOL,
+                    McpError::Transport(McpTransportError::Timeout) => TIMEOUT,
+                    _ => TOOL_FAILED,
+                }
+                .to_owned(),
+            },
+        }
+    }
+}
+
+fn mcp_output_value(output: McpToolOutput) -> serde_json::Value {
+    let content = output
+        .content
+        .into_iter()
+        .map(|item| match item {
+            McpToolContent::Text(text) => json!({"type": "text", "text": text}),
+            McpToolContent::ResourceText { uri, text } => {
+                json!({"type": "resource", "resource": {"uri": uri, "text": text}})
+            }
+            McpToolContent::Binary {
+                kind,
+                mime_type,
+                bytes,
+            } => json!({"type": kind, "mimeType": mime_type, "bytes": bytes}),
+            McpToolContent::Unsupported => json!({"type": "unsupported"}),
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "content": content,
+        "isError": output.is_error,
+        "truncated": output.truncated,
+    })
+}
+
 struct HostWasmExecutor {
     module: WasmModule,
     timeout: Duration,
