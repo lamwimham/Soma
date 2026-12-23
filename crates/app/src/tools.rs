@@ -727,7 +727,7 @@ mod tests {
         );
         assert_eq!(
             registry.register(
-                echo_definition("a/b/c"),
+                echo_definition("a/b/c/d"),
                 ActionId::try_from("memory.read".to_owned()).unwrap(),
                 "memory/query".to_owned(),
                 ToolEffect::ReadOnly,
