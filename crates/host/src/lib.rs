@@ -675,7 +675,33 @@ impl DesktopHost {
         )
         .await
         {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                // 审计只记录服务器来源/版本与能力标识，不记录 URL、头或内容。
+                let catalog = self.mcp.server_catalog(server_id);
+                let server_name = catalog
+                    .as_ref()
+                    .map(|catalog| catalog.server_name.clone())
+                    .unwrap_or_default();
+                let server_version = catalog
+                    .as_ref()
+                    .map(|catalog| catalog.server_version.clone())
+                    .unwrap_or_default();
+                AuditEvents {
+                    sink: self.audit.as_ref(),
+                }
+                .append(
+                    &action,
+                    AuditEventBody::McpCapability {
+                        server_id: server_id.as_str().to_owned(),
+                        server_name,
+                        server_version,
+                        capability_kind: kind.to_owned(),
+                        name: name.to_owned(),
+                    },
+                )
+                .map_err(|_| HostError::PolicyUnavailable)?;
+                Ok(())
+            }
             Err(
                 AuthorizationError::Denied
                 | AuthorizationError::Expired
