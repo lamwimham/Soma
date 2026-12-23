@@ -124,7 +124,7 @@ impl ActionClass {
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,
-            "mcp.invoke" => Self::Mcp,
+            "mcp.invoke" | "mcp.read" => Self::Mcp,
             "credential.add"
             | "credential.replace"
             | "payment.transfer"
@@ -148,10 +148,9 @@ impl ActionClass {
         matches!(
             (self, destination),
             (Self::Local | Self::WasmRead, ActionDestination::Local)
-                | (
-                    Self::Model | Self::WasmOutbound | Self::Mcp,
-                    ActionDestination::Https(_)
-                )
+                | (Self::Model | Self::WasmOutbound, ActionDestination::Https(_))
+                // stdio MCP servers run locally; HTTP MCP servers stay bound to their HTTPS endpoint.
+                | (Self::Mcp, ActionDestination::Https(_) | ActionDestination::Local)
         )
     }
 
