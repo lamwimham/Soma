@@ -1,0 +1,59 @@
+# M3 controlled tool-calling and MCP workflow acceptance
+
+Maintained in English. Tracks issue #41: cross-layer evidence for the M3 desktop MVP and the
+remaining gaps before it can be declared complete.
+
+## Supported scope
+
+- Bounded model/tool loop with `memory_search`, `load_skill`, sandboxed Wasm tools, outbound
+  Wasm network tools, and MCP tools (`mcp/<server>/<tool>`) through one shared
+  `authorize_action` path (policy, L2 approval, single-use grants, decision/approval/grant/outcome
+  audit, dispatch records).
+- MCP configured server lifecycle: explicit config, state machine
+  (`configured/connecting/ready/needs_auth/failed/disabled`), HTTP (JSON/SSE) and stdio transports,
+  capability discovery, reconnect/credential change/removal/shutdown, bounded redacted tool calls.
+- MCP sourced capabilities: resources and prompts (`mcp.read`), remote Skill manifests with
+  on-demand loading, listed-path and digest validation, cache invalidation on reconnect/credential
+  change, `mcp_capability` audit reference events carrying server origin/version without URLs,
+  headers or content.
+- Desktop approval: platform confirmation on macOS with keychain-backed HMAC challenge signing;
+  other platforms fail closed until a native adapter exists. Evidence for signing/platform checks
+  is tracked with #24/#30/#36.
+
+## Acceptance evidence
+
+| #41 criterion | Evidence |
+| --- | --- |
+| Allowed low-risk actions complete with correlated result and audit | `crates/host/tests/desktop_host.rs`: MCP tool through the shared gateway (`mcp_tool_runs_through_the_shared_gateway_and_redacts_credentials`), Wasm tool after approval, network tool after approval, provider proxy path; app loop suites under `crates/app/tests/`. |
+| Denied / unapproved / changed-scope / stale / timed-out / malformed produce no unauthorized side effect and a recoverable outcome | `crates/host/tests/desktop_host.rs`: `mcp_tool_without_a_policy_rule_never_reaches_the_server`, `denied_network_tool_makes_no_request`, `disconnected_mcp_tools_are_removed_from_the_catalog`; `crates/infra/tests/mcp_tool_call.rs`: invalid arguments/unknown tool never call the server, timeout and disconnect fail closed, malformed output rejected; `crates/infra/tests/grant_store.rs`: exhausted/changed/revoked grants; `crates/app/tests/approval_contract.rs`: forged/cancelled/rejected approval evidence fails closed. |
+| Repeated model and tool rounds are bounded; cancellation stops further dispatch | `crates/app/tests/headless_agent_loop.rs` and `crates/host/tests/desktop_host.rs` loop/dispatch suites; `crates/core/src/security` grant tests for single use. |
+| Interrupted external call has an explicit unknown outcome on restart; unresolved requests await explicit resolution | `crates/host/tests/desktop_host.rs` restart/retry and dispatch tests; `crates/infra/tests/` attempt recovery suites; desktop IPC `dispatches` / `resolve_dispatch` (crates/host dispatches/resolve tests, src-tauri commands). |
+| MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
+| M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
+| Platform coverage before MVP completion | **Open**: signed desktop host and approval mechanism evidence for macOS Apple silicon and Windows x64 are tracked by #24/#30/#36; Windows Hello adapter is not implemented (non-macOS fails closed), and `src-tauri/ui` is absent so the manual desktop runbook has not been executed. |
+
+## Local verification
+
+```sh
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo clippy --workspace --locked -- -D warnings
+cargo test --workspace --locked
+CARGO_TARGET_DIR=/tmp/soma-tauri-target cargo check --manifest-path src-tauri/Cargo.toml --locked
+CARGO_TARGET_DIR=/tmp/soma-tauri-target cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
+
+Desktop manual sequence: `docs/desktop-acceptance.md` (run by the maintainer on the macOS host;
+results must be recorded before the desktop MVP is declared complete).
+
+## Remaining gaps
+
+1. Platform evidence and signed desktop builds for macOS Apple silicon and Windows x64 (#24/#30/#36).
+   The current M1 harness uses local/ad-hoc signing; production signing belongs to M2.
+2. Windows Hello (or equivalent) native approval adapter; non-macOS currently fails closed.
+3. Desktop UI (`src-tauri/ui`) and MCP configuration/IPC surfaces are not implemented, so the
+   manual desktop runbook cannot yet be executed end to end.
+4. The manual `docs/desktop-acceptance.md` run has not been recorded by the maintainer.
+
+Contract-level M3 implementation is covered by the test suites above; #41 remains open until the
+platform and desktop UI gaps are closed and the manual runbook evidence is recorded.
