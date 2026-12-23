@@ -39,3 +39,100 @@ impl AgentMcpContext {
             .flat_map(|catalog| catalog.capabilities.iter())
     }
 }
+
+use agent_core::model::ModelToolDefinition;
+
+/// MCP 工具在模型工具目录与策略动作中的命名空间前缀。
+pub const MCP_TOOL_NAMESPACE: &str = "mcp";
+const MAX_TOOL_NAME_BYTES: usize = 64;
+
+/// 服务器范围内的 MCP 工具路由：对外工具名、原始 server/tool 与策略资源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolRoute {
+    pub name: String,
+    pub server_id: String,
+    pub tool: String,
+    pub resource: String,
+}
+
+impl McpToolRoute {
+    /// 规范化 MCP 工具名：`mcp/<server>/<tool>`，仅保留小写字母、数字、`_`、`-`。
+    /// 若服务器或工具名发生改写/截断，追加由原始 server/tool 计算的稳定哈希，避免不同原始名归一后碰撞。
+    pub fn new(server_id: &str, tool: &str) -> Self {
+        let (server_part, server_changed) = sanitize_segment(server_id, "server");
+        let (tool_part, tool_changed) = sanitize_segment(tool, "tool");
+        let changed = server_changed || tool_changed;
+        let hash = stable_hash(server_id, tool);
+        let suffix = if changed {
+            format!("_{hash}")
+        } else {
+            String::new()
+        };
+        let prefix = format!("{MCP_TOOL_NAMESPACE}/{server_part}/");
+        let available = MAX_TOOL_NAME_BYTES.saturating_sub(prefix.len() + suffix.len());
+        let mut tool_part = tool_part;
+        if tool_part.len() > available {
+            // sanitize 只产生 ASCII，按字节截断安全。
+            tool_part.truncate(available);
+        }
+        if tool_part.is_empty() {
+            tool_part.push_str("tool");
+        }
+        let name = format!("{prefix}{tool_part}{suffix}");
+        Self {
+            name,
+            server_id: server_id.to_owned(),
+            tool: tool.to_owned(),
+            resource: format!("{MCP_TOOL_NAMESPACE}/{server_id}"),
+        }
+    }
+
+    /// MCP 目录中的工具描述在模型可见定义中带上服务器来源。
+    pub fn definition(
+        &self,
+        description: &str,
+        input_schema: serde_json::Value,
+    ) -> ModelToolDefinition {
+        let description = if description.trim().is_empty() {
+            format!("MCP tool from server '{}'.", self.server_id)
+        } else {
+            format!("MCP tool from server '{}': {description}", self.server_id)
+        };
+        ModelToolDefinition {
+            name: self.name.clone(),
+            description,
+            input_schema,
+        }
+    }
+}
+
+fn sanitize_segment(value: &str, fallback: &str) -> (String, bool) {
+    let mut out = String::new();
+    for ch in value.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' || lower == '-' {
+            out.push(lower);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push_str(fallback);
+        return (out, true);
+    }
+    let changed = out != value;
+    (out, changed)
+}
+
+fn stable_hash(server_id: &str, tool: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in server_id
+        .bytes()
+        .chain(std::iter::once(0))
+        .chain(tool.bytes())
+    {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{hash:08x}")
+}

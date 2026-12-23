@@ -256,9 +256,8 @@ impl ToolRegistry {
             .find(|entry| entry.definition.name == name)
     }
 
-    /// 目录移除入口：MCP 断连或工具被移除时由宿主调用（#38）。
-    #[allow(dead_code)]
-    pub(crate) fn remove(&mut self, name: &str) -> bool {
+    /// 目录移除入口：MCP 断连或工具被移除时由宿主调用（#38/#39）。
+    pub fn remove(&mut self, name: &str) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.definition.name != name);
         before != self.entries.len()
@@ -271,12 +270,16 @@ fn validate_name(name: &str) -> Result<(), ToolRegistryError> {
         return Err(ToolRegistryError::InvalidName);
     }
     let segments = name.split('/').collect::<Vec<_>>();
-    if segments.len() > 2
+    // 最多三段：内置 `namespace/tool`，以及 server 作用域的 `mcp/<server>/<tool>`。
+    if segments.len() > 3
         || segments.iter().any(|segment| {
             segment.is_empty()
-                || !segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+                || !segment.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'_'
+                        || byte == b'-'
+                })
         })
     {
         return Err(ToolRegistryError::InvalidName);
@@ -724,7 +727,7 @@ mod tests {
         );
         assert_eq!(
             registry.register(
-                echo_definition("a/b/c"),
+                echo_definition("a/b/c/d"),
                 ActionId::try_from("memory.read".to_owned()).unwrap(),
                 "memory/query".to_owned(),
                 ToolEffect::ReadOnly,
