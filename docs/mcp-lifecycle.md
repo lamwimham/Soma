@@ -84,6 +84,15 @@ connection's configured credential replaced by `[redacted]`. Transport failures,
 malformed result envelopes close the connection, clear the catalog and move the server to
 `failed`/`needs_auth`; the credential copy used for redaction is dropped on every close path.
 
+## Tool naming and registry (#39b slice)
+
+MCP tools enter the shared tool catalog under a server-scoped namespace `mcp/<server>/<tool>`
+with policy resource `mcp/<server>`. Server and tool segments are normalized to lowercase ASCII
+letters, digits, `_` and `-`; when rewriting or truncation is needed (or names exceed 64 bytes), a
+stable hash of the original pair is appended so distinct MCP names cannot collide. The model-visible
+description carries the server origin. `ToolRegistry` accepts up to three name segments and now
+exposes `remove` for catalog sync on disconnect/removal.
+
 ## Not yet implemented
 
 - Registration of MCP tools into the shared tool loop/gateway, grant invalidation on catalog
