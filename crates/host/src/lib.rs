@@ -12,6 +12,7 @@ use agent_app::agent::{AgentLoop, AgentLoopConfig, Cancellation, TurnOutcome, Tu
 use agent_app::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
+use agent_app::mcp::{AgentMcpContext, McpServerStatus};
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
 use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
@@ -408,6 +409,22 @@ impl DesktopHost {
     /// 所有 ready 服务器的目录（含来源与协议版本）。
     pub fn mcp_catalogs(&self) -> Vec<McpServerCatalog> {
         self.mcp.catalog()
+    }
+
+    /// 绑定到当前 Agent 的 MCP 状态与目录（应用层只读视图）。
+    pub fn mcp_context(&self) -> AgentMcpContext {
+        AgentMcpContext::new(
+            self.config.agent_did.clone(),
+            self.mcp
+                .statuses()
+                .into_iter()
+                .map(|(server_id, state, catalog)| McpServerStatus {
+                    server_id,
+                    state,
+                    catalog,
+                })
+                .collect(),
+        )
     }
 
     /// 取出待处理的生命周期/目录事件。

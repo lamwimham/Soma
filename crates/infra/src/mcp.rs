@@ -5,7 +5,6 @@
 //! handed only to the transport factory, never to catalogs, states or errors.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,61 +17,21 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use agent_core::mcp::{
+    McpCapability, McpCapabilityKind, McpCatalogEvent, McpConnectionState, McpServerCatalog,
+    McpServerId, McpServerIdError,
+};
+
 use crate::credentials::CredentialSecretStore;
-
-/// Stable MCP server identity. Used as the catalog namespace and never derived from a tool name.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct McpServerId(String);
-
-impl McpServerId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for McpServerId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum McpConfigError {
-    #[error("mcp server id is invalid")]
-    InvalidServerId,
     #[error("mcp server already exists")]
     DuplicateServer,
     #[error("mcp credential does not match the server destination")]
     CredentialMismatch,
     #[error("mcp server timeout is invalid")]
     InvalidTimeout,
-}
-
-impl TryFrom<&str> for McpServerId {
-    type Error = McpConfigError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        let valid = !value.is_empty()
-            && value.len() <= 48
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-            && value != "."
-            && value != "..";
-        if valid {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err(McpConfigError::InvalidServerId)
-        }
-    }
-}
-
-impl TryFrom<String> for McpServerId {
-    type Error = McpConfigError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
-    }
 }
 
 /// Selected transport for a configured server. Config is explicit and separate from plugin
@@ -134,70 +93,6 @@ impl McpServerConfig {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McpConnectionState {
-    Configured,
-    Connecting,
-    Ready,
-    NeedsAuth,
-    Failed,
-    Disabled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum McpCapabilityKind {
-    Tool,
-    Resource,
-    Prompt,
-    Skill,
-}
-
-impl McpCapabilityKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Tool => "tool",
-            Self::Resource => "resource",
-            Self::Prompt => "prompt",
-            Self::Skill => "skill",
-        }
-    }
-}
-
-/// One discovered capability, attributed to its server. Resources use their URI as name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpCapability {
-    pub server_id: McpServerId,
-    pub kind: McpCapabilityKind,
-    pub name: String,
-    pub description: String,
-    pub input_schema: Option<Value>,
-}
-
-/// The current catalog of one ready server, including origin and protocol version.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServerCatalog {
-    pub server_id: McpServerId,
-    pub server_name: String,
-    pub server_version: String,
-    pub transport: &'static str,
-    pub capabilities: Vec<McpCapability>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpCatalogEvent {
-    StateChanged {
-        server_id: McpServerId,
-        state: McpConnectionState,
-    },
-    CatalogUpdated(McpServerCatalog),
-    CatalogCleared {
-        server_id: McpServerId,
-    },
-    ServerRemoved {
-        server_id: McpServerId,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -338,6 +233,19 @@ impl McpManager {
                 .get(id)
                 .and_then(|entry| entry.catalog.clone())
         })
+    }
+
+    /// Current state and catalog of every configured server, in identity order.
+    pub fn statuses(&self) -> Vec<(McpServerId, McpConnectionState, Option<McpServerCatalog>)> {
+        self.lock_registry()
+            .map(|registry| {
+                registry
+                    .servers
+                    .iter()
+                    .map(|(id, entry)| (id.clone(), entry.state, entry.catalog.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Drains lifecycle/catalog events for the host or UI.

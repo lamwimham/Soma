@@ -1005,6 +1005,16 @@ async fn mcp_servers_are_configured_and_exposed_through_the_host() {
     assert!(events
         .iter()
         .any(|event| matches!(event, McpCatalogEvent::CatalogUpdated(_))));
+    let context = host.mcp_context();
+    assert_eq!(context.agent_did, agent);
+    assert_eq!(context.ready_servers().count(), 1);
+    assert_eq!(
+        context
+            .ready_capabilities()
+            .map(|capability| capability.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["echo"]
+    );
 
     let missing = McpServerId::try_from("missing").unwrap();
     assert!(matches!(
@@ -1015,6 +1025,7 @@ async fn mcp_servers_are_configured_and_exposed_through_the_host() {
     host.mcp_disconnect(&id).await.unwrap();
     assert_eq!(host.mcp_state(&id), Some(McpConnectionState::Configured));
     assert!(host.mcp_catalogs().is_empty());
+    assert_eq!(host.mcp_context().ready_capabilities().count(), 0);
 
     host.mcp_connect(&id).await.unwrap();
     host.mcp_disable(&id).await.unwrap();

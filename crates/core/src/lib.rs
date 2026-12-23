@@ -2,6 +2,7 @@ pub mod audit;
 pub mod conversation;
 pub mod credentials;
 pub mod identity;
+pub mod mcp;
 pub mod memory;
 pub mod model;
 pub mod security;
