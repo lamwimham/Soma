@@ -1345,3 +1345,68 @@ async fn disconnected_mcp_tools_are_removed_from_the_catalog() {
         .iter()
         .any(|tool| tool.name.starts_with("mcp/")));
 }
+
+const MCP_LOCAL_POLICY: &str = r#"{
+  "schema_version": 1,
+  "revision": 7,
+  "rules": [
+    {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {
+      "action_id": "model.invoke",
+      "destination": "https://provider.example/chat",
+      "max_data_scope": "agent_private"
+    },
+    {
+      "action_id": "mcp.invoke",
+      "resource": "mcp/alpha",
+      "max_data_scope": "agent_private"
+    }
+  ]
+}"#;
+
+#[tokio::test]
+async fn stdio_mcp_tool_runs_under_a_local_destination_policy_rule() {
+    let directory = TempDirectory::new("mcp-stdio");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let transport = McpLoopTransport::new("local stdio output".to_owned());
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(MCP_LOCAL_POLICY.to_owned());
+    let server = McpServerConfig::new(
+        McpServerId::try_from("alpha").unwrap(),
+        McpTransportConfig::Stdio {
+            program: "/bin/echo".into(),
+            args: Vec::new(),
+            env: Default::default(),
+        },
+    );
+    config.mcp = McpSetup {
+        servers: vec![server],
+        transport: Some(std::sync::Arc::new(McpLoopFactory {
+            transport: std::sync::Arc::clone(&transport),
+        })),
+        secrets: None,
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(mcp_call("call_mcp", "mcp/alpha/echo"))),
+        Ok(text_response("Local MCP done.")),
+    ]);
+    let host = open_host(config, std::sync::Arc::clone(&provider), &clock);
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run the tool.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Local MCP done."));
+    assert_eq!(transport.tool_calls(), 1);
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_mcp")
+        .expect("MCP tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected MCP tool result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["content"][0]["text"], "local stdio output");
+}
