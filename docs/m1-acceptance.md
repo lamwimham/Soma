@@ -103,3 +103,5 @@ and [#58](https://github.com/lamwimham/Soma/pull/58) all passed both checks befo
 M1 can be marked complete only after the platform rows have signed evidence and this matrix is
 updated with that evidence. Until then the implementation work is complete but the milestone stays
 open.
+
+M3 acceptance tracking and current gaps are recorded in [M3 acceptance](m3-acceptance.md).
