@@ -1665,3 +1665,97 @@ async fn mcp_capability_reads_without_policy_are_denied_without_server_calls() {
     ));
     assert_eq!(transport.capability_calls(), 0);
 }
+
+struct McpLoopQueueFactory {
+    transports: Mutex<VecDeque<Arc<McpLoopTransport>>>,
+}
+
+#[async_trait]
+impl McpTransportFactory for McpLoopQueueFactory {
+    async fn open(
+        &self,
+        _config: &McpServerConfig,
+        _credential: Option<zeroize::Zeroizing<Vec<u8>>>,
+    ) -> Result<std::sync::Arc<dyn McpTransport>, McpTransportError> {
+        Ok(self
+            .transports
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted MCP transport") as std::sync::Arc<dyn McpTransport>)
+    }
+}
+
+#[tokio::test]
+async fn reconnected_mcp_capability_reads_require_fresh_authorization() {
+    let directory = TempDirectory::new("mcp-cap-reconnect");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let first = McpLoopTransport::new("unused".to_owned());
+    let second = McpLoopTransport::new("unused".to_owned());
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(MCP_READ_POLICY.to_owned());
+    config.mcp = McpSetup {
+        servers: vec![mcp_http_server()],
+        transport: Some(std::sync::Arc::new(McpLoopQueueFactory {
+            transports: Mutex::new(
+                vec![
+                    std::sync::Arc::clone(&first),
+                    std::sync::Arc::clone(&second),
+                ]
+                .into(),
+            ),
+        })),
+        secrets: Some(std::sync::Arc::new(McpHostSecrets {
+            secret: MCP_LOOP_SENTINEL.to_owned(),
+        })),
+    };
+    let host = open_host(
+        config,
+        ScriptedProvider::scripted(vec![Ok(text_response("unused"))]),
+        &clock,
+    );
+    let id = McpServerId::try_from("alpha").unwrap();
+    host.mcp_connect(&id).await.unwrap();
+    host.mcp_load_remote_skill(&scope(), Uuid::now_v7(), &id, "notes")
+        .await
+        .unwrap();
+    assert_eq!(first.capability_calls(), 1);
+
+    host.mcp_reconnect(&id).await.unwrap();
+    assert_eq!(second.capability_calls(), 0);
+    let skill = host
+        .mcp_load_remote_skill(&scope(), Uuid::now_v7(), &id, "notes")
+        .await
+        .unwrap();
+    assert!(skill.instructions.contains("[redacted]"));
+    // The reconnect cleared the catalog/cache: the new transport is used and a fresh
+    // approval/authorization cycle is recorded for the second read.
+    assert_eq!(second.capability_calls(), 1);
+    drop(host);
+    let store_clock = std::sync::Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 60).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record.event.body.kind() == "approval_outcome")
+            .count(),
+        2
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record.event.body.kind() == "mcp_capability")
+            .count(),
+        2
+    );
+}

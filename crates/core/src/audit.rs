@@ -214,6 +214,14 @@ pub enum AuditEventBody {
     PolicyChanged {
         revision: NonZeroU64,
     },
+    /// MCP 能力引用：只记录来源、版本与能力标识，不记录 URL、头或内容。
+    McpCapability {
+        server_id: String,
+        server_name: String,
+        server_version: String,
+        capability_kind: String,
+        name: String,
+    },
 }
 
 impl AuditEventBody {
@@ -229,6 +237,7 @@ impl AuditEventBody {
             Self::CredentialOutcome { .. } => "credential_outcome",
             Self::ExecutionOutcome { .. } => "execution_outcome",
             Self::PolicyChanged { .. } => "policy_changed",
+            Self::McpCapability { .. } => "mcp_capability",
         }
     }
 

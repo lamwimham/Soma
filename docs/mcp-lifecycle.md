@@ -149,9 +149,13 @@ for UI references; redacted content and credentials never appear in audit record
 authorized reads with redaction, audit kinds, unchanged tool inventory, unknown/unlisted paths with
 zero transport calls, and policy denial with zero server calls.
 
+Authorized capability reads also append a `mcp_capability` audit event carrying server id,
+server name, current server version, capability kind and name — never URLs, headers or content;
+`mcp.read` policy/approval/grant events remain as before. Host tests assert that the audit trail
+includes the origin/version and sentinel-free references, and that after reconnect/re-discovery a
+second skill load requires a fresh approval cycle (the earlier single-use approval is not reused).
+
 ## Not yet implemented
 
-- Audit records currently capture `mcp.read` action identity and binding hash (not server/version);
-  UI reference views carry origin/version. Desktop MCP IPC/configuration UI and remote Skill
-  approval-retention fixtures remain. The developer shell still starts with no configured MCP
-  servers by default.
+- Desktop MCP IPC/configuration UI; the developer shell still starts with no configured MCP
+  servers by default. M3 end-to-end verification is tracked by #41.
