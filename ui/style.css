@@ -119,6 +119,28 @@ body:not(.booting) .boot { display: none; }
 }
 .provider.development .status-dot { background: #c08a3a; box-shadow: 0 0 0 3px rgba(192, 138, 58, 0.14); }
 .provider.development { color: #7d5a24; }
+.tool-policy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.tool-policy select {
+  max-width: 112px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 8px;
+}
+.tool-policy select:hover { border-color: var(--line-strong); background: #fff; }
+.tool-policy select:disabled { cursor: default; opacity: 0.5; }
+.tool-policy select:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
 .top-btn {
   display: inline-flex;
   align-items: center;

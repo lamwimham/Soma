@@ -128,7 +128,6 @@ const UI_KEYS: &[&str] = &[
     "ui.results.close",
     "ui.results.view",
     "ui.approval.kicker",
-    "ui.approval.model_title",
     "ui.approval.generic_title",
     "ui.approval.local_destination",
     "ui.approval.action",
@@ -165,6 +164,11 @@ const UI_KEYS: &[&str] = &[
     "a11y.approval",
     "a11y.result_preview",
     "a11y.stop",
+    "ui.tools.label",
+    "ui.tools.require",
+    "ui.tools.trust",
+    "ui.chat.hint.trust",
+    "a11y.external_tools",
 ];
 
 #[derive(Serialize)]
@@ -175,6 +179,7 @@ pub struct Bootstrap {
     pub messages: BTreeMap<String, String>,
     pub skills: Vec<SkillView>,
     pub provider: ProviderStatus,
+    pub external_tools_trusted: bool,
 }
 
 #[derive(Serialize)]
@@ -232,6 +237,13 @@ pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
     bootstrap_view(&state)
 }
 
+#[tauri::command]
+pub fn set_external_tool_trust(state: State<'_, AppState>, trusted: bool) -> Result<(), UiError> {
+    state
+        .set_external_tools_trusted(trusted)
+        .map_err(|error| ui_error(&state, &error))
+}
+
 fn bootstrap_view(state: &AppState) -> Bootstrap {
     let mut messages = BTreeMap::new();
     for key in UI_KEYS {
@@ -244,6 +256,7 @@ fn bootstrap_view(state: &AppState) -> Bootstrap {
         messages,
         skills: skill_views(state),
         provider: state.provider(),
+        external_tools_trusted: state.external_tools_trusted(),
     }
 }
 

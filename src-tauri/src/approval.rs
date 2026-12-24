@@ -1,6 +1,9 @@
 //! L2 审批模式与可测的委托逻辑；平台弹窗只做薄封装。
 //!
-//! 审批模式：
+//! 用户主动发送消息即视为同意本次模型请求：桌面端对 `model.invoke` 不展示审批卡片，
+//! 也不要求系统在场认证（见 [`ApprovalRouter`]）。模型请求仍由应用密钥签发并验证
+//! 审批证据，随后走既有 grant、凭据与审计路径。外部工具动作由用户设置决定：需要授权时
+//! 继续按审批模式确认；设为全权信任时不弹卡片、不做系统在场认证：
 //! - `prompt`（默认）：每次 L2 动作都由平台确认。
 //! - `session:<秒>`：一次确认后，同一动作作用域在 TTL 内自动放行。
 //! - `auto`：开发态自动批准，日志与文档都标注为不可发布默认值。
@@ -8,6 +11,7 @@
 //! 无论哪种模式，challenge、绑定校验、grant 签发与审计仍走同一条 M1 路径。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_app::security::ApprovalService;
@@ -251,6 +255,65 @@ impl ActionApprover for PlatformApprover {
     }
 }
 
+/// 桌面审批路由：模型请求由应用自动签发审批证据；外部工具由用户设置决定是否自动放行。
+///
+/// 产品决定：用户点击发送的当前消息视为对本次模型请求的同意，因此不弹审批卡片、
+/// 不要求系统在场认证。外部工具在用户选择“全权信任”时不弹卡片；否则走配置的交互式审批。
+/// 所有路径仍经过既有 policy、grant、凭据边界与审计。
+pub struct ApprovalRouter {
+    auto: Arc<PlatformApprover>,
+    interactive: Arc<PlatformApprover>,
+    trust_external_tools: Arc<AtomicBool>,
+}
+
+impl ApprovalRouter {
+    pub fn new(
+        auto: Arc<PlatformApprover>,
+        interactive: Arc<PlatformApprover>,
+        trust_external_tools: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            auto,
+            interactive,
+            trust_external_tools,
+        }
+    }
+
+    /// “全权信任”只覆盖已知外部工具动作；新增外部工具动作时必须在此登记。
+    /// 被策略抬高到 L2 的本地动作不适用该设置，仍需授权。
+    fn is_external_tool_action(action_id: &str) -> bool {
+        matches!(
+            action_id,
+            "wasm.network_outbound" | "mcp.invoke" | "mcp.read"
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl ActionApprover for ApprovalRouter {
+    async fn verify(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+        lifetime: TimeDelta,
+        max_uses: u8,
+    ) -> Result<VerifiedApproval, ApprovalError> {
+        let action_id = action.facts().action_id.as_str();
+        let trusted = action_id == "model.invoke"
+            || (Self::is_external_tool_action(action_id)
+                && self.trust_external_tools.load(Ordering::SeqCst));
+        if trusted {
+            self.auto
+                .verify(action, evaluation, lifetime, max_uses)
+                .await
+        } else {
+            self.interactive
+                .verify(action, evaluation, lifetime, max_uses)
+                .await
+        }
+    }
+}
+
 struct SessionVerifier<'a> {
     mode: ApprovalMode,
     confirmation: Arc<dyn UserConfirmation>,
@@ -457,7 +520,9 @@ mod tests {
       "revision": 7,
       "rules": [
         {"action_id": "model.invoke", "destination": "https://provider.example/chat", "max_data_scope": "agent_private"},
-        {"action_id": "model.invoke", "destination": "https://other.example/chat", "max_data_scope": "agent_private"}
+        {"action_id": "model.invoke", "destination": "https://other.example/chat", "max_data_scope": "agent_private"},
+        {"action_id": "mcp.invoke", "destination": "https://mcp.example/sse", "resource": "mcp/server/tool", "max_data_scope": "agent_private"},
+        {"action_id": "memory.read", "resource": "memory/manual", "max_data_scope": "agent_private", "risk_floor": "l2"}
       ]
     }"#;
 
@@ -531,8 +596,123 @@ mod tests {
         (action, evaluation)
     }
 
+    fn prepared_mcp(policy: &LocalPolicy) -> (PreparedAction, PolicyEvaluation) {
+        let agent = AgentDid::try_from("did:web:local.soma".to_owned()).unwrap();
+        let facts = ActionFacts {
+            action_id: ActionId::try_from("mcp.invoke".to_owned()).unwrap(),
+            context: ActionContext {
+                owner: UserId::from(Uuid::from_u128(1)),
+                agent_did: agent.clone(),
+                device: DeviceId::from(Uuid::from_u128(2)),
+                task: TaskId::from(Uuid::from_u128(3)),
+                request_id: Uuid::from_u128(4),
+                attempt_id: Uuid::from_u128(5),
+            },
+            target: ActionTarget {
+                resource: ActionResource::new(agent, "mcp/server/tool".to_owned()).unwrap(),
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Https(
+                    HttpsEndpoint::try_from("https://mcp.example/sse").unwrap(),
+                ),
+                plugin: None,
+            },
+            policy_revision: policy.revision().unwrap(),
+        };
+        let proposal: ActionProposal =
+            serde_json::from_value(json!({"action_id": "mcp.invoke"})).unwrap();
+        let action = prepare_action(proposal, facts, json!({"name": "search"})).unwrap();
+        let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
+        (action, evaluation)
+    }
+
+    fn prepared_local_l2(policy: &LocalPolicy) -> (PreparedAction, PolicyEvaluation) {
+        let agent = AgentDid::try_from("did:web:local.soma".to_owned()).unwrap();
+        let facts = ActionFacts {
+            action_id: ActionId::try_from("memory.read".to_owned()).unwrap(),
+            context: ActionContext {
+                owner: UserId::from(Uuid::from_u128(1)),
+                agent_did: agent.clone(),
+                device: DeviceId::from(Uuid::from_u128(2)),
+                task: TaskId::from(Uuid::from_u128(3)),
+                request_id: Uuid::from_u128(4),
+                attempt_id: Uuid::from(Uuid::from_u128(5)),
+            },
+            target: ActionTarget {
+                resource: ActionResource::new(agent, "memory/manual".to_owned()).unwrap(),
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Local,
+                plugin: None,
+            },
+            policy_revision: policy.revision().unwrap(),
+        };
+        let proposal: ActionProposal =
+            serde_json::from_value(json!({"action_id": "memory.read"})).unwrap();
+        let action = prepare_action(proposal, facts, json!({"query": "example"})).unwrap();
+        let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
+        (action, evaluation)
+    }
+
     fn policy() -> LocalPolicy {
         LocalPolicy::load(Some(POLICY))
+    }
+
+    #[tokio::test]
+    async fn approval_router_skips_confirmation_for_model_and_trusted_external_actions() {
+        let confirmation =
+            FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
+        let (_, clock) = clock();
+        let interactive = Arc::new(PlatformApprover::new(
+            ApprovalMode::Prompt,
+            confirmation.clone(),
+            test_signer(),
+            clock.clone(),
+        ));
+        let auto = Arc::new(PlatformApprover::new(
+            ApprovalMode::Auto,
+            confirmation.clone(),
+            test_signer(),
+            clock,
+        ));
+        let trust_external_tools = Arc::new(AtomicBool::new(false));
+        let approver = ApprovalRouter::new(
+            auto,
+            Arc::clone(&interactive),
+            Arc::clone(&trust_external_tools),
+        );
+        let policy = policy();
+
+        // 模型请求：不弹审批、不创建会话委托，但仍生成签名证据。
+        let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
+        approver
+            .verify(&action, &evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 0);
+        assert_eq!(interactive.active_session_until(), None);
+
+        // 默认要求授权时，外部 L2 动作仍走交互式审批。
+        let (external, external_evaluation) = prepared_mcp(&policy);
+        approver
+            .verify(&external, &external_evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 1);
+
+        // 用户选择全权信任后，外部工具动作自动放行。
+        trust_external_tools.store(true, Ordering::SeqCst);
+        approver
+            .verify(&external, &external_evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 1);
+
+        // 全权信任只针对外部工具；被策略抬到 L2 的本地动作仍走交互式审批。
+        let (local, local_evaluation) = prepared_local_l2(&policy);
+        approver
+            .verify(&local, &local_evaluation, TimeDelta::seconds(90), 1)
+            .await
+            .unwrap();
+        assert_eq!(confirmation.calls(), 2);
     }
 
     #[test]

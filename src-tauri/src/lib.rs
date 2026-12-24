@@ -14,6 +14,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::set_external_tool_trust,
             commands::configure_provider,
             commands::use_development_provider,
             commands::respond_approval,

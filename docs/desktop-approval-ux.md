@@ -1,6 +1,22 @@
 # Desktop approval experience
 
-Maintained in English. Keeps the M1 evidence contract; changes only what the user sees.
+Maintained in English. Keeps the M1 evidence contract for approval-gated actions; changes only
+what the user sees.
+
+## Scope (2026-12-24)
+
+- A user-initiated model request is approved by the Send gesture. The desktop auto-approves
+  `model.invoke` internally with app-signed evidence: no approval card and no OS presence
+  check. The request still goes through the same policy, grant, credential boundary, and audit
+  path. See [desktop shell](desktop-shell.md#approval).
+- External tool actions (currently `wasm.network_outbound`, `mcp.invoke`, `mcp.read`) follow
+  the user's **External tools** choice in the app bar: **Ask first** (default) shows the
+  approval card below for each action; **Trust all** auto-approves those external actions
+  internally with no card or OS presence check. The choice is stored in `settings.json`;
+  changing it revokes active approval sessions. Other L2 actions still use the interactive
+  approver, even when external tools are trusted.
+- Approval is not a privacy control. Minimizing and redacting what leaves the device is a
+  separate follow-up: [data localization and redaction](backlog/data-localization-and-redaction.md).
 
 ## Principles
 
@@ -20,10 +36,10 @@ Maintained in English. Keeps the M1 evidence contract; changes only what the use
    the reason and a **Try again** path that does not require restarting the app. The signed
    approval and its outcome remain linked in the audit log; a new attempt asks again.
 
-## Flow
+## Flow (approval-gated external actions)
 
 ```text
-model proposes L2 action
+agent proposes an external L2 action (Ask first mode)
   -> approval-requested event (facts only, no parameters or credentials)
   -> inline approval card: action, destination, data scope, artifact, risk
   -> user picks Deny / Allow once / Allow for 5 min
@@ -67,18 +83,23 @@ announced in the conversation.
 
 The inline approval card and session chip ship in the B · Rooms Chat first slice
 (`ui/main.js`, `ui/style.css`) with `src-tauri/src/approval_ui.rs` and the
-`respond_approval` / `approval_session` / `revoke_approval_session` commands. The host still
-signs and checks the same `ApprovalChallenge`, issues single-use grants, and writes the same
-audit records; the OS presence check is still the existing platform adapter.
+`respond_approval` / `approval_session` / `revoke_approval_session` commands. They appear only
+for approval-gated external L2 actions while the app-bar choice is **Ask first**. The top bar
+carries the **External tools** selector (`Ask first` / `Trust all`); the desktop persists it
+in `settings.json`.
 
+- `src-tauri/src/approval.rs` routes approvals with `ApprovalRouter`: `model.invoke` and
+  external actions while the trust setting is on use an app-key `PlatformApprover` in Auto
+  mode; other external actions use the configured interactive approver. All paths still sign
+  and verify the same `ApprovalChallenge`, issue single-use grants, and write the same audit
+  records.
 - The default `prompt` mode honors the per-card choice: Deny, Once, or a 5-minute Session.
 - Under `SOMA_APPROVAL_MODE=session:<ttl>`, the host delegates the exact scope for the
   environment TTL; the card still offers the three choices, but Once/Session both delegate for
   that TTL. This mode is for development and windowed acceptance runs.
-- Non-macOS targets fail closed (`UnsupportedConfirmation`) until a native presence adapter
-  exists.
+- Non-macOS targets fail closed (`UnsupportedConfirmation`) for interactive external approvals
+  until a native presence adapter exists; model sends and trusted external actions still work.
 - Touch ID/locked-device behaviour, real keychain prompts, and the signed-host acceptance
   evidence remain tracked in #24/#30/#36 and the runbook in
   [desktop acceptance](desktop-acceptance.md). The approval wait has no visible countdown in the
-  card, and a denied `model.invoke` request still maps to `provider_unavailable` at the host
-  transport boundary (the UI shows the correct receipt from the approval events).
+  card.

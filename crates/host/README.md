@@ -27,10 +27,12 @@ history, and runs the agent loop. Every model request and tool call passes throu
    and consumes a single-use grant before continuing. L1 tool calls proceed without a grant;
    denied actions never reach the provider or tool handler.
 
-`ActionApprover` is the only platform-specific piece. The desktop shell implements it with the
-platform verifier and the approval UI; tests implement it with a local fake. The current M1 flow
-asks for approval per L2 request. A later change can introduce bounded session approval without
-touching the kernel contracts.
+`ActionApprover` is the only platform-specific piece. The desktop shell implements it with
+`ApprovalRouter`: it auto-approves user-initiated `model.invoke` requests internally, and
+routes external L2 actions either to the platform verifier and approval UI or, when the user
+selects **External tools: Trust all**, to the same app-signed auto-approval path. Tests
+implement the port with a local fake. Every route still produces the same challenge, grant,
+credential, and audit records.
 
 ## Host operations
 
