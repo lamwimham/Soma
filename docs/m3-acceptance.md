@@ -30,7 +30,7 @@ remaining gaps before it can be declared complete.
 | Interrupted external call has an explicit unknown outcome on restart; unresolved requests await explicit resolution | `crates/host/tests/desktop_host.rs` restart/retry and dispatch tests; `crates/infra/tests/` attempt recovery suites; desktop IPC `dispatches` / `resolve_dispatch` (crates/host dispatches/resolve tests, src-tauri commands). |
 | MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
 | M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
-| Platform coverage before MVP completion | **Open**: signed desktop host and approval mechanism evidence for macOS Apple silicon and Windows x64 are tracked by #24/#30/#36; Windows Hello adapter is not implemented (non-macOS fails closed), and `src-tauri/ui` is absent so the manual desktop runbook has not been executed. |
+| Platform coverage before MVP completion | **Open**: signed desktop host and approval mechanism evidence for macOS Apple silicon and Windows x64 are tracked by #24/#30/#36; the Windows Hello adapter is not implemented (non-macOS fails closed). The B · Rooms Chat first slice of the desktop UI (#115) now exists under `ui/` and covers conversation, first-run provider setup, inline approval, the Results shelf, and Stop/Retry; the windowed runbook (`docs/desktop-acceptance.md`) has not yet been executed on the real host. |
 
 ## Local verification
 
@@ -51,8 +51,13 @@ results must be recorded before the desktop MVP is declared complete).
 1. Platform evidence and signed desktop builds for macOS Apple silicon and Windows x64 (#24/#30/#36/#113).
    The current M1 harness uses ad-hoc/local signing; production signing belongs to M2 packaging.
    Windows x64 build/CI and the Windows approval adapter are not implemented yet (#113).
-2. Desktop UI (`src-tauri/ui`): no conversation view, timeline, approval panel or catalog-backed
-   English surface is rendered yet (#115). This blocks executing `docs/desktop-acceptance.md`.
+2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
+   first-run provider setup, inline approval card + session chip, Results shelf, and
+   Stop/Retry over the real Tauri IPC. Memory/Skills management panels, a separate activity
+   timeline, and MCP configuration/status UI (#112) remain open follow-ups, as do the
+   windowed acceptance evidence and the deferred Voice room, deliverables, router/worker
+   sessions, compact window, and additional locales recorded in
+   [desktop UI direction](desktop-ui-rooms.md).
 3. MCP configuration/status/capability IPC/UI (#112): MCP can be configured only in code through
    `HostConfig.mcp`; the desktop app cannot connect a configured server or read resources/prompts/
    remote Skills yet. #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect
@@ -62,5 +67,6 @@ results must be recorded before the desktop MVP is declared complete).
    fake HTTP client).
 
 Contract-level M3 implementation is covered by the test suites above; #41 remains open until the
-platform, desktop UI and MCP IPC gates are closed and the manual runbook evidence is recorded.
+platform, desktop UI acceptance evidence and MCP IPC gates are closed and the manual runbook
+evidence is recorded.
 Delivery order and non-goals are tracked in [milestone alignment](milestone-alignment.md).

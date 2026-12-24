@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::desktop::AppState;
+use crate::approval::ApprovalChoice;
+use crate::desktop::{AppState, ProviderInput, ProviderStatus};
 
 const UI_KEYS: &[&str] = &[
     "app.title",
@@ -72,6 +73,98 @@ const UI_KEYS: &[&str] = &[
     "error.empty_reply",
     "error.invalid_input",
     "error.generic",
+    "error.setup_required",
+    "error.interrupted",
+    "action.stop",
+    "data_scope.public",
+    "data_scope.agent_private",
+    "data_scope.sensitive",
+    "ui.setup.aside_eyebrow",
+    "ui.setup.aside_title",
+    "ui.setup.aside_body",
+    "ui.setup.eyebrow",
+    "ui.setup.title",
+    "ui.setup.lede",
+    "ui.setup.provider",
+    "ui.setup.provider_value",
+    "ui.setup.endpoint",
+    "ui.setup.model",
+    "ui.setup.api_key",
+    "ui.setup.key_placeholder",
+    "ui.setup.note",
+    "ui.setup.connect",
+    "ui.setup.connecting",
+    "ui.setup.echo",
+    "ui.setup.echo_hint",
+    "ui.setup.error_key",
+    "ui.setup.error_connect",
+    "ui.setup.foot",
+    "ui.boot.failed",
+    "ui.chat.room",
+    "ui.chat.empty_title",
+    "ui.chat.empty_body",
+    "ui.chat.placeholder",
+    "ui.chat.hint",
+    "ui.chat.send_hint",
+    "ui.turn.stopped",
+    "ui.turn.not_run",
+    "ui.error.retry_hint",
+    "ui.provider.development",
+    "ui.provider.unconfigured",
+    "ui.results.eyebrow",
+    "ui.results.title",
+    "ui.results.subtitle",
+    "ui.results.section",
+    "ui.results.empty",
+    "ui.results.kind",
+    "ui.results.outcome_result",
+    "ui.results.outcome_error",
+    "ui.results.preview",
+    "ui.results.tool",
+    "ui.results.call",
+    "ui.results.outcome",
+    "ui.results.summary",
+    "ui.results.body",
+    "ui.results.close",
+    "ui.results.view",
+    "ui.approval.kicker",
+    "ui.approval.model_title",
+    "ui.approval.generic_title",
+    "ui.approval.local_destination",
+    "ui.approval.action",
+    "ui.approval.destination",
+    "ui.approval.scope",
+    "ui.approval.plugin",
+    "ui.approval.artifact",
+    "ui.approval.note",
+    "ui.approval.allow_once",
+    "ui.approval.allow_session",
+    "ui.approval.deny",
+    "ui.approval.details_summary",
+    "ui.approval.waiting",
+    "ui.approval.approved_once",
+    "ui.approval.approved_session",
+    "ui.approval.denied_title",
+    "ui.approval.denied_body",
+    "ui.approval.device_failed_title",
+    "ui.approval.device_failed_body",
+    "ui.approval.expired_title",
+    "ui.approval.expired_body",
+    "ui.approval.try_again",
+    "ui.approval.allowed_once",
+    "ui.approval.allowed_session",
+    "ui.approval.session_chip",
+    "ui.approval.session_revoke",
+    "a11y.message_input",
+    "a11y.message_list",
+    "a11y.working",
+    "a11y.results",
+    "a11y.provider",
+    "a11y.close",
+    "a11y.setup",
+    "a11y.approval",
+    "a11y.result_preview",
+    "a11y.stop",
 ];
 
 #[derive(Serialize)]
@@ -81,6 +174,7 @@ pub struct Bootstrap {
     pub locale: String,
     pub messages: BTreeMap<String, String>,
     pub skills: Vec<SkillView>,
+    pub provider: ProviderStatus,
 }
 
 #[derive(Serialize)]
@@ -135,6 +229,10 @@ pub struct TurnView {
 
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
+    bootstrap_view(&state)
+}
+
+fn bootstrap_view(state: &AppState) -> Bootstrap {
     let mut messages = BTreeMap::new();
     for key in UI_KEYS {
         messages.insert((*key).to_owned(), state.translator.translate(key, &[]));
@@ -144,7 +242,8 @@ pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
         conversation_id: Uuid::from(state.conversation.conversation_id).to_string(),
         locale: state.translator.active_locale().as_str().to_owned(),
         messages,
-        skills: skill_views(&state),
+        skills: skill_views(state),
+        provider: state.provider(),
     }
 }
 
@@ -156,7 +255,7 @@ pub async fn send_message(state: State<'_, AppState>, input: String) -> Result<T
 #[tauri::command]
 pub async fn retry_turn(state: State<'_, AppState>) -> Result<TurnView, UiError> {
     let latest = state
-        .host
+        .host()
         .latest_execution(&state.scope())
         .await
         .map_err(|error| ui_error(&state, &error))?;
@@ -179,18 +278,24 @@ pub fn cancel_turn(state: State<'_, AppState>) {
 }
 
 async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnView, UiError> {
+    if !state.provider().is_ready() {
+        return Err(UiError {
+            code: "setup_required".to_owned(),
+            message: state.translator.translate("error.setup_required", &[]),
+        });
+    }
     let cancellation = Cancellation::new();
     if let Ok(mut active) = state.active.lock() {
         *active = Some(cancellation.clone());
     }
-    let outcome = state
-        .host
+    let host = state.host();
+    let outcome = host
         .run_turn(&state.scope(), Uuid::now_v7(), input, &cancellation)
         .await;
     if let Ok(mut active) = state.active.lock() {
         *active = None;
     }
-    let messages = history_views(&state.host, &state.scope(), &state.translator).await;
+    let messages = history_views(&host, &state.scope(), &state.translator).await;
     Ok(match outcome {
         Ok(outcome) => TurnView {
             status: execution_status(outcome.execution.state),
@@ -209,7 +314,8 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
 
 #[tauri::command]
 pub async fn history(state: State<'_, AppState>) -> Result<Vec<MessageView>, UiError> {
-    Ok(history_views(&state.host, &state.scope(), &state.translator).await)
+    let host = state.host();
+    Ok(history_views(&host, &state.scope(), &state.translator).await)
 }
 
 #[tauri::command]
@@ -224,7 +330,7 @@ pub async fn memory_search(
         message: state.translator.translate("error.invalid_input", &[]),
     })?;
     let matches = state
-        .host
+        .host()
         .search_memory(query)
         .await
         .map_err(|error| ui_error(&state, &error))?;
@@ -240,7 +346,7 @@ pub async fn memory_capture(
     content: String,
 ) -> Result<MemoryView, UiError> {
     let item = state
-        .host
+        .host()
         .capture_memory(
             MemoryKind::Fact,
             content.trim().to_owned(),
@@ -259,7 +365,7 @@ pub async fn memory_inspect(
 ) -> Result<MemoryView, UiError> {
     let id = parse_memory_id(&state, &memory_id)?;
     let item = state
-        .host
+        .host()
         .inspect_memory(id)
         .await
         .map_err(|error| ui_error(&state, &error))?;
@@ -270,7 +376,7 @@ pub async fn memory_inspect(
 pub async fn memory_delete(state: State<'_, AppState>, memory_id: String) -> Result<(), UiError> {
     let id = parse_memory_id(&state, &memory_id)?;
     state
-        .host
+        .host()
         .delete_memory(id)
         .await
         .map_err(|error| ui_error(&state, &error))
@@ -295,6 +401,69 @@ pub fn translate(
     state.translator.translate(&key, &arguments)
 }
 
+/// 首启配置：验证模型配置、写入钥匙串/非秘密配置并替换运行时。
+#[tauri::command(rename_all = "snake_case")]
+pub async fn configure_provider(
+    state: State<'_, AppState>,
+    input: ProviderInput,
+) -> Result<Bootstrap, UiError> {
+    state.configure_provider(input).map_err(|_| UiError {
+        code: "invalid_input".to_owned(),
+        message: state.translator.translate("ui.setup.error_connect", &[]),
+    })?;
+    Ok(bootstrap_view(&state))
+}
+
+/// 开发回显 provider：仅本次运行有效，供无模型端点的本地验证。
+#[tauri::command]
+pub async fn use_development_provider(state: State<'_, AppState>) -> Result<Bootstrap, UiError> {
+    state.use_development_provider().map_err(|_| UiError {
+        code: "invalid_input".to_owned(),
+        message: state.translator.translate("ui.setup.error_connect", &[]),
+    })?;
+    Ok(bootstrap_view(&state))
+}
+
+fn approval_choice(decision: &str) -> Option<ApprovalChoice> {
+    match decision.trim() {
+        "deny" => Some(ApprovalChoice::Deny),
+        "once" => Some(ApprovalChoice::Once),
+        "session" => Some(ApprovalChoice::Session),
+        _ => None,
+    }
+}
+
+/// 界面把用户选择的审批范围送回等待中的审批；随后才进行系统在场确认。
+#[tauri::command(rename_all = "snake_case")]
+pub fn respond_approval(
+    state: State<'_, AppState>,
+    request_id: String,
+    decision: String,
+) -> Result<(), UiError> {
+    let choice = approval_choice(&decision).ok_or_else(|| invalid_input(&state))?;
+    if request_id.trim().is_empty() || !state.approvals.resolve(request_id.trim(), choice) {
+        return Err(UiError {
+            code: "approval_expired".to_owned(),
+            message: state.translator.translate("error.approval_expired", &[]),
+        });
+    }
+    Ok(())
+}
+
+/// 返回当前仍在有效期的会话审批到期时间（RFC 3339）；未开启时为 None。
+#[tauri::command]
+pub fn approval_session(state: State<'_, AppState>) -> Option<String> {
+    state
+        .approval_session_until()
+        .map(|until| until.to_rfc3339())
+}
+
+/// 撤销当前宿主内存中的会话审批；之后相同动作需要重新审批。
+#[tauri::command]
+pub fn revoke_approval_session(state: State<'_, AppState>) {
+    state.revoke_approval_session();
+}
+
 fn parse_memory_id(state: &AppState, value: &str) -> Result<MemoryId, UiError> {
     Uuid::parse_str(value)
         .map(MemoryId::from)
@@ -306,7 +475,7 @@ fn parse_memory_id(state: &AppState, value: &str) -> Result<MemoryId, UiError> {
 
 fn skill_views(state: &AppState) -> Vec<SkillView> {
     state
-        .host
+        .host()
         .skill_summaries()
         .iter()
         .map(|skill| SkillView {
@@ -513,6 +682,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_only_known_approval_decisions() {
+        assert_eq!(approval_choice("deny"), Some(ApprovalChoice::Deny));
+        assert_eq!(approval_choice("once"), Some(ApprovalChoice::Once));
+        assert_eq!(approval_choice("session"), Some(ApprovalChoice::Session));
+        assert_eq!(approval_choice(" allow "), None);
+        assert_eq!(approval_choice(""), None);
+    }
+
+    #[test]
     fn summarizes_errors_with_the_stable_code() {
         let translator = Translator::default();
         assert_eq!(
@@ -527,7 +705,6 @@ mod tests {
         );
     }
 }
-
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct DispatchView {
@@ -590,7 +767,7 @@ pub async fn dispatches(
 ) -> Result<Vec<DispatchView>, UiError> {
     let execution = parse_execution_id(&state, &execution_id)?;
     let records = state
-        .host
+        .host()
         .dispatches(&state.scope(), execution)
         .await
         .map_err(|error| ui_error(&state, &error))?;
@@ -610,7 +787,7 @@ pub async fn resolve_dispatch(
         return Err(invalid_input(&state));
     }
     state
-        .host
+        .host()
         .resolve_dispatch(
             &state.scope(),
             execution,
@@ -620,7 +797,7 @@ pub async fn resolve_dispatch(
         .await
         .map_err(|error| ui_error(&state, &error))?;
     let records = state
-        .host
+        .host()
         .dispatches(&state.scope(), execution)
         .await
         .map_err(|error| ui_error(&state, &error))?;

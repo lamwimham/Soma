@@ -27,4 +27,4 @@ Apple silicon covers the current development environment. Windows x64 retains th
 
 ## Later milestones
 
-Cross-device sync and mobile enrollment begin in M4, failover and edge execution in M5, broad third-party plugin distribution in M6, and distributed compute and DePIN settlement in M7. Voice, global shortcuts, and additional UI languages can be scoped independently after the relevant desktop foundations work. [Development roadmap](development-roadmap.md)
+Cross-device sync and mobile enrollment begin in M4, failover and edge execution in M5, broad third-party plugin distribution in M6, and distributed compute and DePIN settlement in M7. Voice, global shortcuts, and additional UI languages can be scoped independently after the relevant desktop foundations work. The selected B · Rooms UI direction and the deferred Voice room, deliverables, and router/worker milestones are recorded in [desktop UI direction](desktop-ui-rooms.md). [Development roadmap](development-roadmap.md)

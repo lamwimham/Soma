@@ -43,7 +43,7 @@ Soma is an early-stage, local-first Personal Agent. One agent works across deskt
 | Identity | Separate identities for the owner, the agent (DID), and each device |
 | Sync | End-to-end encrypted CRDT across devices (planned, M4) |
 | Interface language | English first; catalog-backed localization with locale fallback |
-| Status | Pre-alpha — M0 complete; M1–M3 implementation landed; desktop MVP pending UI, packaging, and platform evidence ([alignment](docs/milestone-alignment.md)) |
+| Status | Pre-alpha — M0 complete; M1–M3 implementation landed; desktop UI Chat first slice landed; desktop MVP pending remaining UI slices, packaging, and platform evidence ([alignment](docs/milestone-alignment.md)) |
 | License | Apache-2.0 |
 
 ## Design goals
@@ -69,13 +69,13 @@ Plugin implementations -> agent-plugin-sdk <- plugin host
 | `crates/infra` | Persistence, model providers, runtimes, and external I/O adapters. |
 | `plugin-sdk/rust-sdk` | Plugin manifests and host–plugin contracts. |
 | `crates/plugins/*` | Independently packaged capabilities such as memory storage and model providers. |
-| `src-tauri` | Planned desktop and mobile IPC, access controls, and platform integration. Its manifest is outside the root Cargo workspace. |
+| `src-tauri` | Desktop IPC, access controls, platform integration, and the Tauri shell; the static UI lives in `ui/`. Its manifest is outside the root Cargo workspace. |
 
 The planned host evaluates policy, verifies approval, enforces scoped grants, isolates credentials, limits execution, and records audit events. A plugin manifest declares requested capabilities. The host authorizes their use. Mobile builds will use Wasm and MCP without native dynamic loading.
 
 ## Project status
 
-The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, approvals, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI assets (`src-tauri/ui`) and MCP configuration IPC/UI are still missing, so the packaged desktop workflow and platform acceptance evidence are not complete — see [milestone alignment](docs/milestone-alignment.md). Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7.
+The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, approvals, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI under `ui/` now ships the B · Rooms Chat first slice (conversation, first-run provider setup, inline approval, Results shelf, Stop/Retry; [desktop UI direction](docs/desktop-ui-rooms.md)). Memory/Skills management panels, MCP configuration IPC/UI, the windowed acceptance run, packaging, and platform evidence are still open, and the Voice room, deliverables, and router/worker sessions are recorded as later milestones — see [milestone alignment](docs/milestone-alignment.md). Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7.
 
 ## Roadmap
 

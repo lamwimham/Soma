@@ -1,6 +1,11 @@
-//! 桌面组合根：配置本地目录、开发策略、模型适配器与审批模式。
+//! 桌面组合根：配置本地目录、模型、审批桥与宿主运行时。
+//!
+//! 首次运行由界面通过 `configure_provider` 收集模型配置，密钥写入系统钥匙串，
+//! 非秘密字段写入 `provider.json`；模型可用后才允许发送消息。开发回显 provider
+//! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 
 use agent_app::agent::Cancellation;
 use agent_app::catalog::Translator;
@@ -10,28 +15,488 @@ use agent_core::credentials::CredentialSecret;
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::security::HttpsEndpoint;
 use agent_core::skill::SkillScope;
-use agent_host::{DesktopHost, HostConfig, ModelSetup};
+use agent_host::{
+    ActionApprover, DesktopHost, HostConfig, HostError, ModelSetup, ReqwestHttpTransport,
+};
 use agent_infra::credentials::ReqwestCredentialTransport;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+use uuid::Uuid;
 
 use crate::approval::{
     platform_confirmation, ApprovalMode, KeychainApprovalSigner, PlatformApprover,
 };
+use crate::approval_ui::{ApprovalCoordinator, TauriApprovalConfirmation};
 use crate::credential_store::KeyringCredentialStore;
-use chrono::{DateTime, Utc};
-use tauri::Manager;
-use uuid::Uuid;
+
+/// 模型凭据在系统钥匙串中的服务名；条目按稳定的派生 ID 存放。
+const MODEL_SERVICE: &str = "com.soma.agent.model";
+const PROVIDER_FILE: &str = "provider.json";
+const DEFAULT_PROVIDER_ID: &str = "deepseek";
+const DEFAULT_MODEL_NAME: &str = "deepseek-chat";
+const MAX_PROVIDER_ID: usize = 64;
+const MAX_MODEL_NAME: usize = 128;
+const MAX_API_KEY: usize = 4096;
+
+type Clock = Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
+
+/// 暴露给界面的模型状态；只包含非秘密配置。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ProviderStatus {
+    /// `configured`、`development` 或 `unconfigured`。
+    pub mode: String,
+    pub provider_id: String,
+    pub model_name: String,
+    pub endpoint: String,
+}
+
+impl ProviderStatus {
+    fn unconfigured() -> Self {
+        Self {
+            mode: "unconfigured".to_owned(),
+            provider_id: DEFAULT_PROVIDER_ID.to_owned(),
+            model_name: DEFAULT_MODEL_NAME.to_owned(),
+            endpoint: String::new(),
+        }
+    }
+
+    fn development() -> Self {
+        Self {
+            mode: "development".to_owned(),
+            provider_id: DEFAULT_PROVIDER_ID.to_owned(),
+            model_name: "echo".to_owned(),
+            endpoint: String::new(),
+        }
+    }
+
+    fn configured(settings: &ProviderFile) -> Self {
+        Self {
+            mode: "configured".to_owned(),
+            provider_id: settings.provider_id.clone(),
+            model_name: settings.model_name.clone(),
+            endpoint: settings.endpoint.clone(),
+        }
+    }
+
+    /// 界面据此决定是否必须停留在首启配置，以及是否允许发送消息。
+    pub fn is_ready(&self) -> bool {
+        self.mode == "configured" || self.mode == "development"
+    }
+}
+
+/// `configure_provider` 的输入。API key 只经 IPC 进入，不写入磁盘。
+#[derive(Debug, Deserialize)]
+pub struct ProviderInput {
+    pub endpoint: String,
+    pub model_name: String,
+    pub provider_id: Option<String>,
+    pub api_key: String,
+}
+
+/// 持久化的非秘密模型配置。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ProviderFile {
+    provider_id: String,
+    model_name: String,
+    endpoint: String,
+}
+
+impl ProviderFile {
+    fn fields(
+        provider_id: Option<&str>,
+        model_name: &str,
+        endpoint: &str,
+    ) -> Result<Self, HostError> {
+        let endpoint = endpoint.trim();
+        let model_name = model_name.trim();
+        let provider_id = provider_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_PROVIDER_ID);
+        if endpoint.is_empty()
+            || endpoint.len() > 2048
+            || model_name.is_empty()
+            || model_name.len() > MAX_MODEL_NAME
+            || provider_id.is_empty()
+            || provider_id.len() > MAX_PROVIDER_ID
+            || model_name.chars().any(char::is_control)
+            || !provider_id.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'_' | b'-')
+            })
+        {
+            return Err(HostError::InvalidConfig);
+        }
+        HttpsEndpoint::try_from(endpoint).map_err(|_| HostError::InvalidConfig)?;
+        Ok(Self {
+            provider_id: provider_id.to_owned(),
+            model_name: model_name.to_owned(),
+            endpoint: endpoint.to_owned(),
+        })
+    }
+
+    fn validate(input: ProviderInput) -> Result<(Self, String), HostError> {
+        let settings = Self::fields(
+            input.provider_id.as_deref(),
+            &input.model_name,
+            &input.endpoint,
+        )?;
+        let api_key = input.api_key.trim();
+        if api_key.is_empty()
+            || api_key.len() > MAX_API_KEY
+            || api_key.chars().any(char::is_control)
+        {
+            return Err(HostError::InvalidConfig);
+        }
+        Ok((settings, api_key.to_owned()))
+    }
+
+    fn validate_loaded(self) -> Result<Self, HostError> {
+        Self::fields(
+            Some(self.provider_id.as_str()),
+            self.model_name.as_str(),
+            self.endpoint.as_str(),
+        )
+    }
+}
+
+fn provider_path(data_directory: &Path) -> PathBuf {
+    data_directory.join(PROVIDER_FILE)
+}
+
+/// 原子写入非秘密模型配置；不会写入 API key。
+fn write_provider_file(data_directory: &Path, settings: &ProviderFile) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_directory)?;
+    let temporary = data_directory.join(format!(".provider-{}.tmp", Uuid::now_v7()));
+    let body = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    std::fs::write(&temporary, body)?;
+    std::fs::rename(&temporary, provider_path(data_directory))?;
+    Ok(())
+}
+
+/// 读取持久化配置；缺失或损坏时按未配置处理，由界面重新收集。
+fn read_provider_file(data_directory: &Path) -> Option<ProviderFile> {
+    let body = std::fs::read(provider_path(data_directory)).ok()?;
+    match serde_json::from_slice::<ProviderFile>(&body)
+        .ok()
+        .and_then(|settings| settings.validate_loaded().ok())
+    {
+        Some(settings) => Some(settings),
+        None => {
+            eprintln!("The saved provider configuration is invalid; first-run setup is required.");
+            None
+        }
+    }
+}
+
+/// 当前生效的桌面运行时；更换模型时整体替换，避免两个宿主同时持有同一组数据库连接。
+pub struct DesktopRuntime {
+    pub host: Arc<DesktopHost>,
+    pub approver: Arc<PlatformApprover>,
+    pub provider: ProviderStatus,
+}
+
+struct DesktopSeed {
+    app: AppHandle,
+    agent_did: AgentDid,
+    owner: UserId,
+    device_id: DeviceId,
+    data_directory: PathBuf,
+    user_skills: PathBuf,
+    project_skills: PathBuf,
+    clock: Clock,
+    approval_mode: ApprovalMode,
+    approvals: Arc<ApprovalCoordinator>,
+}
 
 /// 前端命令共享的宿主状态。
 pub struct AppState {
-    pub host: Arc<DesktopHost>,
-    pub conversation: ConversationScope,
+    seed: DesktopSeed,
+    runtime: RwLock<DesktopRuntime>,
     pub translator: Translator,
+    pub conversation: ConversationScope,
     pub active: Mutex<Option<Cancellation>>,
+    pub approvals: Arc<ApprovalCoordinator>,
 }
 
 impl AppState {
     pub fn scope(&self) -> ConversationScope {
         self.conversation.clone()
+    }
+
+    pub fn host(&self) -> Arc<DesktopHost> {
+        self.runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .host
+            .clone()
+    }
+
+    pub fn provider(&self) -> ProviderStatus {
+        self.runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .provider
+            .clone()
+    }
+
+    /// 当前宿主的会话审批到期时间；用于界面展示可撤销的授权状态。
+    pub fn approval_session_until(&self) -> Option<DateTime<Utc>> {
+        self.runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .approver
+            .active_session_until()
+    }
+
+    pub fn revoke_approval_session(&self) {
+        self.runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .approver
+            .revoke_sessions();
+    }
+
+    fn ensure_idle(&self) -> Result<(), HostError> {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active.is_some() {
+            return Err(HostError::InvalidConfig);
+        }
+        Ok(())
+    }
+
+    /// 首启或更换模型：先组装并验证新宿主，再写持久配置并替换运行时。
+    pub fn configure_provider(&self, input: ProviderInput) -> Result<(), HostError> {
+        self.ensure_idle()?;
+        let (settings, api_key) = ProviderFile::validate(input)?;
+        let setup = configured_setup(&settings, Some(api_key))?;
+        let status = ProviderStatus::configured(&settings);
+        let (runtime, fell_back) = build_runtime(&self.seed, setup, status)?;
+        if fell_back {
+            // 提供了新密钥仍然回落说明配置无法启用；不写文件，让界面留在首启页。
+            return Err(HostError::InvalidConfig);
+        }
+        write_provider_file(&self.seed.data_directory, &settings)
+            .map_err(|_| HostError::InvalidConfig)?;
+        self.replace_runtime(runtime);
+        Ok(())
+    }
+
+    /// 开发回显 provider：只在本次运行有效，不覆盖已保存的模型配置。
+    pub fn use_development_provider(&self) -> Result<(), HostError> {
+        self.ensure_idle()?;
+        let (runtime, _) = build_runtime(
+            &self.seed,
+            ModelSetup::Development,
+            ProviderStatus::development(),
+        )?;
+        self.replace_runtime(runtime);
+        Ok(())
+    }
+
+    fn replace_runtime(&self, runtime: DesktopRuntime) {
+        let previous = {
+            let mut current = self
+                .runtime
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::replace(&mut *current, runtime)
+        };
+        // 旧宿主在替换后释放；调用方已确认没有进行中的回合。
+        drop(previous);
+    }
+}
+
+fn configured_setup(
+    settings: &ProviderFile,
+    api_key: Option<String>,
+) -> Result<ModelSetup, HostError> {
+    let destination = HttpsEndpoint::try_from(settings.endpoint.as_str())
+        .map_err(|_| HostError::InvalidConfig)?;
+    let secret = match api_key {
+        Some(value) => {
+            Some(CredentialSecret::new(value.into_bytes()).map_err(|_| HostError::InvalidConfig)?)
+        }
+        None => None,
+    };
+    let store = Arc::new(KeyringCredentialStore::new(MODEL_SERVICE));
+    Ok(ModelSetup::Configured {
+        provider_id: settings.provider_id.clone(),
+        model_name: settings.model_name.clone(),
+        destination,
+        api_key: secret,
+        catalog: Arc::clone(&store) as Arc<dyn agent_core::credentials::CredentialCatalog>,
+        secrets: store as Arc<dyn agent_infra::credentials::CredentialSecretStore>,
+        transport: Arc::new(
+            ReqwestCredentialTransport::new().map_err(|_| HostError::InvalidConfig)?,
+        ),
+    })
+}
+
+fn build_runtime(
+    seed: &DesktopSeed,
+    setup: ModelSetup,
+    provider: ProviderStatus,
+) -> Result<(DesktopRuntime, bool), HostError> {
+    let assembly =
+        agent_host::assemble_model(setup, seed.owner, &seed.agent_did, Arc::clone(&seed.clock))?;
+    let fell_back = assembly.fell_back_to_development;
+    let reason = Translator::default().translate("approval.system_reason", &[]);
+    let confirmation = Arc::new(TauriApprovalConfirmation::new(
+        seed.app.clone(),
+        Arc::clone(&seed.approvals),
+        platform_confirmation(reason),
+    ));
+    let signer = Arc::new(KeychainApprovalSigner::open().map_err(|_| HostError::InvalidConfig)?);
+    let approver = Arc::new(PlatformApprover::new(
+        seed.approval_mode,
+        confirmation,
+        signer,
+        Arc::clone(&seed.clock),
+    ));
+    let action_approver: Arc<dyn ActionApprover> = approver.clone();
+    let config = HostConfig {
+        agent_did: seed.agent_did.clone(),
+        owner: seed.owner,
+        device_id: seed.device_id,
+        conversation_database: seed.data_directory.join("conversation.sqlite"),
+        audit_database: seed.data_directory.join("audit.sqlite"),
+        grant_database: seed.data_directory.join("grants.sqlite"),
+        skill_roots: vec![
+            SkillRoot {
+                scope: SkillScope::User,
+                directory: seed.user_skills.clone(),
+            },
+            SkillRoot {
+                scope: SkillScope::Project,
+                directory: seed.project_skills.clone(),
+            },
+        ],
+        policy_document: assembly.policy_document,
+        model_destination: assembly.destination,
+        instructions: agent_host::DEFAULT_INSTRUCTIONS.to_owned(),
+        loop_config: Default::default(),
+        approver: action_approver,
+        model_credential: assembly.credential,
+        wasm_tools: Vec::new(),
+        http_transport: Some(Arc::new(ReqwestHttpTransport::new()?)),
+        mcp: Default::default(),
+    };
+    let host = DesktopHost::open(config, assembly.provider, Arc::clone(&seed.clock))?;
+    Ok((
+        DesktopRuntime {
+            host: Arc::new(host),
+            approver,
+            provider,
+        },
+        fell_back,
+    ))
+}
+
+/// 启动时的模型来源；环境变量优先，其次是 `provider.json`，否则等待首启配置。
+enum StartupSource {
+    Environment {
+        settings: ProviderFile,
+        api_key: Option<String>,
+        explicit_key: bool,
+    },
+    Persisted(ProviderFile),
+    None,
+}
+
+fn select_startup_source(data_directory: &Path) -> Result<StartupSource, HostError> {
+    let endpoint = std::env::var("SOMA_MODEL_ENDPOINT")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(endpoint) = endpoint {
+        let provider_id = std::env::var("SOMA_MODEL_PROVIDER")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let model_name = std::env::var("SOMA_MODEL_NAME")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_MODEL_NAME.to_owned());
+        let api_key = std::env::var("SOMA_MODEL_API_KEY")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let explicit_key = api_key.is_some();
+        let settings = ProviderFile::fields(provider_id.as_deref(), &model_name, &endpoint)?;
+        if let Some(key) = api_key.as_deref() {
+            if key.len() > MAX_API_KEY || key.chars().any(char::is_control) {
+                return Err(HostError::InvalidConfig);
+            }
+        }
+        return Ok(StartupSource::Environment {
+            settings,
+            api_key,
+            explicit_key,
+        });
+    }
+    if let Some(settings) = read_provider_file(data_directory) {
+        return Ok(StartupSource::Persisted(settings));
+    }
+    Ok(StartupSource::None)
+}
+
+fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError> {
+    let source = select_startup_source(&seed.data_directory)?;
+    match source {
+        StartupSource::Environment {
+            settings,
+            api_key,
+            explicit_key,
+        } => {
+            let setup = configured_setup(&settings, api_key)?;
+            let (mut runtime, fell_back) =
+                build_runtime(seed, setup, ProviderStatus::configured(&settings))?;
+            if fell_back {
+                eprintln!(
+                    "SOMA_MODEL_ENDPOINT is set but {}; using the development echo provider. \
+                     Set SOMA_MODEL_API_KEY once to provision the system keyring.",
+                    if explicit_key {
+                        "the provided key could not be stored"
+                    } else {
+                        "no API key is available"
+                    }
+                );
+                runtime.provider = ProviderStatus::development();
+            } else {
+                eprintln!(
+                    "Soma desktop is using the configured model provider at {} (credential in the system keyring).",
+                    settings.endpoint
+                );
+            }
+            Ok(runtime)
+        }
+        StartupSource::Persisted(settings) => {
+            let setup = configured_setup(&settings, None)?;
+            let (mut runtime, fell_back) =
+                build_runtime(seed, setup, ProviderStatus::configured(&settings))?;
+            if fell_back {
+                eprintln!(
+                    "The saved model configuration could not be unlocked from the system keyring; first-run setup is required."
+                );
+                runtime.provider = ProviderStatus::unconfigured();
+            }
+            Ok(runtime)
+        }
+        StartupSource::None => {
+            let (runtime, _) = build_runtime(
+                seed,
+                ModelSetup::Development,
+                ProviderStatus::unconfigured(),
+            )?;
+            Ok(runtime)
+        }
     }
 }
 
@@ -43,63 +508,9 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&project_skills)?;
 
     let agent_did = AgentDid::try_from("did:web:local.soma".to_owned())?;
-    let clock: Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync> = Arc::new(|| Some(Utc::now()));
+    let clock: Clock = Arc::new(|| Some(Utc::now()));
     let owner = UserId::from(Uuid::from_u128(1));
     let device_id = DeviceId::from(Uuid::from_u128(2));
-
-    // 配置化模型：宿主组合根负责引用派生、密钥登记与策略文档；这里只读环境变量并构造平台适配器。
-    let endpoint_value = std::env::var("SOMA_MODEL_ENDPOINT")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
-    let api_key = std::env::var("SOMA_MODEL_API_KEY")
-        .ok()
-        .filter(|value| !value.trim().is_empty());
-    let store = Arc::new(KeyringCredentialStore::new("com.soma.agent.model"));
-    let model_setup = match endpoint_value {
-        Some(endpoint) => {
-            let destination = HttpsEndpoint::try_from(endpoint.as_str())?;
-            let provider_id =
-                std::env::var("SOMA_MODEL_PROVIDER").unwrap_or_else(|_| "deepseek".to_owned());
-            let model_name =
-                std::env::var("SOMA_MODEL_NAME").unwrap_or_else(|_| "deepseek-chat".to_owned());
-            let api_key = match api_key {
-                Some(api_key) => Some(CredentialSecret::new(api_key.into_bytes())?),
-                None => None,
-            };
-            ModelSetup::Configured {
-                provider_id,
-                model_name,
-                destination,
-                api_key,
-                catalog: Arc::clone(&store) as Arc<dyn agent_core::credentials::CredentialCatalog>,
-                secrets: store as Arc<dyn agent_infra::credentials::CredentialSecretStore>,
-                transport: Arc::new(ReqwestCredentialTransport::new()?),
-            }
-        }
-        None => ModelSetup::Development,
-    };
-    let assembly = agent_host::assemble_model(model_setup, owner, &agent_did, Arc::clone(&clock))?;
-    let provider = assembly.provider;
-    let model_credential = assembly.credential;
-    let model_destination = assembly.destination;
-    let policy_document = assembly.policy_document;
-    if assembly.fell_back_to_development {
-        eprintln!(
-            "SOMA_MODEL_ENDPOINT is set but no API key is available; \
-                     set SOMA_MODEL_API_KEY once to provision the keyring; using the development provider."
-        );
-    } else if model_credential.is_some() {
-        eprintln!(
-            "Soma desktop is using the configured model provider at {} \
-                     (credential in the system keyring).",
-            model_destination.as_str()
-        );
-    } else {
-        eprintln!(
-            "Soma desktop is using the development echo provider; set \
-                     SOMA_MODEL_ENDPOINT and SOMA_MODEL_API_KEY for a configured provider."
-        );
-    }
     let approval_mode = ApprovalMode::from_env().unwrap_or_else(|error| {
         eprintln!("{error}; falling back to prompt approval.");
         ApprovalMode::Prompt
@@ -109,55 +520,132 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             "SOMA_APPROVAL_MODE=auto auto-approves L2 actions; development only, never ship it."
         );
     }
-    let confirmation =
-        platform_confirmation(Translator::default().translate("approval.prompt", &[]));
-    let signer = Arc::new(KeychainApprovalSigner::open()?);
-    let approver = Arc::new(PlatformApprover::new(
-        approval_mode,
-        confirmation,
-        signer,
-        Arc::clone(&clock),
-    ));
-    let config = HostConfig {
+    let approvals = Arc::new(ApprovalCoordinator::new());
+    let seed = DesktopSeed {
+        app: app.clone(),
         agent_did: agent_did.clone(),
         owner,
         device_id,
-        conversation_database: data_directory.join("conversation.sqlite"),
-        audit_database: data_directory.join("audit.sqlite"),
-        grant_database: data_directory.join("grants.sqlite"),
-        skill_roots: vec![
-            SkillRoot {
-                scope: SkillScope::User,
-                directory: user_skills,
-            },
-            SkillRoot {
-                scope: SkillScope::Project,
-                directory: project_skills,
-            },
-        ],
-        policy_document,
-        model_destination,
-        instructions: agent_host::DEFAULT_INSTRUCTIONS.to_owned(),
-        loop_config: Default::default(),
-        approver,
-        model_credential,
-        wasm_tools: Vec::new(),
-        http_transport: Some(std::sync::Arc::new(
-            agent_host::ReqwestHttpTransport::new()?,
-        )),
-        mcp: Default::default(),
+        data_directory,
+        user_skills,
+        project_skills,
+        clock,
+        approval_mode,
+        approvals: Arc::clone(&approvals),
     };
-    let host = DesktopHost::open(config, provider, clock)?;
+    let runtime = build_startup_runtime(&seed)?;
+    let provider = runtime.provider.clone();
     app.manage(AppState {
-        host: Arc::new(host),
+        seed,
+        runtime: RwLock::new(runtime),
+        translator: Translator::default(),
         conversation: ConversationScope {
             agent_did,
             conversation_id: ConversationId::from(Uuid::from_u128(
                 0x5f3a_0000_0000_0000_0000_0000_0000_0001,
             )),
         },
-        translator: Translator::default(),
         active: Mutex::new(None),
+        approvals,
     });
+    eprintln!("Soma desktop is ready (provider mode: {}).", provider.mode);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_directory() -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("soma-provider-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn input(endpoint: &str, model: &str, key: &str) -> ProviderInput {
+        ProviderInput {
+            endpoint: endpoint.to_owned(),
+            model_name: model.to_owned(),
+            provider_id: None,
+            api_key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn validates_model_input_without_storing_the_key() {
+        let (settings, key) = ProviderFile::validate(input(
+            " https://api.deepseek.com/chat/completions ",
+            " deepseek-chat ",
+            " sk-example ",
+        ))
+        .unwrap();
+        assert_eq!(settings.provider_id, "deepseek");
+        assert_eq!(settings.model_name, "deepseek-chat");
+        assert_eq!(
+            settings.endpoint,
+            "https://api.deepseek.com/chat/completions"
+        );
+        assert_eq!(key, "sk-example");
+        assert!(ProviderFile::validate(input("http://insecure.example/chat", "m", "k")).is_err());
+        assert!(ProviderFile::validate(input("https://api.example/chat", "", "k")).is_err());
+        assert!(ProviderFile::validate(input("https://api.example/chat", "m", " ")).is_err());
+        assert!(ProviderFile::validate(ProviderInput {
+            endpoint: "https://api.example/chat".to_owned(),
+            model_name: "m".to_owned(),
+            provider_id: Some("provider/bad".to_owned()),
+            api_key: "k".to_owned(),
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn provider_file_round_trips_and_omits_secrets() {
+        let directory = temp_directory();
+        let (settings, _) = ProviderFile::validate(input(
+            "https://api.deepseek.com/chat/completions",
+            "deepseek-chat",
+            "sk-never-written",
+        ))
+        .unwrap();
+        write_provider_file(&directory, &settings).unwrap();
+        let raw = std::fs::read_to_string(directory.join(PROVIDER_FILE)).unwrap();
+        assert!(!raw.contains("sk-never-written"));
+        assert!(!raw.contains("api_key"));
+        assert_eq!(read_provider_file(&directory), Some(settings));
+        let leftovers: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn damaged_provider_file_falls_back_to_setup() {
+        let directory = temp_directory();
+        std::fs::write(directory.join(PROVIDER_FILE), b"{not-json").unwrap();
+        assert!(read_provider_file(&directory).is_none());
+        std::fs::write(
+            directory.join(PROVIDER_FILE),
+            br#"{"provider_id":"deepseek","model_name":"m","endpoint":"http://insecure.example/chat"}"#,
+        )
+        .unwrap();
+        assert!(read_provider_file(&directory).is_none());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn provider_status_modes_are_explicit() {
+        assert!(!ProviderStatus::unconfigured().is_ready());
+        assert!(ProviderStatus::development().is_ready());
+        let configured = ProviderStatus::configured(&ProviderFile {
+            provider_id: "deepseek".to_owned(),
+            model_name: "deepseek-chat".to_owned(),
+            endpoint: "https://api.deepseek.com/chat/completions".to_owned(),
+        });
+        assert!(configured.is_ready());
+        assert_eq!(configured.mode, "configured");
+        assert!(!configured.endpoint.is_empty());
+    }
 }

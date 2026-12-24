@@ -1,33 +1,37 @@
 # Soma desktop host
 
 The Tauri 2 desktop shell for Soma. It owns the window, IPC commands, access-control
-capability, and the static English UI under `../ui`; application behavior lives in
-`agent-host`.
+capability, and the static English UI under `../ui` (the B · Rooms Chat first slice);
+application behavior lives in `agent-host`. See [desktop UI direction](../docs/desktop-ui-rooms.md)
+and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval flows.
 
 ## Current state
 
 - The shell wires a real `DesktopHost` with SQLite conversation/memory, audit, grants,
   Skills, and the local policy. Model requests run through the same authorization and
   audit path as the headless host tests.
-- Without configuration it uses a **development echo provider**. With
-  `SOMA_MODEL_ENDPOINT` set, it builds the chat-completions provider and runs the request
-  through the M1 credential boundary. The secret lives in the system keyring (macOS
-  Keychain / Windows Credential Manager); provide `SOMA_MODEL_API_KEY` once to provision
-  it, then the endpoint configuration is enough. `SOMA_MODEL_NAME` and
-  `SOMA_MODEL_PROVIDER` are optional.
-- The **development approver** still auto-approves L2 requests. Replacing it with the
-  platform verifier is the remaining approval integration step.
-- The UI renders only catalog output. Labels come from `agent-app`'s English catalog via
-  the `bootstrap` and `translate` commands; error messages use stable codes and catalog
-  keys, never raw internal text.
-- Data is stored under the platform app-data directory: `conversation.sqlite`,
-  `audit.sqlite`, `grants.sqlite`, and the `skills/user` and `skills/project` roots.
-
-## Approval modes
-
-`SOMA_APPROVAL_MODE` controls L2 approval: `prompt` (default, platform verification),
-`session:<seconds>` (delegated for the same action scope), or `auto` (development only,
-logged at startup). All modes keep the challenge, grant and audit path.
+- The UI is static HTML/CSS/JS at `../ui` with no Node build step. It implements the Chat
+  room, first-run setup card, inline approval card + session chip, Stop/Retry, and the
+  Results shelf. Memory/Skills management panels, MCP configuration UI, a Voice room,
+  deliverables, router/worker sessions, and a compact/separate window are not in this slice.
+- First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
+  key. The key goes through the M1 credential boundary into the system keyring (macOS
+  Keychain / Windows Credential Manager); non-secret fields are written atomically to
+  `provider.json` in app-data. The key is never written to disk, chat, Results, or logs.
+- Environment configuration still works: `SOMA_MODEL_ENDPOINT` plus `SOMA_MODEL_API_KEY`,
+  optional `SOMA_MODEL_NAME` and `SOMA_MODEL_PROVIDER`. `SOMA_MODEL_API_KEY` provisions the
+  keyring entry; later runs need only the endpoint. Without a usable model the development
+  echo provider is used; the UI marks it `development only` and never shows it as configured.
+- The platform approver is wired: L2 requests emit an inline card, collect Deny / Allow once
+  / Allow for 5 min, then run the system presence check (macOS LocalAuthentication;
+  non-macOS fails closed). `SOMA_APPROVAL_MODE=auto` remains development-only.
+- The UI renders only catalog output and structured values. Labels come from `agent-app`'s
+  English catalog via `bootstrap` and `translate`; error messages use stable codes and
+  catalog keys, never raw internal text. Model output, tool bodies, and user text are
+  inserted as text, not HTML.
+- Data is stored under the platform app-data directory: `provider.json`,
+  `conversation.sqlite`, `audit.sqlite`, `grants.sqlite`, and the `skills/user` and
+  `skills/project` roots.
 
 ## Run
 
@@ -35,33 +39,53 @@ logged at startup). All modes keep the challenge, grant and audit path.
 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-The frontend is plain static HTML/CSS/JS loaded from `../ui`; there is no Node build step.
+Launch with no model environment to see the first-run setup card. To use the environment
+path instead:
+
+```sh
+SOMA_MODEL_ENDPOINT=https://api.deepseek.com/chat/completions \
+SOMA_MODEL_API_KEY=sk-<test-key> \
+cargo run --manifest-path src-tauri/Cargo.toml
+```
 
 ## Validate
 
 ```sh
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo check --manifest-path src-tauri/Cargo.toml --locked
+cargo test --manifest-path src-tauri/Cargo.toml --lib
 cargo build --manifest-path src-tauri/Cargo.toml
 ```
 
 The `Tauri desktop` GitHub workflow runs the locked check on a macOS runner. The root
 workspace checks do not build this crate because `src-tauri` is outside the Cargo
-workspace.
+workspace. Windowed acceptance is tracked in
+[docs/desktop-acceptance.md](../docs/desktop-acceptance.md); it has not yet been executed on
+the real host.
 
 ## IPC surface
 
-`bootstrap`, `send_message`, `retry_turn`, `cancel_turn`, `history`, `memory_search`,
-`memory_capture`, `memory_inspect`, `memory_delete`, `list_skills`, `translate`.
+Commands: `bootstrap`, `configure_provider`, `use_development_provider`, `respond_approval`,
+`approval_session`, `revoke_approval_session`, `send_message`, `retry_turn`, `cancel_turn`,
+`history`, `memory_search`, `memory_capture`, `memory_inspect`, `memory_delete`,
+`list_skills`, `translate`, `dispatches`, `resolve_dispatch`.
+
+Events: `approval-requested` (facts only; no parameters or credentials) and
+`approval-resolved` (`approved`/`denied`/`device_failed`/`expired`).
 
 Commands validate input, call host use cases, and return stable codes plus structured
-values. Secrets and raw audit bodies are never returned.
+values. Secrets, raw audit bodies, and approval parameters are never returned.
 
 ## Security notes
 
-- The capability grants only `core:default`; no shell, filesystem, dialog, or network
-  plugin is installed.
-- The window loads local assets with a restrictive CSP.
-- `crates/host/src/dev-policy.json` is the development policy fixture used by the host model assembly. A release host must load a reviewed policy
-  document; the development approver must be replaced before any platform claim.
-
-Windowed acceptance evidence is recorded with the runbook in `docs/desktop-acceptance.md`.
+- The capability grants `core:default` and `core:event:default` only; no shell, filesystem,
+  dialog, or network plugin is installed.
+- The window loads local assets with a restrictive CSP; `withGlobalTauri` exposes only the
+  IPC and event APIs the static UI uses.
+- `crates/host/src/dev-policy.json` is the development policy fixture used by the host model
+  assembly. A release host must load a reviewed policy document. The macOS approval adapter
+  is compile-verified; Touch ID/locked-device behaviour and signed-host evidence still need
+  the platform acceptance run (#24/#30/#36).
+- Approval decisions are one-shot and fail closed on timeout, cancellation, unknown or late
+  responses, and platform verification failure. Revoking a session clears the host's
+  in-memory delegations; signed evidence, grants, and audit records are retained.

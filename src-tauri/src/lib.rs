@@ -1,4 +1,5 @@
 mod approval;
+mod approval_ui;
 mod commands;
 mod credential_store;
 mod desktop;
@@ -13,6 +14,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::configure_provider,
+            commands::use_development_provider,
+            commands::respond_approval,
+            commands::approval_session,
+            commands::revoke_approval_session,
             commands::send_message,
             commands::retry_turn,
             commands::cancel_turn,
