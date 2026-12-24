@@ -8,8 +8,8 @@ English (`en`) is the source catalog and fallback for the desktop MVP. The prese
 | --- | --- | --- |
 | Desktop conversation and settings | Desktop presentation | Navigation, send and retry actions, empty states, provider settings, and offline status. |
 | Application outcome | Application owns codes and details. Desktop presentation owns text. | Missing input, model provider unavailable, credential unavailable, and persistence failure. |
-| Activity timeline | Application owns event types and values. Desktop presentation owns labels and formatting. | Model started or failed, tool denied or completed, and event times. |
-| Accessibility | The presentation component that owns the control | Accessible names and status announcements for the editor, send button, timeline, and dialog. |
+| Tool results and Results shelf | Application owns outcome types and values. Desktop presentation owns labels and formatting. | Tool name, outcome (`result`/`error`), summary, call id, and the preview of the raw structured body. |
+| Accessibility | The presentation component that owns the control | Accessible names and status announcements for the composer, send/Stop buttons, Results shelf, approval card, setup card, and preview dialog. |
 | Approval | Host owns the approved action facts. The approval presentation owns headings, explanations, and buttons. | Destination, resource, recipients, expiry, and approve or reject actions. |
 
 ## Locale and message resolution
@@ -23,7 +23,7 @@ Format times, numbers, and currencies using the selected locale at display time.
 ## Maintenance and delivery
 
 - Update the English catalog with the feature that introduces a message. Keep message keys stable where the meaning stays the same. Translation reviews compare message intent, named argument sets, plurals, accessibility, and layout to the English source revision.
-- M2 ships English messages for the desktop conversation, settings, accessibility, activity timeline, and error paths. Check catalog coverage, missing-key fallback, matching argument names, and layout with a pseudo-locale or a second catalog.
+- M2 ships English messages for the desktop conversation, first-run settings, inline approval, tool results/Results shelf, accessibility labels, and error paths. Check catalog coverage, missing-key fallback, matching argument names, and layout with a pseudo-locale or a second catalog.
 - M3 localizes approval explanations and tool results. Compare the same structured request in two locales and verify that the visible destination, resource, recipient, and exact amount still match the action. Switching language leaves the canonical request, digest, grant scope, and approval binding identical. An action change requires fresh approval.
 - Select the first additional production locale after the catalog-backed product is available and its translation and release coverage can be reviewed. [Internationalization rollout](development-roadmap.md#internationalization-rollout)
 

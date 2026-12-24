@@ -1,0 +1,200 @@
+# Desktop UI direction: B · Rooms (Chat first slice)
+
+Maintained in English. Records the selected desktop UI direction, the scope shipped in the
+first slice under #115, and the pieces deliberately left for later milestones.
+
+## Decision
+
+After comparing three directions (A · Stage, B · Rooms, C · Workbench), the selected direction
+is **B · Rooms** (2026-12-24). The prior UI was a sidebar of memory/Skills forms beside a
+linear activity timeline; it was hard to read, had no first-run setup or in-app approval, and
+put internal mechanics ahead of the conversation. B keeps a calm, editorial workspace:
+
+- Warm paper (`#f6f1e6`) and card (`#fffdf8`) surfaces, deep green (`#2f5a43`) for primary
+  actions and approval accents, amber (`#9a5f1b`) for attention and errors.
+- Serif headings with compact sans-serif body text; quiet hairlines instead of heavy panels.
+- A room is a place for the work: **Chat** is the room that exists today. The top bar keeps the
+  Rooms language (`Soma · Chat`) so a Voice room can join later without redesigning the shell.
+- Work collected from the conversation lives in a right-hand **Results** shelf, not in a
+  second navigation hierarchy. Results are real tool outcomes from committed messages.
+- Permission requests read as an editorial note inside the thread: what runs, where, with what
+  data, and for how long; the OS presence check is still the final gate.
+- First run is one calm split card (green aside, form) rather than an empty chat with hidden
+  configuration.
+
+The UI remains static HTML/CSS/JS under `ui/` (`src-tauri/tauri.conf.json` points
+`frontendDist` at `../ui`) with no Node build step. The CSP allows only self-hosted scripts
+and styles (`style-src` also allows inline styles for script-driven presentation).
+
+## Scope shipped in #115 (Chat first slice)
+
+### Chat room
+
+- Empty state with the product promise and composer; thread restores from `history`.
+- User bubbles, assistant text, and one clickable line per tool call (outcome icon, summary,
+  tool name). Clicking a line or a Results item opens a result preview.
+- Sending is explicit: Enter/submit sends, the composer is disabled while a turn or approval is
+  active, and only one turn can be started from the UI at a time.
+- While a turn runs, a working row offers **Stop**; cancellation leaves a "Stopped. Nothing was
+  sent." note (or marks an open approval card as stopped) and the committed user message stays
+  in place.
+- Provider, credential, policy, and other turn failures render an inline error card with the
+  catalog message, a retry hint, and **Retry**. Retry uses `retry_turn`; the user message is not
+  sent twice.
+- A turn that ends `timed_out` or `interrupted` gets an error card with Retry; an empty or
+  missing failure message falls back to the catalog generic error.
+
+### First-run model setup
+
+- `bootstrap.provider.mode == "unconfigured"` opens the split setup card instead of the app.
+- Fields: provider (`deepseek`), HTTPS endpoint, model, and API key. The key is sent only over
+  IPC; it is stored in the OS keyring (macOS Keychain / Windows Credential Manager) and never
+  written to `provider.json`, chat, Results, or logs. Non-secret fields are written atomically
+  to `provider.json` after the new host is assembled.
+- **Connect & continue** calls `configure_provider`. Empty key shows the catalog key hint;
+  invalid endpoint/model/setup failures keep the user on the card with `ui.setup.error_connect`.
+- **Use local echo provider** calls `use_development_provider`. It is runtime-only, is marked
+  `development only` in the card and top bar, and does not overwrite saved configuration.
+- Startup precedence stays: `SOMA_MODEL_ENDPOINT` environment first, then `provider.json`, then
+  unconfigured setup. Environment without a usable key falls back to the development echo
+  provider (status `development`); a saved configuration whose key cannot be unlocked from the
+  keyring falls back to the unconfigured setup. Existing environment-based workflows keep
+  working.
+- Changing the provider replaces the desktop runtime only when no turn is active.
+
+### Inline approval
+
+- The host's `TauriApprovalConfirmation` registers a one-shot request, emits
+  `approval-requested`, and waits up to 300 seconds for the in-app decision. The request view
+  is built from the same `PreparedAction` and `PolicyEvaluation` that will execute; it carries
+  no action parameters or credentials.
+- Card facts: action id, destination (HTTPS endpoint or "This device"), data scope, optional
+  plugin identity and artifact digest, risk level, policy revision, and approval binding
+  digest. The description comes from the catalog; `model.invoke` gets a plain-language
+  explanation that the message and recent conversation go to the endpoint and no local files
+  are shared. Other actions use the generic action/resource/destination description.
+- Choices: **Deny**, **Allow for 5 min**, **Allow once**.
+  - Deny resolves the request immediately (no OS prompt) and the card becomes "Not run — you
+    denied access" with **Try again**.
+  - Allow once / Allow for 5 min resolve the in-app request, then run the existing platform
+    presence check (macOS LocalAuthentication; non-macOS fails closed). The card shows
+    "Confirm on your device…" while waiting.
+  - Outcomes arrive through `approval-resolved`: `approved` (with decision `once`/`session`),
+    `denied`, `device_failed`, or `expired`. Approved cards show "Allowed once" / "Allowed for
+    5 minutes" once the turn completes; other outcomes show their receipt and Try again.
+  - If the user stops a turn while the card is pending or waiting, the card becomes "Stopped.
+    Nothing was sent." and the backend future is dropped; the pending entry cleans itself up.
+- After a turn settles, approved/denied/stopped cards collapse to header + title + outcome so
+  the transcript stays readable; pending cards keep the full facts and description.
+- A session chip above the composer shows the active in-memory delegation with a live
+  countdown and **Revoke** (`approval_session`, `revoke_approval_session`). It appears after the
+  turn that created the delegation completes. Revocation clears the host's in-memory
+  delegations; the next matching action prompts again.
+- Session scope remains the host's existing key: action, destination, data scope, resource,
+  plugin identity and artifact. The chip reports the latest expiry across active delegations
+  and Revoke clears all of them; restart/expiry clears them as before. Signed evidence, grants,
+  and audit records are unchanged.
+- `SOMA_APPROVAL_MODE=session:<ttl>` keeps its host semantics: while that mode is active, the
+  verifier delegates for the environment TTL, so "Allow once" in that mode still delegates for
+  that TTL. The default `prompt` mode honors the per-card choice (Once, or a 5-minute Session).
+  `auto` never emits an approval card and remains development-only.
+- The wait timeout is enforced by the host (300 s). Expiry is reported as `expired`; the card
+  has no visible countdown. The OS prompt remains the platform gate; its behaviour on locked
+  or unavailable devices is fail-closed and its acceptance evidence is tracked in #24/#30/#36.
+
+### Results shelf
+
+- The top bar **Results** button opens a right-hand shelf. In-flow on wide windows (default
+  1100 px window), overlay on narrow windows (≤980 px).
+- The shelf lists real tool outcomes from this conversation's committed messages (tool name,
+  outcome, catalog summary). A failed tool outcome uses the amber icon; otherwise green.
+- Selecting a result opens a preview modal with kind, tool, call id, outcome, summary, and the
+  raw structured body formatted when it is JSON. Bodies are the backend's existing bounded
+  representation (truncated by `history_views`); no new payload is exposed to the UI.
+- The shelf does not create or pretend to create slides, documents, or images. Those are
+  deferred with the deliverables milestone below.
+
+### Deferred from the UI (explicitly not in this slice)
+
+- **Voice room** (the default full-screen voice conversation in the vision): there is no
+  ASR/TTS adapter, microphone capture/permission flow, or speech provider boundary in this
+  slice. The Rooms visual language and top-bar room indicator remain ready for a Voice switch;
+  no microphone button or fake voice affordance is shown.
+- **Compact / separate window**: no multi-window Tauri management or compact mode is included.
+- **Deliverables / artifacts**: no artifact model, generation, storage, preview, or export.
+  The Results shelf only lists tool outcomes.
+- **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
+  included.
+- **Memory and Skills management UI**: intentionally removed from the new UI for this slice.
+  The old sidebar's memory search/capture/delete and Skills list are not present; the backend
+  commands and the built-in tool loop remain, and tool results (including memory searches and
+  loaded Skills) show up through the conversation and Results shelf. A later UI slice owns
+  inspection/deletion and Skill browsing.
+- **MCP configuration/status UI** (#112), activity timeline, and additional locales remain
+  follow-ups.
+
+## IPC and event contract
+
+New or extended Tauri commands:
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }`; `mode` is `configured`, `development`, or `unconfigured`. |
+| `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the keyring, non-secrets in `provider.json`, then replaces the runtime. |
+| `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
+| `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
+| `approval_session` | — | RFC 3339 expiry of the latest active in-memory delegation, or `null`. |
+| `revoke_approval_session` | — | Clears the host's in-memory delegations. |
+
+Events:
+
+- `approval-requested` payload: `{ request_id, action_id, destination: { kind: "https"|"local", endpoint? }, data_scope: "public"|"agent_private"|"sensitive", resource, plugin?: { identity, artifact_sha256 }, risk?: "l1"|"l2"|"l3", policy_revision?: number, binding_sha256 }`.
+- `approval-resolved` payload: `{ request_id, outcome: "approved"|"denied"|"device_failed"|"expired", decision?: "once"|"session" }`.
+
+The UI registers both listeners before calling `bootstrap`. The Tauri capability grants
+`core:default` and `core:event:default`; no shell, filesystem, dialog, or network plugin is
+installed.
+
+## Presentation rules
+
+- Every application-authored string is a catalog key rendered through `bootstrap.messages` or
+  the `translate` command; dynamic sentences use named arguments
+  (`ui.approval.risk`, `ui.approval.model_desc`, `ui.approval.generic_desc`,
+  `ui.approval.details`, `ui.approval.binding`, `ui.provider.configured`). Action ids, tool
+  names, endpoints, resources, and digests are structured values, not catalog text.
+- Model output, tool bodies, user text, and structured facts are inserted with `textContent`
+  (or DOM text nodes); only fixed icon markup is assigned as HTML. No inline script is used.
+- Accessibility: labelled composer, send, Stop, Results toggle/drawer, preview dialog, and
+  setup dialog; focus moves to the first approval action when a card appears and back to the
+  preview trigger when it closes; `Escape` closes preview then the Results shelf; status
+  regions announce provider and error states; reduced-motion disables animations.
+- Keyboard: Enter in the composer submits; form controls are reachable in order; approval
+  buttons are plain buttons; the preview closes with its button, backdrop, or `Escape`.
+- Layout: designed for the default 1100×760 window and verified in a browser mock at
+  1100×760 and 1440×900; the Results shelf becomes an overlay at ≤980 px and the setup card
+  stacks at ≤900 px. Minimum window remains 880×600.
+
+## Verification and evidence
+
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --locked -- -D warnings`,
+  `cargo test --workspace --locked` pass with the catalog additions.
+- `cargo check --manifest-path src-tauri/Cargo.toml --locked` and
+  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (24 tests, including the
+  approval bridge view/coordinator/timeout cleanup and provider validation).
+- A process-only browser mock of the Tauri commands/events (not committed; kept under the
+  ignored `.oil-ui/` workspace) was screenshotted at 1440×900 and 1100×760 for: first-run
+  setup and validation, empty state, approval card, waiting for device confirmation, allowed
+  answer, denied receipt + Try again, offline error + retry, Stop, session chip + reuse +
+  revoke, echo provider, Results shelf, and result preview. No console errors or horizontal
+  overflow were reported.
+- Not yet verified on the real windowed host: OS confirmation and keychain prompts, real
+  provider calls, event ordering in the packaged app, and platform acceptance rows. Those
+  remain in `docs/desktop-acceptance.md` and #24/#30/#36.
+
+## Related
+
+- [Desktop shell](desktop-shell.md)
+- [Desktop approval experience](desktop-approval-ux.md)
+- [Desktop acceptance runbook](desktop-acceptance.md)
+- [Milestone alignment](milestone-alignment.md)
+- [Desktop MVP scope](desktop-mvp.md)

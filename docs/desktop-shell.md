@@ -1,7 +1,10 @@
 # Desktop shell
 
 The Tauri shell is the first local host for Soma. It owns the window, IPC, access-control
-capability, and the static English UI; it delegates application behavior to `agent-host`.
+capability, and the static English UI under `ui/` (`tauri.conf.json` `frontendDist: "../ui"`);
+it delegates application behavior to `agent-host`. The current UI is the **B · Rooms** Chat
+first slice; its scope, flows, and deferred pieces are recorded in
+[desktop UI direction](desktop-ui-rooms.md).
 
 ## Request path
 
@@ -11,60 +14,138 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
                                                   -> provider adapter
 ```
 
-- `bootstrap` returns the agent DID, locale, catalog strings for the initial screen, and
-  discovered Skill metadata.
-- `send_message` / `retry_turn` run one bounded turn and return the committed timeline plus
-  a stable error code when the turn fails. `cancel_turn` cancels the active turn.
-- `history`, `memory_*`, and `list_skills` expose committed state for the panels.
+- `bootstrap` returns the agent DID, locale, catalog strings for the initial screen, discovered
+  Skill metadata, and the non-secret `provider` status (`configured`, `development`, or
+  `unconfigured`).
+- `send_message` / `retry_turn` run one bounded turn and return the committed timeline plus a
+  stable error code when the turn fails. `cancel_turn` cancels the active turn's cancellation
+  token; a pending approval is dropped and fails closed.
+- `history` returns committed messages and their tool-call summaries/bodies for the current
+  conversation; the UI renders the thread and the Results shelf from it.
+- `configure_provider` validates and stores first-run model configuration; see
+  [Provider configuration](#provider-configuration). `use_development_provider` switches the
+  current process to the local echo provider without overwriting saved configuration.
+- `respond_approval`, `approval_session`, and `revoke_approval_session` connect the inline
+  approval card and session chip to the host approval path; see [Approval](#approval).
+- `memory_*`, `list_skills`, `dispatches`, and `resolve_dispatch` remain available for later UI
+  slices; the Chat first slice does not render management panels for them. Tool outcomes from
+  the built-in loop (for example `memory_search` or `load_skill`) appear in the thread and
+  Results shelf.
 - `translate` renders a catalog key with named arguments for dynamic copy.
+
+## UI direction
+
+The selected direction is **B · Rooms**: a calm, conversation-first shell with warm paper
+surfaces, serif headings, a right-hand Results shelf, editorial inline approval cards, and a
+split first-run setup card. The Chat room is the only room in this slice; the top bar keeps
+the Rooms language so a Voice room can be added later. Memory/Skills management panels,
+Voice, deliverables, router/worker sessions, a compact/separate window, and MCP configuration
+UI are deliberately out of this slice. See
+[desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules
 
-The UI renders only catalog output and structured values. Tool outcome summaries are
-rendered from catalog keys (memory match count, loaded Skill id, or a stable error code); the
-raw structured result stays in the expandable details. Error messages carry a stable code and
-a translated message; action identities and approval facts stay locale-independent.
-Timestamps are stored in UTC and formatted at the presentation boundary.
+The UI renders only catalog output and structured values. Tool outcome summaries are rendered
+from catalog keys (memory match count, loaded Skill id, or a stable error code); the raw
+structured result stays in the result preview. Error messages carry a stable code and a
+translated message; action identities and approval facts stay locale-independent. Timestamps
+are stored in UTC and rendered at the presentation boundary when shown. Model output, tool
+bodies, and user text are inserted as text, never as HTML; fixed icon markup is the only HTML
+source in the script.
 
 ## Provider configuration
 
-With `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` set, the shell constructs the
-chat-completions provider and routes each request through the M1 credential boundary:
-the host builds the `model.invoke` action with the encoded payload and credential
-reference, approves it, issues a single-use grant, and the boundary consumes it before
-injecting the secret and calling the endpoint. `SOMA_MODEL_NAME` and
-`SOMA_MODEL_PROVIDER` are optional. Without those variables the shell uses the local
-echo provider.
+The first-run card collects provider id (currently `deepseek`), HTTPS endpoint, model, and API
+key. `configure_provider` validates the input, assembles the new host runtime, stores the key
+through the M1 credential boundary in the system keyring (macOS Keychain / Windows Credential
+Manager), writes only non-secret fields atomically to `provider.json` in the app-data
+directory, and replaces the runtime when no turn is active. A key is never written to
+`provider.json`, chat, Results, logs, or audit. The local echo provider is development-only,
+does not write `provider.json`, and is marked as such in the UI.
 
-The secret is stored in the system keyring (macOS Keychain / Windows Credential
-Manager). `SOMA_MODEL_API_KEY` provisions the entry on first run; later runs need only
-`SOMA_MODEL_ENDPOINT`. The catalog of credential scopes is reconstructed in memory at
-startup from the configured provider and endpoint.
+Startup precedence:
 
-## Approval modes
+1. `SOMA_MODEL_ENDPOINT` (with optional `SOMA_MODEL_NAME`, `SOMA_MODEL_PROVIDER`, and
+   `SOMA_MODEL_API_KEY`) keeps the previous environment-driven workflow. If the endpoint is
+   set but no usable key is available, the process uses the development echo provider and
+   logs a warning; the UI status is `development`.
+2. Otherwise a valid `provider.json` is loaded and its key is read from the keyring. If the key
+   cannot be unlocked, the host falls back to the development echo provider but reports
+   `unconfigured`, so the UI opens first-run setup.
+3. With neither source, the host is ready but reports `unconfigured`; the UI opens first-run
+   setup and `send_message` refuses with `setup_required` until a provider is configured or
+   the echo provider is explicitly chosen.
+
+The catalog of credential scopes is reconstructed in memory at startup from the configured
+provider and endpoint. A changed provider/endpoint derives a new keyring entry; the old entry
+is not deleted automatically.
+
+## Approval
+
+### Inline card and events
+
+`TauriApprovalConfirmation` wraps the platform presence check. For each L2 request it:
+
+1. registers a one-shot request in the in-process `ApprovalCoordinator` and emits
+   `approval-requested` with facts from the same `PreparedAction` and `PolicyEvaluation`
+   (action id, destination, data scope, resource, optional plugin identity/artifact digest,
+   risk level, policy revision, binding digest; no parameters or credentials);
+2. waits up to 300 seconds for `respond_approval` (`deny`, `once`, or `session`); a timeout
+   emits `approval-resolved` `expired` and fails closed;
+3. for Deny, emits `approval-resolved` `denied` and returns the choice without prompting the
+   OS;
+4. for Once/Session, runs the existing platform presence check (macOS LocalAuthentication;
+   other targets fail closed), emits `approved` with the decision on success or `device_failed`
+   on failure, and returns the corresponding choice.
+
+Pending entries are owned by a guard that removes them when the approval future is dropped
+(cancellation/timeout), so late UI responses are rejected. The UI disables the card's buttons
+while resolving and shows the receipt from the event.
+
+### Session delegation
+
+The host's session semantics are unchanged: a session covers the same action, destination,
+data scope, resource, plugin identity, and artifact for a bounded time; expiry or restart
+clears it. The UI shows a chip with the latest expiry across active in-memory delegations and
+offers **Revoke**, which clears all in-memory delegations. Signed evidence, grants, and audit
+records remain; revocation only means the next matching action prompts again.
 
 `SOMA_APPROVAL_MODE` selects platform approval behaviour:
 
-- `prompt` (default): every L2 action asks the platform (macOS LocalAuthentication).
-- `session:<seconds>` (1–86400): the first confirmation delegates the same action scope
-  (action, destination, data scope) for that window; restart or expiry clears it.
-- `auto`: development only; logged at startup and never a release default.
+- `prompt` (default): every L2 action asks the inline card and then the platform. `Deny` denies;
+  `Once` runs once; `Session` delegates the exact scope for five minutes.
+- `session:<seconds>` (1–86400): the first confirmation delegates the same scope for that
+  window. In this mode the host chooses the TTL regardless of Once/Session, so the card's
+  "Allow once" also delegates for the environment TTL; this is a development/acceptance mode
+  and is documented rather than hidden.
+- `auto`: development only; no approval card is shown and L2 requests are auto-approved. Logged
+  at startup and never a release default.
 
-All modes still produce the same challenge, binding check, grant and audit records; only the
-user-verification step changes. The macOS adapter is compile-verified here; Touch ID
-behaviour and the signed-host evidence still need the platform acceptance run (#24).
+All modes still produce the same challenge, binding check, grant, and audit records; only the
+user-verification step changes. The macOS adapter is compile-verified here; Touch ID behaviour,
+locked-device handling, and the signed-host evidence still need the platform acceptance run
+(#24/#30/#36). Non-macOS builds fail closed on approval until a native adapter exists.
 
-Both are marked in the startup log and documented as development-only. They must be
-replaced before packaging or any platform-support claim; `crates/host/src/dev-policy.json` is likewise a
-fixture, not a release policy.
+### Known limitations
+
+- Denial of a `model.invoke` request currently surfaces to the model transport as an
+  authorization failure, which the host maps to `provider_unavailable`; the UI uses the
+  approval events to show the correct denial/failure/expiry receipt instead of that generic
+  error. A finer error mapping remains a follow-up.
+- There is no streaming/progress event for model or tool execution; the UI shows a working
+  row and then the committed turn. Approval waiting has no visible countdown.
+- `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.
 
 ## Related
 
+- [Desktop UI direction: B · Rooms](desktop-ui-rooms.md)
 - [Desktop security decisions](desktop-security.md)
+- [Desktop approval experience](desktop-approval-ux.md)
 - [Desktop approval mechanism decision](desktop-approval-decision.md)
 - [Desktop localization](desktop-localization.md)
 - [M1 acceptance matrix](m1-acceptance.md)
 
 ## Acceptance
 
-The windowed acceptance sequence and evidence table live in [desktop acceptance runbook](desktop-acceptance.md).
+The windowed acceptance sequence and evidence table live in
+[desktop acceptance runbook](desktop-acceptance.md).

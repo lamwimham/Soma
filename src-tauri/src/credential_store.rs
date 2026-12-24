@@ -109,7 +109,10 @@ impl CredentialSecretStore for KeyringCredentialStore {
         KeyringCredentialStore::store(self, reference, secret)
     }
 
-    fn load_secret(&self, reference: &CredentialReference) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
+    fn load_secret(
+        &self,
+        reference: &CredentialReference,
+    ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
         KeyringCredentialStore::load(self, reference)
     }
 }

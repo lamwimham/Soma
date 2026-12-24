@@ -37,16 +37,19 @@ fn tag(key: &[u8], bytes: &[u8]) -> Vec<u8> {
 }
 
 /// 开发与测试用的固定密钥签名器；生产使用 `KeychainApprovalSigner`。
+#[cfg(test)]
 pub struct StaticApprovalSigner {
     key: Vec<u8>,
 }
 
+#[cfg(test)]
 impl StaticApprovalSigner {
     pub fn new(key: &[u8]) -> Self {
         Self { key: key.to_vec() }
     }
 }
 
+#[cfg(test)]
 impl ApprovalSigner for StaticApprovalSigner {
     fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, ()> {
         Ok(tag(&self.key, bytes))
@@ -125,9 +128,15 @@ pub enum ApprovalChoice {
 }
 
 /// 平台用户在场确认。失败原因不携带平台错误正文。
+///
+/// 审批界面先收集用户的 Deny/Once/Session 选择，再调用这里完成系统级在场确认。
 #[async_trait::async_trait]
 pub trait UserConfirmation: Send + Sync {
-    async fn confirm(&self, action: &PreparedAction) -> Result<ApprovalChoice, ()>;
+    async fn confirm(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+    ) -> Result<ApprovalChoice, ()>;
 }
 
 /// Prompt 模式下用户选择“本次会话允许”时的默认委托时长。
@@ -194,6 +203,21 @@ impl PlatformApprover {
             clock,
         }
     }
+
+    /// 清理过期委托后返回最晚的会话授权到期时间，供桌面界面展示可撤销的状态。
+    pub fn active_session_until(&self) -> Option<DateTime<Utc>> {
+        let now = (self.clock)()?;
+        let mut sessions = self.sessions.lock().ok()?;
+        sessions.retain(|_, expires_at| now < *expires_at);
+        sessions.values().copied().max()
+    }
+
+    /// 撤销当前所有内存中的会话委托；下一次相同动作必须重新审批。
+    pub fn revoke_sessions(&self) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.clear();
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -212,6 +236,7 @@ impl ActionApprover for PlatformApprover {
             signer: Arc::clone(&self.signer),
             sessions: Arc::clone(&self.sessions),
             clock: Arc::clone(&self.clock),
+            evaluation,
         };
         let service = ApprovalService::new(verifier, move || clock());
         let challenge = service.start_with_uses(action, evaluation, lifetime, max_uses)?;
@@ -226,15 +251,16 @@ impl ActionApprover for PlatformApprover {
     }
 }
 
-struct SessionVerifier {
+struct SessionVerifier<'a> {
     mode: ApprovalMode,
     confirmation: Arc<dyn UserConfirmation>,
     signer: Arc<dyn ApprovalSigner>,
     sessions: Arc<Mutex<HashMap<String, DateTime<Utc>>>>,
     clock: Clock,
+    evaluation: &'a PolicyEvaluation,
 }
 
-impl SessionVerifier {
+impl SessionVerifier<'_> {
     fn scope_key(action: &PreparedAction) -> String {
         let facts = action.facts();
         let destination = match &facts.target.destination {
@@ -282,7 +308,7 @@ impl SessionVerifier {
 }
 
 #[async_trait::async_trait]
-impl ApprovalVerifier for SessionVerifier {
+impl ApprovalVerifier for SessionVerifier<'_> {
     async fn verify(
         &self,
         challenge: &ApprovalChallenge<'_>,
@@ -304,7 +330,7 @@ impl ApprovalVerifier for SessionVerifier {
         }
         let choice = self
             .confirmation
-            .confirm(challenge.action())
+            .confirm(challenge.action(), self.evaluation)
             .await
             .map_err(|_| VerificationFailure::Unavailable)?;
         match choice {
@@ -340,7 +366,11 @@ struct UnsupportedConfirmation;
 #[cfg(not(target_os = "macos"))]
 #[async_trait::async_trait]
 impl UserConfirmation for UnsupportedConfirmation {
-    async fn confirm(&self, _action: &PreparedAction) -> Result<ApprovalChoice, ()> {
+    async fn confirm(
+        &self,
+        _action: &PreparedAction,
+        _evaluation: &PolicyEvaluation,
+    ) -> Result<ApprovalChoice, ()> {
         Err(())
     }
 }
@@ -360,7 +390,11 @@ mod macos {
 
     #[async_trait::async_trait]
     impl UserConfirmation for LocalAuthenticationConfirmation {
-        async fn confirm(&self, _action: &PreparedAction) -> Result<ApprovalChoice, ()> {
+        async fn confirm(
+            &self,
+            _action: &PreparedAction,
+            _evaluation: &agent_core::security::policy::PolicyEvaluation,
+        ) -> Result<ApprovalChoice, ()> {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let sender = std::sync::Arc::new(std::sync::Mutex::new(Some(sender)));
             {
@@ -412,7 +446,9 @@ mod tests {
     use std::collections::VecDeque;
 
     fn test_signer() -> Arc<dyn ApprovalSigner> {
-        Arc::new(StaticApprovalSigner::new(b"0123456789abcdef0123456789abcdef"))
+        Arc::new(StaticApprovalSigner::new(
+            b"0123456789abcdef0123456789abcdef",
+        ))
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -445,7 +481,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl UserConfirmation for FakeConfirmation {
-        async fn confirm(&self, _action: &PreparedAction) -> Result<ApprovalChoice, ()> {
+        async fn confirm(
+            &self,
+            _action: &PreparedAction,
+            _evaluation: &PolicyEvaluation,
+        ) -> Result<ApprovalChoice, ()> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.responses
                 .lock()
@@ -519,7 +559,12 @@ mod tests {
     async fn auto_mode_never_prompts() {
         let confirmation = FakeConfirmation::new(vec![]);
         let (_, clock) = clock();
-        let approver = PlatformApprover::new(ApprovalMode::Auto, confirmation.clone(), test_signer(), clock);
+        let approver = PlatformApprover::new(
+            ApprovalMode::Auto,
+            confirmation.clone(),
+            test_signer(),
+            clock,
+        );
         let policy = policy();
         let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         approver
@@ -531,9 +576,15 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_mode_confirms_every_time() {
-        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
+        let confirmation =
+            FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
-        let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
+        let approver = PlatformApprover::new(
+            ApprovalMode::Prompt,
+            confirmation.clone(),
+            test_signer(),
+            clock,
+        );
         let policy = policy();
         let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         for _ in 0..2 {
@@ -547,13 +598,15 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_session_choice_delegates_within_the_ttl() {
-        let confirmation = FakeConfirmation::new(vec![
-            Ok(ApprovalChoice::Once),
-            Ok(ApprovalChoice::Session),
-        ]);
+        let confirmation =
+            FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Session)]);
         let (now, clock) = clock();
-        let approver =
-            PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
+        let approver = PlatformApprover::new(
+            ApprovalMode::Prompt,
+            confirmation.clone(),
+            test_signer(),
+            clock,
+        );
         let policy = policy();
         let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         approver
@@ -580,7 +633,8 @@ mod tests {
 
     #[tokio::test]
     async fn session_mode_delegates_within_ttl_and_expires() {
-        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
+        let confirmation =
+            FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (now, clock) = clock();
         let approver = PlatformApprover::new(
             ApprovalMode::Session {
@@ -612,7 +666,8 @@ mod tests {
 
     #[tokio::test]
     async fn session_scope_does_not_cover_other_destinations() {
-        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
+        let confirmation =
+            FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
         let approver = PlatformApprover::new(
             ApprovalMode::Session {
@@ -638,7 +693,8 @@ mod tests {
 
     #[tokio::test]
     async fn session_scope_does_not_cover_another_resource() {
-        let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Session), Ok(ApprovalChoice::Once)]);
+        let confirmation =
+            FakeConfirmation::new(vec![Ok(ApprovalChoice::Session), Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
         let approver = PlatformApprover::new(
             ApprovalMode::Prompt,
@@ -688,8 +744,12 @@ mod tests {
     async fn zero_approved_uses_are_rejected_before_prompting() {
         let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
-        let approver =
-            PlatformApprover::new(ApprovalMode::Prompt, confirmation.clone(), test_signer(), clock);
+        let approver = PlatformApprover::new(
+            ApprovalMode::Prompt,
+            confirmation.clone(),
+            test_signer(),
+            clock,
+        );
         let policy = policy();
         let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         assert!(approver
@@ -704,7 +764,8 @@ mod tests {
         for response in [Ok(ApprovalChoice::Deny), Err(())] {
             let confirmation = FakeConfirmation::new(vec![response]);
             let (_, clock) = clock();
-            let approver = PlatformApprover::new(ApprovalMode::Prompt, confirmation, test_signer(), clock);
+            let approver =
+                PlatformApprover::new(ApprovalMode::Prompt, confirmation, test_signer(), clock);
             let policy = policy();
             let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
             assert!(approver
@@ -718,15 +779,16 @@ mod tests {
     async fn verifier_rejects_evidence_that_does_not_match_the_challenge() {
         let confirmation = FakeConfirmation::new(vec![Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
+        let policy = policy();
+        let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         let verifier = SessionVerifier {
             mode: ApprovalMode::Prompt,
             confirmation,
             signer: test_signer(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             clock: clock.clone(),
+            evaluation: &evaluation,
         };
-        let policy = policy();
-        let (action, evaluation) = prepared(&policy, "https://provider.example/chat");
         let challenge =
             ApprovalChallenge::new(&action, &evaluation, Utc::now(), TimeDelta::seconds(90))
                 .unwrap();
@@ -736,7 +798,6 @@ mod tests {
         );
     }
 }
-
 
 #[cfg(test)]
 mod signer_tests {
