@@ -1,6 +1,6 @@
 # Milestone and business-requirement alignment
 
-- Aligned: 2026-12-24 against `main` at `6da1435` (PRs #109 is still open, pending macOS CI).
+- Aligned: 2026-12-24 against `main` including #109, #110 and #111; #40 is closed and #109 is merged.
 - Scope: align the milestone roadmap, open issues and implemented evidence with the business goal of
   the desktop MVP, and keep the next steps on a single converging critical path.
 - Sources: [development roadmap](development-roadmap.md), [desktop MVP scope](desktop-mvp.md),
@@ -21,7 +21,7 @@ criteria are met.
 | M0 Foundations | Workspace contracts, CI baseline, English-first maintenance, architecture | Complete | 9/9 closed | Complete |
 | M1 Security kernel | One policy/approval/grant/credential/audit path, verified on platforms | Code and contract tests complete; platform approval evidence pending | #24 (approval on both launch platforms), #30 (M1 acceptance matrix); evidence in `docs/m1-acceptance.md`; decision in `docs/desktop-approval-decision.md` | Keep open until #24/#30 platform rows are recorded. M1 harness uses ad-hoc/local signing; production signing is M2 |
 | M2 Local desktop agent | Interactive desktop workflow: conversation, memory, Skills, provider, English UI, packaging | Runtime, host composition, Tauri commands and headless tests landed; desktop UI assets, Windows build/CI, packaging and manual runbook missing | #36 (packaging/manual acceptance), #113 (Windows x64 build/CI), #115 (desktop UI shell/catalog/timeline/approval panel) | Keep open until UI, packaging, Windows and manual runbook evidence exist |
-| M3 Controlled tools | Wasm/MCP tools, sources and approvals through the shared gateway, recovery of unknown outcomes | Contract/host implementation landed (#98–#108, #109 pending): MCP lifecycle/transports/tools/resources/prompts/remote Skills, shared gateway, audit references, fail-closed tests, restart/dispatch recovery tests | #40 (close after #109), #41 (cross-layer acceptance), #112 (MCP configuration/status/capability IPC/UI), #113/#115 (desktop build/UI) | Keep open until #40 closes and #41 acceptance evidence exists |
+| M3 Controlled tools | Wasm/MCP tools, sources and approvals through the shared gateway, recovery of unknown outcomes | Contract/host implementation landed (#98–#109): MCP lifecycle/transports/tools/resources/prompts/remote Skills, shared gateway, audit references, fail-closed tests, restart/dispatch recovery tests | #40 closed; #41 (cross-layer acceptance), #112 (MCP configuration/status/capability IPC/UI), #113/#115 (desktop build/UI) | Keep open until #41 acceptance evidence exists |
 | M4 Identity & sync | Device pairing, E2E CRDT sync | Not started | #50 | Start only after #41 |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI captured as deferred | #51, #114 (ADR-0001 revisit) | Start only after #50; #114 not on the MVP path |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit after desktop MVP |
@@ -38,22 +38,20 @@ criteria are met.
 | M2: built-in tool loop, unknown/malformed/over-budget fail closed, cancellation bounded | #36, #41 | Test-verified (app/host/infra) |
 | M2: English catalog, locale fallback, localized errors/accessibility | #115, #36 | Catalog/`translate` command exist; UI consumes them only once #115 lands |
 | M3: low-risk external tool + approval-gated change, rejection, changed destination, single-use grant, timeline | #41, #115 | Wasm/MCP/approval paths test-verified; timeline/approval UI missing (#115) |
-| M3: explicitly configured MCP server, model tool call, catalog change/disconnect, remote Skill stays content | #40, #41, #112 | MCP lifecycle/tools/sources test-verified; desktop configuration/status IPC/UI missing (#112); #40 awaits #109 |
+| M3: explicitly configured MCP server, model tool call, catalog change/disconnect, remote Skill stays content | #40, #41, #112 | MCP lifecycle/tools/sources and audit references test-verified (#40 closed); desktop configuration/status IPC/UI missing (#112) |
 | M3: platform checks on signed desktop hosts (macOS Apple silicon, Windows x64) | #24, #30, #36, #113, #41 | Pending; Windows CI/approval adapter missing (#113) |
 
 ## Critical path (ordered, single focus)
 
-1. **Merge #109 → close #40.** PR #109 carries the `mcp_capability` audit reference and reconnect
-   re-approval test; it is rebased and locally green, blocked only by the macOS runner queue.
-2. **M1 platform evidence (#24/#30).** Run the locally signed M1 harness on macOS 14+ Apple silicon
+1. **M1 platform evidence (#24/#30).** Run the locally signed M1 harness on macOS 14+ Apple silicon
    and Windows 11 x64; record evidence, cancellation, locked-device behavior, and the decision
    addendum. Production Developer ID/notarization/Authenticode belongs to M2 packaging.
-3. **Desktop UI and MCP surface (#115, #112).** Build `src-tauri/ui` (conversation, memory/Skills,
+2. **Desktop UI and MCP surface (#115, #112).** Build `src-tauri/ui` (conversation, memory/Skills,
    timeline, approval panel, catalog-backed English) and MCP configuration/status/capability IPC/UI
    over the existing host methods. These are the largest missing M2/M3 items.
-4. **Windows build/CI (#113) and packaging (#36).** Add the Windows x64 job, produce installable
+3. **Windows build/CI (#113) and packaging (#36).** Add the Windows x64 job, produce installable
    builds, then execute and record `docs/desktop-acceptance.md` on both platforms.
-5. **Close #41 (M3 acceptance) and the M1/M2/M3 milestones**, then start M4 (#50) and M5 (#51).
+4. **Close #41 (M3 acceptance) and the M1/M2/M3 milestones**, then start M4 (#50) and M5 (#51).
    Do not start M4/M5, M6/M7, real OAuth connectors, or the headless CLI (#114) before #41.
 
 ## Deferred / non-goals for the desktop MVP

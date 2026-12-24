@@ -55,7 +55,8 @@ results must be recorded before the desktop MVP is declared complete).
    English surface is rendered yet (#115). This blocks executing `docs/desktop-acceptance.md`.
 3. MCP configuration/status/capability IPC/UI (#112): MCP can be configured only in code through
    `HostConfig.mcp`; the desktop app cannot connect a configured server or read resources/prompts/
-   remote Skills yet. #40 awaits merging #109 (audit reference + reconnect re-approval test).
+   remote Skills yet. #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect
+   re-approval test).
 4. The manual `docs/desktop-acceptance.md` run has not been recorded by the maintainer, and no
    real third-party MCP server has been exercised yet (current tests use scripted transports and a
    fake HTTP client).
