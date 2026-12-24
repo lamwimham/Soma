@@ -14,7 +14,7 @@
 
 <p align="center">
   <img alt="Status: pre-alpha" src="https://img.shields.io/badge/status-pre--alpha-C98B74?style=flat-square">
-  <img alt="Milestone: M1" src="https://img.shields.io/badge/milestone-M1-23262E?style=flat-square">
+  <img alt="Milestone: Desktop MVP (M0–M3)" src="https://img.shields.io/badge/milestone-Desktop%20MVP-23262E?style=flat-square">
   <img alt="Rust 1.89+" src="https://img.shields.io/badge/rust-1.89%2B-23262E?style=flat-square&logo=rust&logoColor=white">
   <img alt="Platforms: macOS, Windows" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Windows-23262E?style=flat-square">
   <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-23262E?style=flat-square">
@@ -38,12 +38,12 @@ Soma is an early-stage, local-first Personal Agent. One agent works across deskt
 | Memory | Agent-scoped long-term memory with explicit retention and a local retrieval path |
 | Skills | First-class `SKILL.md` bundles, discovered from local roots and loaded lazily through a built-in `load_skill` tool |
 | Tool calling | Schema-validated model tool calls through a bounded loop; every side effect audited per action |
-| Extensibility | Wasm and configured MCP plugins; native plugins limited to reviewed code |
+| Extensibility | Wasm plugins and configured MCP capabilities; native plugins limited to reviewed code |
 | Security model | L1/L2/L3 action policy, explicit approval, single-use scoped grants, credential proxy, local audit |
 | Identity | Separate identities for the owner, the agent (DID), and each device |
 | Sync | End-to-end encrypted CRDT across devices (planned, M4) |
 | Interface language | English first; catalog-backed localization with locale fallback |
-| Status | Pre-alpha — M0 complete, M1 security kernel in progress |
+| Status | Pre-alpha — M0 complete; M1–M3 implementation landed; desktop MVP pending UI, packaging, and platform evidence ([alignment](docs/milestone-alignment.md)) |
 | License | Apache-2.0 |
 
 ## Design goals
@@ -75,7 +75,7 @@ The planned host evaluates policy, verifies approval, enforces scoped grants, is
 
 ## Project status
 
-The repository contains a Rust workspace, a draft plugin manifest, and Tauri scaffolding. Passkeys, DID/VC, CRDT sync, first-class Skills, the model tool-call loop, sandboxed plugins, MCP connections, credential proxying, audit-chain verification, failover, and DePIN settlement remain planned capabilities. The runnable desktop application is part of M2.
+The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, approvals, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI assets (`src-tauri/ui`) and MCP configuration IPC/UI are still missing, so the packaged desktop workflow and platform acceptance evidence are not complete — see [milestone alignment](docs/milestone-alignment.md). Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7.
 
 ## Roadmap
 
@@ -105,7 +105,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --locked -- -D warnings
 ```
 
-GitHub Actions runs these checks on stable Rust and checks the locked build again on the minimum toolchain. The workflow covers the six crates in the root workspace. Tauri application setup and platform builds are scheduled for M2. [Rust workspace workflow](.github/workflows/rust-workspace.yml)
+GitHub Actions runs these checks on stable Rust and checks the locked build again on the minimum toolchain; the `Tauri desktop (macOS)` job checks the locked desktop host. The workflow covers the root workspace crates. A Windows x64 desktop job is still to be added (#113). [Rust workspace workflow](.github/workflows/rust-workspace.yml)
 
 ## Brand assets
 

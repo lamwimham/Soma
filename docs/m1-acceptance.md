@@ -3,8 +3,10 @@
 This page records the M1 security-kernel acceptance evidence and the remaining gaps. It is the
 working record for [#30](https://github.com/lamwimham/Soma/issues/30). The implementation issues
 (#27, #28, #29) and their contract tests are complete; the platform-evidence rows stay open until
-[#24](https://github.com/lamwimham/Soma/issues/24) runs on signed macOS and Windows hosts.
-**The M1 milestone is not complete until the pending rows below have evidence.**
+[#24](https://github.com/lamwimham/Soma/issues/24) runs on locally signed macOS and Windows harnesses
+(ad-hoc/local signing for M1; production Developer ID/notarization/Authenticode is M2 packaging, per
+the addendum in the approval decision). **The M1 milestone is not complete until the pending rows
+below have evidence.**
 
 ## Scope
 
@@ -65,9 +67,10 @@ path) with instrumented local stores and fake external effects.
 
 | Platform | Host | Status |
 | --- | --- | --- |
-| macOS 14+ Apple silicon | Development build, unsigned | Pending local spike (allowed as development evidence only) |
-| macOS 14+ Apple silicon | Signed and notarized Tauri host | Pending #24 |
-| Windows 11 x64 | Development build | Pending; requires a Windows machine or runner |
+| macOS 14+ Apple silicon | Locally signed M1 harness (ad-hoc/local signing) | Pending #24 |
+| macOS 14+ Apple silicon | Production-signed and notarized host (M2 packaging) | Pending #36 |
+| Windows 11 x64 | Locally signed M1 harness (local test certificate) | Pending #24/#113 |
+| Windows 11 x64 | Production-signed host (M2 packaging) | Pending #36/#113 |
 | Windows 11 x64 | Signed desktop host | Pending #24 |
 
 The [desktop approval decision](desktop-approval-decision.md) records the selected mechanism,

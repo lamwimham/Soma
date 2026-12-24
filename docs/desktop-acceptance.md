@@ -6,7 +6,11 @@ builds and headless tests cannot replace it.
 
 ## Preconditions
 
-- macOS 14+ Apple silicon with Touch ID (or device password fallback), or Windows 11 x64.
+- The desktop UI shell (#115) is present (currently `src-tauri/ui` is missing, so this runbook
+  cannot be executed end to end until #115 lands) and MCP configuration/status IPC/UI (#112) is
+  available for the MCP rows.
+- macOS 14+ Apple silicon with Touch ID (or device password fallback), or Windows 11 x64
+  (Windows build/CI is tracked in #113).
 - A configured provider endpoint and API key (for the configured-provider scenarios), or the
   development echo provider for UI-only checks.
 - Approval mode `session:900` for the acceptance run (prompt-only runs are also valid but
@@ -49,7 +53,7 @@ covers the same action scope for 900 seconds. Restart the app to exercise the pr
 
 ## Out of scope for this run
 
-- Signed/notarized packaging and the signed-host platform checks (#24).
+- Production signed/notarized packaging (M2) and the M1 locally signed platform checks (#24).
 - Windows Hello approval evidence (a Windows x64 machine is required).
 - `SOMA_APPROVAL_MODE=auto` (development only).
 
