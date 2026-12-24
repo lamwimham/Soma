@@ -73,7 +73,10 @@ and styles (`style-src` also allows inline styles for script-driven presentation
   digest. The description comes from the catalog; `model.invoke` gets a plain-language
   explanation that the message and recent conversation go to the endpoint and no local files
   are shared. Other actions use the generic action/resource/destination description.
-- Choices: **Deny**, **Allow for 5 min**, **Allow once**.
+- Choices: **Deny**, **Allow once**, **Allow for 5 min** (primary, rightmost). The card renders
+  `ui.approval.scope_hint` above the buttons: 5 minutes covers the same request and can be
+  revoked from the chat, while Allow once asks again next time. Deny remains the safe focus
+  target when the card appears.
   - Deny resolves the request immediately (no OS prompt) and the card becomes "Not run — you
     denied access" with **Try again**.
   - Allow once / Allow for 5 min resolve the in-app request, then run the existing platform

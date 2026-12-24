@@ -10,7 +10,10 @@ Maintained in English. Keeps the M1 evidence contract; changes only what the use
    drift from the effect.
 2. **One decision, three scopes.** `Deny` / `Allow once` / `Allow for 5 minutes` (same action,
    destination, data scope, resource, and plugin identity+artifact only). The scoped choice is
-   explicit, visible, and revocable.
+   explicit, visible, and revocable. **Allow for 5 min is the primary action** and `Allow once`
+   is secondary: a single-use approval asks again on the next model request, so making it the
+   visual default caused a prompt on every message in the first windowed trial. The card states
+   the difference before the buttons (`ui.approval.scope_hint`).
 3. **Progressive trust, never silent.** Repetition may *offer* a session scope; the system never
    auto-escalates. L3 actions always require a fresh explicit decision.
 4. **OS presence stays the final gate.** The inline card collects intent; LocalAuthentication or
@@ -48,10 +51,11 @@ signed evidence, grants, and audit records are not deleted.
 
 Application-authored strings (titles, risk labels, scope descriptions, facts, notices, outcomes,
 and errors) go through the message catalog at the presentation boundary with stable keys and
-named arguments. Action ids, endpoints, resources, and digests are structured values. The signed
-value never contains translated text. Accessibility: the card is a labelled group, its buttons
-are plain buttons, focus moves to the first decision when a card appears, and the outcome is
-announced in the conversation.
+named arguments; the scope hint is `ui.approval.scope_hint`. Action ids, endpoints, resources,
+and digests are structured values. The signed value never contains translated text.
+Accessibility: the card is a labelled group, its buttons are plain buttons, focus moves to the
+first decision (Deny, the safe default) when a card appears, and the outcome is announced in
+the conversation.
 
 ## What stays unchanged
 
@@ -72,6 +76,9 @@ signs and checks the same `ApprovalChallenge`, issues single-use grants, and wri
 audit records; the OS presence check is still the existing platform adapter.
 
 - The default `prompt` mode honors the per-card choice: Deny, Once, or a 5-minute Session.
+  `Allow for 5 min` is the primary button; `Allow once` is secondary. The card renders the
+  scope hint explaining that 5 minutes covers the same request (revocable from the chat) and
+  that Allow once asks again next time.
 - Under `SOMA_APPROVAL_MODE=session:<ttl>`, the host delegates the exact scope for the
   environment TTL; the card still offers the three choices, but Once/Session both delegate for
   that TTL. This mode is for development and windowed acceptance runs.

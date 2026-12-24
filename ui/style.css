@@ -354,6 +354,7 @@ body.has-messages .thread-wrap { display: block; }
 .approval.is-settled .approval-desc,
 .approval.is-settled .facts,
 .approval.is-settled .approval-note,
+.approval.is-settled .approval-hint,
 .approval.is-settled .approval-actions,
 .approval.is-settled .approval-details { display: none; }
 .approval.is-settled .approval-title { margin-bottom: 0; }
@@ -409,6 +410,7 @@ body.has-messages .thread-wrap { display: block; }
 .fact em { display: block; margin-top: 2px; font-style: normal; font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
 .approval-note { display: flex; align-items: center; gap: 6px; margin-bottom: 11px; font-size: 10.5px; line-height: 1.45; color: var(--muted); }
 .approval-note svg { width: 13px; height: 13px; flex-shrink: 0; }
+.approval-hint { margin: -1px 0 11px; max-width: 560px; font-size: 10.5px; line-height: 1.55; color: var(--muted); }
 .approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .btn-deny {
   margin-right: auto;
@@ -423,17 +425,6 @@ body.has-messages .thread-wrap { display: block; }
 }
 .btn-deny:hover { background: rgba(30, 28, 22, 0.055); color: var(--ink); }
 .btn-session {
-  background: transparent;
-  border: 1px solid var(--line-strong);
-  color: var(--ink-soft);
-  border-radius: 8px;
-  padding: 8px 12px;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.btn-session:hover { background: rgba(30, 28, 22, 0.035); }
-.btn-once {
   background: var(--green-deep);
   border: 1px solid var(--green-deep);
   color: #f7f3e8;
@@ -443,7 +434,18 @@ body.has-messages .thread-wrap { display: block; }
   font-weight: 600;
   cursor: pointer;
 }
-.btn-once:hover { background: var(--green); }
+.btn-session:hover { background: var(--green); }
+.btn-once {
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  color: var(--ink-soft);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-once:hover { background: rgba(30, 28, 22, 0.035); }
 .approval-actions button:disabled { opacity: 0.5; cursor: default; }
 .approval-details { margin-top: 11px; border-top: 1px solid rgba(30, 28, 22, 0.09); padding-top: 8px; font-size: 10.5px; color: var(--muted); }
 .approval-details summary { cursor: pointer; width: fit-content; list-style: none; display: inline-flex; align-items: center; gap: 5px; }

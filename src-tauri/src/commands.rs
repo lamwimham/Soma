@@ -137,6 +137,7 @@ const UI_KEYS: &[&str] = &[
     "ui.approval.plugin",
     "ui.approval.artifact",
     "ui.approval.note",
+    "ui.approval.scope_hint",
     "ui.approval.allow_once",
     "ui.approval.allow_session",
     "ui.approval.deny",

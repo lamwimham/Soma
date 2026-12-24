@@ -659,6 +659,8 @@
     setIcon(lock, 'lock');
     note.append(lock, create('span', '', text('ui.approval.note')));
     card.append(note);
+    // 默认主按钮是会话授权：单次授权会让每条消息都重新审批，重复操作成本过高。
+    card.append(create('p', 'approval-hint', text('ui.approval.scope_hint')));
 
     const actions = create('div', 'approval-actions');
     const deny = create('button', 'btn-deny', text('ui.approval.deny'));
@@ -670,7 +672,7 @@
     const once = create('button', 'btn-once', text('ui.approval.allow_once'));
     once.type = 'button';
     once.addEventListener('click', () => decideApproval(view.request_id, 'once'));
-    actions.append(deny, session, once);
+    actions.append(deny, once, session);
     card.append(actions);
 
     const details = create('details', 'approval-details');

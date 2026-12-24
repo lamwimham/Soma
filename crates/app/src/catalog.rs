@@ -475,6 +475,10 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
         "ui.approval.note",
         "Your device will ask you to confirm. This request is recorded.",
     ),
+    (
+        "ui.approval.scope_hint",
+        "Allow for 5 min covers this same request for five minutes; you can revoke it from the chat. Allow once asks again next time.",
+    ),
     ("ui.approval.allow_once", "Allow once"),
     ("ui.approval.allow_session", "Allow for 5 min"),
     ("ui.approval.deny", "Deny"),
