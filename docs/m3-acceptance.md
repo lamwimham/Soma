@@ -48,12 +48,19 @@ results must be recorded before the desktop MVP is declared complete).
 
 ## Remaining gaps
 
-1. Platform evidence and signed desktop builds for macOS Apple silicon and Windows x64 (#24/#30/#36).
-   The current M1 harness uses local/ad-hoc signing; production signing belongs to M2.
-2. Windows Hello (or equivalent) native approval adapter; non-macOS currently fails closed.
-3. Desktop UI (`src-tauri/ui`) and MCP configuration/IPC surfaces are not implemented, so the
-   manual desktop runbook cannot yet be executed end to end.
-4. The manual `docs/desktop-acceptance.md` run has not been recorded by the maintainer.
+1. Platform evidence and signed desktop builds for macOS Apple silicon and Windows x64 (#24/#30/#36/#113).
+   The current M1 harness uses ad-hoc/local signing; production signing belongs to M2 packaging.
+   Windows x64 build/CI and the Windows approval adapter are not implemented yet (#113).
+2. Desktop UI (`src-tauri/ui`): no conversation view, timeline, approval panel or catalog-backed
+   English surface is rendered yet (#115). This blocks executing `docs/desktop-acceptance.md`.
+3. MCP configuration/status/capability IPC/UI (#112): MCP can be configured only in code through
+   `HostConfig.mcp`; the desktop app cannot connect a configured server or read resources/prompts/
+   remote Skills yet. #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect
+   re-approval test).
+4. The manual `docs/desktop-acceptance.md` run has not been recorded by the maintainer, and no
+   real third-party MCP server has been exercised yet (current tests use scripted transports and a
+   fake HTTP client).
 
 Contract-level M3 implementation is covered by the test suites above; #41 remains open until the
-platform and desktop UI gaps are closed and the manual runbook evidence is recorded.
+platform, desktop UI and MCP IPC gates are closed and the manual runbook evidence is recorded.
+Delivery order and non-goals are tracked in [milestone alignment](milestone-alignment.md).
