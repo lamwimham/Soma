@@ -25,7 +25,9 @@
   the host builds the action from those facts instead of matching tool names. Tools without a
   declared identity fail closed.
 - Built-in `memory_search` and `load_skill` are registered through the same API as external
-  executors, so the loop has one dispatch path.
+  executors, so the loop has one dispatch path. When `HostConfig.workspace_root` is set, the
+  desktop host registers `write_file` through that same API with action `workspace.write` and
+  side-effecting execution confined to the workspace root.
 
 ## Current integration
 

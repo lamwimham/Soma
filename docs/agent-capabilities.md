@@ -25,7 +25,7 @@ Model provider -- final text --> conversation response
    |
    +-- structured tool call --> validate call ID, name, and input schema
                                   |
-                                  +--> built-in memory / load_skill (M2)
+                                  +--> built-in memory / load_skill / workspace write (M2)
                                   |
                                   +--> Wasm / configured MCP (M3)
                                          |
@@ -64,6 +64,7 @@ Model provider -- final text --> conversation response
 - For every tool call, retain the call ID, action, and result/error in conversation history so the provider can continue with the correct call/result pairing. Tool errors are safe, structured results when recovery is appropriate. They do not expose credentials or raw transport secrets.
 - M2 implements the bounded loop for built-in memory and Skill tools. M3 adds sandboxed Wasm and configured MCP tools to the same dispatcher. Bound model rounds, total tool count, execution time and outputs by policy/configuration. Cancellation stops outstanding calls. Defaults are configurable rather than embedded in handlers.
 - M2 executes built-in tool calls deterministically. M3 serializes side-effecting L2 calls through approval. Parallel execution is limited to explicitly classified independent operations after their policy checks.
+- The desktop host registers `write_file` for the configured workspace root. It accepts only relative UTF-8 text targets, rejects absolute paths, traversal, symlinks, directories, and non-file targets, and writes through a temporary file in the destination directory. The tool is side-effecting and records a `workspace.write` action; it does not add read, list, delete, or arbitrary filesystem access.
 - Unknown tools, malformed arguments, tool timeouts, invalid output, provider failures, and interrupted turns produce explicit outcomes. An uncertain external side effect must not be blindly repeated by retrying the model loop.
 
 ## MCP integration
@@ -90,7 +91,7 @@ Research was performed against OpenCode's MIT-licensed `dev` branch at commit [`
 
 | Milestone | Delivery |
 | --- | --- |
-| M2 | Durable local conversation and explicit long-term memory, an inspectable local search path, local Skill discovery and metadata, built-in `memory_search` and `load_skill`, and the bounded model loop needed for built-ins. |
+| M2 | Durable local conversation and explicit long-term memory, an inspectable local search path, local Skill discovery and metadata, built-in `memory_search`, `load_skill`, and workspace-scoped `write_file`, and the bounded model loop needed for built-ins. |
 | M3 | Extend the loop to schema-validated external tool calls; run tools through M1 authorization, Wasmtime or configured MCP; add MCP connection/catalog lifecycle, and consume MCP Skills/resources/prompts only as explicit remote sources. |
 | M4+ | Synchronize selected memory and Skills across devices only after ownership, encryption, origin, and conflict semantics are designed. |
 

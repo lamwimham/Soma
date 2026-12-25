@@ -1,0 +1,331 @@
+//! 工作区文件能力：只允许在宿主配置的目录内创建或覆盖 UTF-8 文本文件。
+//!
+//! 路径解析拒绝绝对路径、父级跳转和符号链接，写入先落到同目录临时文件再原子重命名。
+//! 该能力只负责文件系统副作用；策略、审批和审计仍由宿主统一处理。
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+
+use agent_app::agent::AgentLoopConfig;
+use agent_app::{Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, TOOL_FAILED};
+use agent_core::conversation::ToolOutcome;
+use agent_core::model::ModelToolDefinition;
+use agent_core::skill::SkillMetadata;
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::HostError;
+
+pub(crate) const WRITE_FILE_TOOL: &str = "write_file";
+pub(crate) const WRITE_FILE_ACTION: &str = "workspace.write";
+pub(crate) const WRITE_FILE_RESOURCE: &str = "workspace/file";
+
+const MAX_WRITE_FILE_BYTES: usize = 256 * 1024;
+const MAX_WORKSPACE_PATH_BYTES: usize = 512;
+const MAX_WORKSPACE_PATH_DEPTH: usize = 16;
+
+/// 创建并规范化工作区根目录。根目录由用户配置，后续所有路径都相对它解析。
+pub(crate) fn canonical_root(path: &Path) -> Result<PathBuf, HostError> {
+    fs::create_dir_all(path).map_err(|_| HostError::InvalidConfig)?;
+    let root = fs::canonicalize(path).map_err(|_| HostError::InvalidConfig)?;
+    if root.is_dir() {
+        Ok(root)
+    } else {
+        Err(HostError::InvalidConfig)
+    }
+}
+
+pub(crate) fn write_file_definition() -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: WRITE_FILE_TOOL.to_owned(),
+        description: "Create or replace a UTF-8 text file inside the agent workspace. The path is relative to the workspace root; use forward slashes for subdirectories.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "content"],
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_WORKSPACE_PATH_BYTES,
+                    "description": "Relative path inside the workspace, for example notes/todo.txt.",
+                },
+                "content": {
+                    "type": "string",
+                    "maxLength": MAX_WRITE_FILE_BYTES,
+                    "description": "Complete UTF-8 file contents.",
+                },
+            },
+        }),
+    }
+}
+
+/// 宿主侧的工作区写入执行器。根路径在构造时已经规范化。
+pub(crate) struct WorkspaceFileExecutor {
+    root: PathBuf,
+}
+
+impl WorkspaceFileExecutor {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+}
+
+#[async_trait]
+impl ToolExecutor for WorkspaceFileExecutor {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        _config: &AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        parse_write_file_arguments(arguments)?;
+        Ok(Invocation::External {
+            name: WRITE_FILE_TOOL.to_owned(),
+            arguments: arguments.clone(),
+        })
+    }
+
+    async fn execute(
+        &self,
+        _context: &ToolContext<'_>,
+        invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        let Invocation::External { name, arguments } = invocation else {
+            return error(TOOL_FAILED);
+        };
+        if name != WRITE_FILE_TOOL {
+            return error(TOOL_FAILED);
+        }
+        let (relative, content) = match parse_write_file_arguments(arguments) {
+            Ok(parsed) => parsed,
+            Err(code) => return error(code),
+        };
+        match write_file(&self.root, &relative, &content) {
+            Ok(()) => ToolOutcome::Result {
+                value: json!({
+                    "path": relative,
+                    "bytes": content.len(),
+                }),
+            },
+            Err(code) => error(code),
+        }
+    }
+}
+
+fn error(code: &'static str) -> ToolOutcome {
+    ToolOutcome::Error {
+        code: code.to_owned(),
+    }
+}
+
+fn parse_write_file_arguments(arguments: &Value) -> Result<(String, String), &'static str> {
+    let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
+    if object.len() != 2 || !object.contains_key("path") || !object.contains_key("content") {
+        return Err(INVALID_ARGUMENTS);
+    }
+    let relative = object
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or(INVALID_ARGUMENTS)?;
+    let content = object
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or(INVALID_ARGUMENTS)?;
+    validate_relative_path(relative)?;
+    if content.len() > MAX_WRITE_FILE_BYTES {
+        return Err(INVALID_ARGUMENTS);
+    }
+    Ok((relative.to_owned(), content.to_owned()))
+}
+
+/// 只接受由普通路径段组成的相对路径；绝对路径、`.`、`..` 和空路径都拒绝。
+fn validate_relative_path(path: &str) -> Result<Vec<String>, &'static str> {
+    if path.is_empty()
+        || path.len() > MAX_WORKSPACE_PATH_BYTES
+        || path.contains('\0')
+        || path.ends_with('/')
+        || path.ends_with('\\')
+    {
+        return Err(INVALID_ARGUMENTS);
+    }
+    let mut components = Vec::new();
+    for component in Path::new(path).components() {
+        let Component::Normal(part) = component else {
+            return Err(INVALID_ARGUMENTS);
+        };
+        components.push(part.to_string_lossy().into_owned());
+        if components.len() > MAX_WORKSPACE_PATH_DEPTH {
+            return Err(INVALID_ARGUMENTS);
+        }
+    }
+    if components.is_empty() {
+        Err(INVALID_ARGUMENTS)
+    } else {
+        Ok(components)
+    }
+}
+
+fn write_file(root: &Path, relative: &str, content: &str) -> Result<(), &'static str> {
+    if content.len() > MAX_WRITE_FILE_BYTES {
+        return Err(INVALID_ARGUMENTS);
+    }
+    let components = validate_relative_path(relative)?;
+    let mut target = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        target.push(component);
+        let is_file = index + 1 == components.len();
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(INVALID_ARGUMENTS);
+                }
+                if is_file {
+                    if !metadata.is_file() {
+                        return Err(INVALID_ARGUMENTS);
+                    }
+                } else if !metadata.is_dir() {
+                    return Err(INVALID_ARGUMENTS);
+                }
+                // 规范化校验还覆盖平台特定的目录联接/重解析点。
+                let canonical = fs::canonicalize(&target).map_err(|_| TOOL_FAILED)?;
+                if !canonical.starts_with(root) {
+                    return Err(INVALID_ARGUMENTS);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if is_file {
+                    continue;
+                }
+                match fs::create_dir(&target) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        let metadata = fs::symlink_metadata(&target).map_err(|_| TOOL_FAILED)?;
+                        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                            return Err(INVALID_ARGUMENTS);
+                        }
+                        let canonical = fs::canonicalize(&target).map_err(|_| TOOL_FAILED)?;
+                        if !canonical.starts_with(root) {
+                            return Err(INVALID_ARGUMENTS);
+                        }
+                    }
+                    Err(_) => return Err(TOOL_FAILED),
+                }
+            }
+            Err(_) => return Err(TOOL_FAILED),
+        }
+    }
+    let parent = target.parent().ok_or(INVALID_ARGUMENTS)?;
+    let temporary = parent.join(format!(".write-file-{}.tmp", Uuid::now_v7()));
+    let result = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(content.as_bytes())?;
+        drop(file);
+        fs::rename(&temporary, &target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err(TOOL_FAILED);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempWorkspace {
+        root: PathBuf,
+    }
+
+    impl TempWorkspace {
+        fn new(label: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("soma-workspace-{label}-{}", Uuid::now_v7()));
+            fs::create_dir_all(&path).unwrap();
+            let root = canonical_root(&path).unwrap();
+            Self { root }
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn writes_nested_files_and_replaces_content() {
+        let workspace = TempWorkspace::new("nested");
+        write_file(&workspace.root, "notes/todo.txt", "hello").unwrap();
+        assert_eq!(
+            fs::read_to_string(workspace.root.join("notes/todo.txt")).unwrap(),
+            "hello"
+        );
+
+        write_file(&workspace.root, "notes/todo.txt", "updated").unwrap();
+        assert_eq!(
+            fs::read_to_string(workspace.root.join("notes/todo.txt")).unwrap(),
+            "updated"
+        );
+    }
+
+    #[test]
+    fn rejects_absolute_traversal_and_reserved_paths() {
+        for path in [
+            "",
+            "/tmp/out.txt",
+            "../out.txt",
+            "notes/../../out.txt",
+            "notes/",
+            ".",
+            "notes/..",
+        ] {
+            let arguments = json!({"path": path, "content": "x"});
+            assert!(
+                parse_write_file_arguments(&arguments).is_err(),
+                "path should be rejected: {path:?}"
+            );
+        }
+        assert!(parse_write_file_arguments(&json!({"path": "a.txt", "content": "x"})).is_ok());
+    }
+
+    #[test]
+    fn rejects_content_over_the_limit() {
+        let arguments = json!({
+            "path": "big.txt",
+            "content": "x".repeat(MAX_WRITE_FILE_BYTES + 1),
+        });
+        assert!(parse_write_file_arguments(&arguments).is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_or_missing_arguments() {
+        assert!(parse_write_file_arguments(&json!({"path": "a.txt"})).is_err());
+        assert!(parse_write_file_arguments(
+            &json!({"path": "a.txt", "content": "", "extra": true})
+        )
+        .is_err());
+        assert!(parse_write_file_arguments(&json!(["a.txt", "content"])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_symlink_escape_through_a_subdirectory() {
+        let workspace = TempWorkspace::new("symlink");
+        let outside = TempWorkspace::new("outside");
+        std::os::unix::fs::symlink(&outside.root, workspace.root.join("link")).unwrap();
+
+        assert_eq!(
+            write_file(&workspace.root, "link/escaped.txt", "bad"),
+            Err(INVALID_ARGUMENTS)
+        );
+        assert!(!outside.root.join("escaped.txt").exists());
+    }
+}

@@ -120,7 +120,7 @@ impl ActionClass {
     fn for_id(action_id: &ActionId) -> Option<Self> {
         Some(match action_id.as_str() {
             "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
-            | "memory.write" | "skill.load" => Self::Local,
+            | "memory.write" | "skill.load" | "workspace.write" => Self::Local,
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,

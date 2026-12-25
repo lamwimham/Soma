@@ -50,6 +50,7 @@ const POLICY: &str = r#"{
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "destination": "https://provider.example/chat",
@@ -209,6 +210,14 @@ fn memory_search(call_id: &str, query: &str) -> ModelToolCall {
     }
 }
 
+fn write_file(call_id: &str, path: &str, content: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "write_file".to_owned(),
+        arguments: json!({"path": path, "content": content}),
+    }
+}
+
 fn load_skill(call_id: &str, id: &str) -> ModelToolCall {
     ModelToolCall {
         call_id: call_id.to_owned(),
@@ -237,6 +246,7 @@ fn host_config(
         conversation_database: directory.path().join("conversation.sqlite"),
         audit_database: directory.path().join("audit.sqlite"),
         grant_database: directory.path().join("grants.sqlite"),
+        workspace_root: None,
         skill_roots: skills,
         policy_document: Some(POLICY.to_owned()),
         model_destination: agent_core::security::HttpsEndpoint::try_from(
@@ -1758,4 +1768,84 @@ async fn reconnected_mcp_capability_reads_require_fresh_authorization() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn write_file_creates_a_file_inside_the_configured_workspace() {
+    let directory = TempDirectory::new("workspace-write");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let content = "hello from soma";
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(write_file(
+            "call_write",
+            "notes/todo.txt",
+            content,
+        ))),
+        Ok(text_response("File written.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Create a file.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("File written."));
+    assert!(requests.requests()[0]
+        .tools
+        .iter()
+        .any(|tool| tool.name == "write_file"));
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_write")
+        .expect("write_file tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Result {
+            value: json!({"path": "notes/todo.txt", "bytes": content.len()})
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("notes/todo.txt")).unwrap(),
+        content
+    );
+}
+
+#[tokio::test]
+async fn write_file_rejects_a_path_outside_the_workspace() {
+    let directory = TempDirectory::new("workspace-escape");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(write_file(
+            "call_escape",
+            "../escape.txt",
+            "should not be written",
+        ))),
+        Ok(text_response("Rejected.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Try to escape.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_escape")
+        .expect("write_file tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "invalid_arguments".to_owned()
+        }
+    );
+    assert!(!directory.path().join("escape.txt").exists());
 }

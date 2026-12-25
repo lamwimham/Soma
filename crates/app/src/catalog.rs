@@ -275,6 +275,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("timeline.model_response", "Model response"),
     ("tool.memory_matches", "{count} memory matches"),
     ("tool.skill_loaded", "Skill loaded: {id}"),
+    ("tool.file_written", "File written: {path}"),
     ("tool.result", "Tool completed."),
     ("tool.error", "Tool failed: {code}"),
     ("timeline.tool_call", "Tool call: {tool}"),

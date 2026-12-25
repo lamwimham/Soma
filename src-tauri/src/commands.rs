@@ -597,6 +597,13 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .unwrap_or_default();
                 translator.translate("tool.skill_loaded", &[("id", id)])
             }
+            "write_file" => {
+                let path = value
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                translator.translate("tool.file_written", &[("path", path)])
+            }
             _ => translator.translate("tool.result", &[]),
         },
         ToolOutcome::Error { code } => {
@@ -691,6 +698,14 @@ mod tests {
                 &result(serde_json::json!({"ok": true}))
             ),
             "Tool completed."
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "write_file",
+                &result(serde_json::json!({"path": "notes/todo.txt", "bytes": 5}))
+            ),
+            "File written: notes/todo.txt"
         );
     }
 
