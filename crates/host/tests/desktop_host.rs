@@ -15,8 +15,8 @@ use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::ModelToolDefinition;
 use agent_core::model::{
-    ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelStopReason,
-    ModelToolCall,
+    ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
+    ModelStopReason, ModelToolCall,
 };
 use agent_core::security::approval::{
     ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
@@ -1798,6 +1798,9 @@ async fn write_file_creates_a_file_inside_the_configured_workspace() {
         .tools
         .iter()
         .any(|tool| tool.name == "write_file"));
+    let system = &requests.requests()[0].messages[0];
+    assert_eq!(system.role, ModelRole::System);
+    assert!(system.text.contains("- write_file:"));
     let record = outcome
         .tool_calls
         .iter()

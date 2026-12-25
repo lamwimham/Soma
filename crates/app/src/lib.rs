@@ -2,6 +2,7 @@ pub mod agent;
 pub mod audit_maintenance;
 pub mod authorization;
 pub mod catalog;
+pub mod context;
 pub mod credentials;
 pub mod mcp;
 pub mod memory;

@@ -20,7 +20,7 @@ The workspace crates share the root manifest; `src-tauri` is a standalone deskto
 | Module | Responsibility and permitted dependencies |
 | --- | --- |
 | `crates/core` (`agent-core`) | Owns domain identities, task invariants, desktop policy, and ports needed by the application. Policy uses the SDK's portable manifest and capability types. Core keeps platform and transport types in adapters. |
-| `crates/app` (`agent-app`) | Owns use cases and workflow coordination. Takes core ports as dependencies and calls them without constructing concrete adapters. |
+| `crates/app` (`agent-app`) | Owns use cases, context assembly, and workflow coordination. Takes core ports as dependencies and calls them without constructing concrete adapters. |
 | `crates/infra` (`agent-infra`) | Implements storage, provider, runtime, communication, transactional grant, and trusted outbound credential ports. Converts errors and data at the boundary and depends inward on core. |
 | `crates/host` (`agent-host`) | Local host composition root: wires the application loop, stores, audit, grants, Skills, policy, and the injected provider. Tauri depends on it; platform UI and IPC stay outside. |
 | `plugin-sdk/rust-sdk` (`agent-plugin-sdk`) | Owns host and plugin exchange contracts, including manifest schema and compatibility rules. Keeps application internals and platform libraries outside the SDK. |
