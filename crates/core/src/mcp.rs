@@ -4,6 +4,7 @@
 //! Transport configuration, protocol adapters and connection management stay in `agent-infra`.
 
 use std::fmt;
+use std::str::FromStr;
 
 use serde_json::Value;
 use thiserror::Error;
@@ -28,10 +29,10 @@ impl fmt::Display for McpServerId {
     }
 }
 
-impl TryFrom<&str> for McpServerId {
-    type Error = McpServerIdError;
+impl FromStr for McpServerId {
+    type Err = McpServerIdError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let valid = !value.is_empty()
             && value.len() <= 48
             && value
@@ -47,11 +48,20 @@ impl TryFrom<&str> for McpServerId {
     }
 }
 
+// 保留 TryFrom 以兼容现有调用方。
+impl TryFrom<&str> for McpServerId {
+    type Error = McpServerIdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
 impl TryFrom<String> for McpServerId {
     type Error = McpServerIdError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_str())
+        value.parse()
     }
 }
 
