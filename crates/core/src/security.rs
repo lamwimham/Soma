@@ -1,5 +1,6 @@
 use std::fmt;
 use std::num::NonZeroU64;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,10 +123,10 @@ impl ActionResource {
 #[serde(transparent)]
 pub struct HttpsEndpoint(String);
 
-impl TryFrom<&str> for HttpsEndpoint {
-    type Error = ActionPreparationError;
+impl FromStr for HttpsEndpoint {
+    type Err = ActionPreparationError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         // 目的地仅记录基础端点。查询参数等实际请求参数须另行纳入动作绑定。
         let invalid = ActionPreparationError::InvalidDestination;
         let authority = value
@@ -153,6 +154,15 @@ impl TryFrom<&str> for HttpsEndpoint {
             return Err(invalid);
         }
         Ok(Self(url.into()))
+    }
+}
+
+// 保留 TryFrom 以兼容现有调用方。
+impl TryFrom<&str> for HttpsEndpoint {
+    type Error = ActionPreparationError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
