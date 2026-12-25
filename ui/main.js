@@ -29,6 +29,7 @@
     locale: 'en',
     provider: null,
     providerReady: false,
+    externalToolsTrusted: false,
     serverMessages: [],
     renderedCount: 0,
     busy: false,
@@ -54,6 +55,17 @@
       return await invoke('translate', { key, args: args || {} });
     } catch (_) {
       return text(key);
+    }
+  }
+
+  function renderToolPolicy() {
+    const select = $('externalToolsMode');
+    if (select) select.value = state.externalToolsTrusted ? 'trust' : 'require';
+    const hint = $('externalToolsHint');
+    if (hint) {
+      hint.textContent = state.externalToolsTrusted
+        ? text('ui.chat.hint.trust')
+        : text('ui.chat.hint');
     }
   }
 
@@ -127,6 +139,8 @@
     const disabled = state.busy || !state.providerReady;
     $('composerInput').disabled = disabled;
     $('sendBtn').disabled = disabled;
+    const tools = $('externalToolsMode');
+    if (tools) tools.disabled = disabled;
     $('composerForm').classList.toggle('busy', state.busy);
   }
 
@@ -624,18 +638,15 @@
     }
     card.append(head);
 
-    const isModel = view.action_id === 'model.invoke';
     const destination = view.destination && view.destination.kind === 'https' && view.destination.endpoint
       ? view.destination.endpoint
       : text('ui.approval.local_destination');
-    card.append(create('h3', 'approval-title', isModel ? text('ui.approval.model_title') : text('ui.approval.generic_title')));
-    const description = isModel
-      ? await translate('ui.approval.model_desc', { endpoint: destination })
-      : await translate('ui.approval.generic_desc', {
-          action: view.action_id || '',
-          resource: view.resource || '',
-          destination,
-        });
+    card.append(create('h3', 'approval-title', text('ui.approval.generic_title')));
+    const description = await translate('ui.approval.generic_desc', {
+      action: view.action_id || '',
+      resource: view.resource || '',
+      destination,
+    });
     card.append(create('p', 'approval-desc', description));
 
     const facts = create('div', 'facts');
@@ -920,7 +931,9 @@
     state.locale = bootstrap && bootstrap.locale ? bootstrap.locale : 'en';
     state.provider = bootstrap && bootstrap.provider ? bootstrap.provider : null;
     state.providerReady = !!(state.provider && (state.provider.mode === 'configured' || state.provider.mode === 'development'));
+    state.externalToolsTrusted = !!(bootstrap && bootstrap.external_tools_trusted);
     applyStaticCopy();
+    renderToolPolicy();
     document.body.classList.remove('booting');
   }
 
@@ -997,6 +1010,21 @@
       $('composerForm').requestSubmit();
     });
     $('resultsBtn').addEventListener('click', () => setResultsOpen(!state.resultsOpen));
+    $('externalToolsMode').addEventListener('change', async (event) => {
+      const trusted = event.target.value === 'trust';
+      if (trusted === state.externalToolsTrusted) return;
+      event.target.disabled = true;
+      try {
+        await invoke('set_external_tool_trust', { trusted });
+        state.externalToolsTrusted = trusted;
+        await refreshSession();
+      } catch (_) {
+        // 保存失败时回退到已持久化的设置。
+      } finally {
+        renderToolPolicy();
+        updateComposer();
+      }
+    });
     $('resultsClose').addEventListener('click', () => setResultsOpen(false));
     $('previewClose').addEventListener('click', closePreview);
     $('previewModal').addEventListener('click', (event) => {

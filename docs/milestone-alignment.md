@@ -22,8 +22,8 @@ criteria are met.
 | --- | --- | --- | --- | --- |
 | M0 Foundations | Workspace contracts, CI baseline, English-first maintenance, architecture | Complete | 9/9 closed | Complete |
 | M1 Security kernel | One policy/approval/grant/credential/audit path, verified on platforms | Code and contract tests complete; platform approval evidence pending | #24 (approval on both launch platforms), #30 (M1 acceptance matrix); evidence in `docs/m1-acceptance.md`; decision in `docs/desktop-approval-decision.md` | Keep open until #24/#30 platform rows are recorded. M1 harness uses ad-hoc/local signing; production signing is M2 |
-| M2 Local desktop agent | Interactive desktop workflow: conversation, memory, Skills, provider, English UI, packaging | Runtime, host composition, Tauri commands and headless tests landed. The B · Rooms Chat first slice landed under `ui/` (#115): conversation, first-run provider setup, inline approval + session chip, Results shelf, Stop/Retry, catalog-backed English. Memory/Skills management panels, a separate activity timeline, Windows build/CI, packaging and windowed acceptance remain open | #36 (packaging/manual acceptance), #113 (Windows x64 build/CI), #115 (remaining UI slices); design/scope in `docs/desktop-ui-rooms.md` | Keep open until remaining UI, packaging, Windows and manual runbook evidence exist |
-| M3 Controlled tools | Wasm/MCP tools, sources and approvals through the shared gateway, recovery of unknown outcomes | Contract/host implementation landed (#98–#109): MCP lifecycle/transports/tools/resources/prompts/remote Skills, shared gateway, audit references, fail-closed tests, restart/dispatch recovery tests. The Chat UI now renders real tool outcomes and inline approval; MCP configuration/status UI remains open | #40 closed; #41 (cross-layer acceptance), #112 (MCP configuration/status/capability IPC/UI), #113/#115 (desktop build/UI) | Keep open until #41 acceptance evidence exists |
+| M2 Local desktop agent | Interactive desktop workflow: conversation, memory, Skills, provider, English UI, packaging | Runtime, host composition, Tauri commands and headless tests landed. The B · Rooms Chat first slice landed under `ui/` (#115): conversation, first-run provider setup, external-L2 approval (**Ask first** / **Trust all**), session chip, Results shelf, Stop/Retry, catalog-backed English. User-initiated model sends have no approval card or OS presence check. Memory/Skills management panels, a separate activity timeline, Windows build/CI, packaging and windowed acceptance remain open. Data localization/redaction is a separate follow-up in `docs/backlog/data-localization-and-redaction.md` | #36 (packaging/manual acceptance), #113 (Windows x64 build/CI), #115 (remaining UI slices); design/scope in `docs/desktop-ui-rooms.md` | Keep open until remaining UI, packaging, Windows and manual runbook evidence exist |
+| M3 Controlled tools | Wasm/MCP tools, sources and approvals through the shared gateway, recovery of unknown outcomes | Contract/host implementation landed (#98–#109): MCP lifecycle/transports/tools/resources/prompts/remote Skills, shared gateway, audit references, fail-closed tests, restart/dispatch recovery tests. The Chat UI now renders real tool outcomes and inline approval for external L2 actions; MCP configuration/status UI remains open | #40 closed; #41 (cross-layer acceptance), #112 (MCP configuration/status/capability IPC/UI), #113/#115 (desktop build/UI) | Keep open until #41 acceptance evidence exists |
 | M4 Identity & sync | Device pairing, E2E CRDT sync | Not started | #50 | Start only after #41 |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI captured as deferred | #51, #114 (ADR-0001 revisit) | Start only after #50; #114 not on the MVP path |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit after desktop MVP |
@@ -39,7 +39,7 @@ criteria are met.
 | M2: Skill summaries, on-demand `load_skill`, path containment, unrelated task does not load body | #36, #115 | Host/app tests exist; Skill management UI is deferred; tool outcomes from the loop appear in the conversation/Results shelf. Remote MCP Skills are source-labelled content (host API, not a model tool) |
 | M2: built-in tool loop, unknown/malformed/over-budget fail closed, cancellation bounded | #36, #41 | Test-verified (app/host/infra); Stop/cancel is wired in the UI |
 | M2: English catalog, locale fallback, localized errors/accessibility | #115, #36 | New UI consumes `bootstrap`/`translate` catalog copy and accessibility labels; catalog coverage tests pass |
-| M3: low-risk external tool + approval-gated change, rejection, changed destination, single-use grant, timeline | #41, #115 | Wasm/MCP/approval paths test-verified; inline approval card, Deny/Allow once/Allow for 5 min, receipts, session chip/revoke, and real tool outcomes are implemented. No separate activity timeline; windowed acceptance pending |
+| M3: low-risk external tool + approval-gated change, rejection, changed destination, single-use grant, timeline | #41, #115 | Wasm/MCP/approval paths test-verified; external-L2 inline approval card, Deny/Allow once/Allow for 5 min, receipts, session chip/revoke, **External tools** trust setting, and real tool outcomes are implemented. No separate activity timeline; windowed acceptance pending |
 | M3: explicitly configured MCP server, model tool call, catalog change/disconnect, remote Skill stays content | #40, #41, #112 | MCP lifecycle/tools/sources and audit references test-verified (#40 closed); desktop configuration/status IPC/UI missing (#112) |
 | M3: platform checks on signed desktop hosts (macOS Apple silicon, Windows x64) | #24, #30, #36, #113, #41 | Pending; Windows CI/approval adapter missing (#113) |
 
@@ -49,8 +49,9 @@ criteria are met.
    and Windows 11 x64; record evidence, cancellation, locked-device behavior, and the decision
    addendum. Production Developer ID/notarization/Authenticode belongs to M2 packaging.
 2. **Finish the desktop UI and MCP surface (#115, #112).** The B · Rooms Chat first slice is in
-   `ui/`: conversation, first-run provider setup, inline approval + session chip, Results shelf,
-   Stop/Retry, and catalog-backed English. Next: memory/Skills management UI (inspect/delete,
+   `ui/`: conversation, first-run provider setup, external-L2 approval (**Ask first** /
+   **Trust all**) + session chip, Results shelf, Stop/Retry, and catalog-backed English. Next:
+   memory/Skills management UI (inspect/delete,
    Skill browsing), MCP configuration/status/capability IPC/UI over the existing host methods,
    and any accepted gaps from the windowed acceptance run. Voice, deliverables, and
    router/worker sessions are recorded as post-MVP milestones and are not part of this work.
@@ -97,7 +98,8 @@ build on it without redoing the shell. None of these is part of M2/M3 or the Cha
 ## Open decisions / user actions
 
 - Run and record the manual acceptance sequence (`docs/desktop-acceptance.md`); the Chat first
-  slice now provides the UI, but a configured provider and OS approval evidence are still needed.
+  slice now provides the UI, but a configured provider and OS approval evidence for interactive
+  external actions are still needed.
 - Provide access to a Windows 11 x64 environment/runner for #113/#24 evidence.
 - Confirm when to pull the headless CLI (#114) forward; default is after the desktop MVP.
 - Real third-party MCP server validation for #41 (current MCP tests use scripted transports and a

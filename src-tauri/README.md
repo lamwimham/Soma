@@ -11,9 +11,10 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   Skills, and the local policy. Model requests run through the same authorization and
   audit path as the headless host tests.
 - The UI is static HTML/CSS/JS at `../ui` with no Node build step. It implements the Chat
-  room, first-run setup card, inline approval card + session chip, Stop/Retry, and the
-  Results shelf. Memory/Skills management panels, MCP configuration UI, a Voice room,
-  deliverables, router/worker sessions, and a compact/separate window are not in this slice.
+  room, first-run setup card, **External tools** selector, inline approval card + session chip
+  for external L2 actions, Stop/Retry, and the Results shelf. Memory/Skills management panels,
+  MCP configuration UI, a Voice room, deliverables, router/worker sessions, and a
+  compact/separate window are not in this slice.
 - First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
   key. The key goes through the M1 credential boundary into the system keyring (macOS
   Keychain / Windows Credential Manager); non-secret fields are written atomically to
@@ -22,14 +23,20 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   optional `SOMA_MODEL_NAME` and `SOMA_MODEL_PROVIDER`. `SOMA_MODEL_API_KEY` provisions the
   keyring entry; later runs need only the endpoint. Without a usable model the development
   echo provider is used; the UI marks it `development only` and never shows it as configured.
-- The platform approver is wired: L2 requests emit an inline card, collect Deny / Allow once
-  / Allow for 5 min, then run the system presence check (macOS LocalAuthentication;
-  non-macOS fails closed). `SOMA_APPROVAL_MODE=auto` remains development-only.
+- `ApprovalRouter` auto-approves user-initiated `model.invoke` requests internally with
+  app-key evidence: sending a message shows no approval card and no OS presence prompt. The
+  grant, credential boundary, and audit path are unchanged. External L2 actions follow the
+  **External tools** selector: **Ask first** (default) emits the inline card and collects Deny
+  / Allow once / Allow for 5 min before the system presence check (macOS LocalAuthentication;
+  non-macOS fails closed); **Trust all** auto-approves them internally with no card or OS
+  prompt. The choice is stored in `settings.json`; changing it revokes active approval
+  sessions. `SOMA_APPROVAL_MODE` still sets the interactive mode and remains development-only
+  in `auto`.
 - The UI renders only catalog output and structured values. Labels come from `agent-app`'s
   English catalog via `bootstrap` and `translate`; error messages use stable codes and
   catalog keys, never raw internal text. Model output, tool bodies, and user text are
   inserted as text, not HTML.
-- Data is stored under the platform app-data directory: `provider.json`,
+- Data is stored under the platform app-data directory: `provider.json`, `settings.json`,
   `conversation.sqlite`, `audit.sqlite`, `grants.sqlite`, and the `skills/user` and
   `skills/project` roots.
 
@@ -65,10 +72,11 @@ the real host.
 
 ## IPC surface
 
-Commands: `bootstrap`, `configure_provider`, `use_development_provider`, `respond_approval`,
-`approval_session`, `revoke_approval_session`, `send_message`, `retry_turn`, `cancel_turn`,
-`history`, `memory_search`, `memory_capture`, `memory_inspect`, `memory_delete`,
-`list_skills`, `translate`, `dispatches`, `resolve_dispatch`.
+Commands: `bootstrap`, `set_external_tool_trust`, `configure_provider`,
+`use_development_provider`, `respond_approval`, `approval_session`, `revoke_approval_session`,
+`send_message`, `retry_turn`, `cancel_turn`, `history`, `memory_search`, `memory_capture`,
+`memory_inspect`, `memory_delete`, `list_skills`, `translate`, `dispatches`,
+`resolve_dispatch`.
 
 Events: `approval-requested` (facts only; no parameters or credentials) and
 `approval-resolved` (`approved`/`denied`/`device_failed`/`expired`).
@@ -86,6 +94,9 @@ values. Secrets, raw audit bodies, and approval parameters are never returned.
   assembly. A release host must load a reviewed policy document. The macOS approval adapter
   is compile-verified; Touch ID/locked-device behaviour and signed-host evidence still need
   the platform acceptance run (#24/#30/#36).
-- Approval decisions are one-shot and fail closed on timeout, cancellation, unknown or late
-  responses, and platform verification failure. Revoking a session clears the host's
-  in-memory delegations; signed evidence, grants, and audit records are retained.
+- Interactive approval decisions for external L2 actions are one-shot and fail closed on
+  timeout, cancellation, unknown or late responses, and platform verification failure.
+  Revoking a session clears the host's in-memory delegations; signed evidence, grants, and
+  audit records are retained. Model sends and trusted external actions use app-signed evidence
+  and record the same audit path without a user prompt. Data localization/redaction is a
+  separate follow-up: [data localization and redaction](../docs/backlog/data-localization-and-redaction.md).

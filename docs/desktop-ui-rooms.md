@@ -17,8 +17,9 @@ put internal mechanics ahead of the conversation. B keeps a calm, editorial work
   Rooms language (`Soma · Chat`) so a Voice room can join later without redesigning the shell.
 - Work collected from the conversation lives in a right-hand **Results** shelf, not in a
   second navigation hierarchy. Results are real tool outcomes from committed messages.
-- Permission requests read as an editorial note inside the thread: what runs, where, with what
-  data, and for how long; the OS presence check is still the final gate.
+- External-tool permission requests read as an editorial note inside the thread: what runs,
+  where, with what data, and for how long; the OS presence check is the final gate when the
+  user keeps **External tools: Ask first**. User-initiated model sends are sent directly.
 - First run is one calm split card (green aside, form) rather than an empty chat with hidden
   configuration.
 
@@ -64,15 +65,20 @@ and styles (`style-src` also allows inline styles for script-driven presentation
 
 ### Inline approval
 
+This section applies only to external L2 actions while the app-bar **External tools**
+selector is **Ask first**. User-initiated model sends are auto-approved by the desktop and
+never show a card or OS prompt. With **Trust all**, external actions also skip the card and
+OS prompt; the choice is persisted in `settings.json` and changing it revokes active approval
+sessions.
+
 - The host's `TauriApprovalConfirmation` registers a one-shot request, emits
   `approval-requested`, and waits up to 300 seconds for the in-app decision. The request view
   is built from the same `PreparedAction` and `PolicyEvaluation` that will execute; it carries
   no action parameters or credentials.
 - Card facts: action id, destination (HTTPS endpoint or "This device"), data scope, optional
   plugin identity and artifact digest, risk level, policy revision, and approval binding
-  digest. The description comes from the catalog; `model.invoke` gets a plain-language
-  explanation that the message and recent conversation go to the endpoint and no local files
-  are shared. Other actions use the generic action/resource/destination description.
+  digest. The description comes from the catalog and uses the generic action/resource/
+  destination copy.
 - Choices: **Deny**, **Allow for 5 min**, **Allow once**.
   - Deny resolves the request immediately (no OS prompt) and the card becomes "Not run — you
     denied access" with **Try again**.
@@ -139,9 +145,10 @@ New or extended Tauri commands:
 
 | Command | Arguments | Result |
 | --- | --- | --- |
-| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }`; `mode` is `configured`, `development`, or `unconfigured`. |
+| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }`, `mode` is `configured`, `development`, or `unconfigured`, and `external_tools_trusted`. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the keyring, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
+| `set_external_tool_trust` | `trusted: boolean` | Persists **External tools** (`Ask first` when false, `Trust all` when true), revokes approval sessions, and returns `Ok(())`; rejected while a turn is active. |
 | `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
 | `approval_session` | — | RFC 3339 expiry of the latest active in-memory delegation, or `null`. |
 | `revoke_approval_session` | — | Clears the host's in-memory delegations. |
@@ -159,9 +166,9 @@ installed.
 
 - Every application-authored string is a catalog key rendered through `bootstrap.messages` or
   the `translate` command; dynamic sentences use named arguments
-  (`ui.approval.risk`, `ui.approval.model_desc`, `ui.approval.generic_desc`,
-  `ui.approval.details`, `ui.approval.binding`, `ui.provider.configured`). Action ids, tool
-  names, endpoints, resources, and digests are structured values, not catalog text.
+  (`ui.approval.risk`, `ui.approval.generic_desc`, `ui.approval.details`,
+  `ui.approval.binding`, `ui.provider.configured`). Action ids, tool names, endpoints,
+  resources, and digests are structured values, not catalog text.
 - Model output, tool bodies, user text, and structured facts are inserted with `textContent`
   (or DOM text nodes); only fixed icon markup is assigned as HTML. No inline script is used.
 - Accessibility: labelled composer, send, Stop, Results toggle/drawer, preview dialog, and
@@ -179,8 +186,9 @@ installed.
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --locked -- -D warnings`,
   `cargo test --workspace --locked` pass with the catalog additions.
 - `cargo check --manifest-path src-tauri/Cargo.toml --locked` and
-  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (24 tests, including the
-  approval bridge view/coordinator/timeout cleanup and provider validation).
+  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (26 tests, including the approval
+  router, bridge view/coordinator/timeout cleanup, provider validation, and the persisted
+  external-tool setting).
 - A process-only browser mock of the Tauri commands/events (not committed; kept under the
   ignored `.oil-ui/` workspace) was screenshotted at 1440×900 and 1100×760 for: first-run
   setup and validation, empty state, approval card, waiting for device confirmation, allowed
@@ -198,3 +206,4 @@ installed.
 - [Desktop acceptance runbook](desktop-acceptance.md)
 - [Milestone alignment](milestone-alignment.md)
 - [Desktop MVP scope](desktop-mvp.md)
+- [Data localization and redaction (follow-up)](backlog/data-localization-and-redaction.md)

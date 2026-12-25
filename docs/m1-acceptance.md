@@ -14,6 +14,9 @@ below have evidence.**
   `AgentAuthorizer` port, the credential boundary, the grant store, and the local audit log.
 - External effects, model transports, and platform approval are fakes in the local suite; real
   provider, credential, and OS-backed verification evidence is called out separately.
+- Since 2026-12-24, user-initiated model sends are auto-approved by the desktop without an
+  approval card or OS presence check; the approval evidence rows below apply to approval-gated
+  external L2 actions. See [desktop approval experience](desktop-approval-ux.md).
 - The matrix maps roadmap M1 deliverables and exit criteria to tests, documents, and CI runs.
 
 ## Implementation evidence

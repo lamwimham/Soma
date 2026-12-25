@@ -49,18 +49,24 @@ agent loop
 `model.invoke` action with the encoded payload and credential reference, evaluates the
 policy, obtains approval, issues the grant, calls `execute_authorized`, and audits the
 decision, approval, issuance, and use. The desktop shell builds this configured provider
-when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present.
+when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present. In the desktop, a
+user-initiated model send is auto-approved internally by `ApprovalRouter` (app-key evidence)
+without an approval card or OS presence check; the credential/grant/audit path is unchanged.
+See [desktop approval experience](desktop-approval-ux.md).
 
 ## Remaining integration (#36)
 
 1. ~~Replace `StaticCredentialStore` with the platform secret store.~~ The desktop host now
    uses a `KeyringCredentialStore` (macOS Keychain / Windows Credential Manager); the
    in-process store remains only for tests and development examples.
-2. Replace the development auto-approver with the platform approval adapter.
+2. Use the platform approval adapter for interactive external-L2 actions; user-initiated model
+   sends are auto-approved by the desktop with app-key evidence (no card or OS prompt).
 3. Record the configured-provider and approval acceptance evidence against the #36
    criteria.
 
 Until those steps land, no release may claim a configured provider or platform approval.
+Data localization, minimization, and redaction are a separate follow-up:
+[data localization and redaction](backlog/data-localization-and-redaction.md).
 
 
 ## Model authorization boundary
@@ -70,8 +76,11 @@ this is deliberately a non-decision check: it evaluates policy but writes no dec
 grant, or outcome audit. The single authorized model action is built by `HostModelTransport` after
 the request body is serialized (resource, provider destination, payload, credential reference) and
 goes through the shared host authorization path, which writes the decision, approval, grant, and
-execution-outcome audit. Provider transports that bypass `HostModelTransport` (for example the
-development echo provider) therefore enforce only the precheck; they are development-only.
+execution-outcome audit. On the desktop, `ApprovalRouter` auto-approves user-initiated
+`model.invoke` requests with app-key evidence (no approval card or OS presence check); external
+L2 actions keep the interactive approval flow unless the user selects **External tools: Trust
+all**. Provider transports that bypass `HostModelTransport` (for example the development echo
+provider) therefore enforce only the precheck; they are development-only.
 
 
 ## Host model composition

@@ -5,6 +5,7 @@
 //! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use agent_app::agent::Cancellation;
@@ -25,7 +26,8 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::approval::{
-    platform_confirmation, ApprovalMode, KeychainApprovalSigner, PlatformApprover,
+    platform_confirmation, ApprovalMode, ApprovalRouter, ApprovalSigner, KeychainApprovalSigner,
+    PlatformApprover, UserConfirmation,
 };
 use crate::approval_ui::{ApprovalCoordinator, TauriApprovalConfirmation};
 use crate::credential_store::KeyringCredentialStore;
@@ -33,6 +35,7 @@ use crate::credential_store::KeyringCredentialStore;
 /// 模型凭据在系统钥匙串中的服务名；条目按稳定的派生 ID 存放。
 const MODEL_SERVICE: &str = "com.soma.agent.model";
 const PROVIDER_FILE: &str = "provider.json";
+const SETTINGS_FILE: &str = "settings.json";
 const DEFAULT_PROVIDER_ID: &str = "deepseek";
 const DEFAULT_MODEL_NAME: &str = "deepseek-chat";
 const MAX_PROVIDER_ID: usize = 64;
@@ -191,6 +194,33 @@ fn read_provider_file(data_directory: &Path) -> Option<ProviderFile> {
     }
 }
 
+/// 持久化的桌面用户设置（非秘密）。默认要求外部工具授权。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+struct DesktopSettings {
+    #[serde(default)]
+    external_tools_trusted: bool,
+}
+
+fn settings_path(data_directory: &Path) -> PathBuf {
+    data_directory.join(SETTINGS_FILE)
+}
+
+fn read_settings(data_directory: &Path) -> DesktopSettings {
+    std::fs::read(settings_path(data_directory))
+        .ok()
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or_default()
+}
+
+fn write_settings(data_directory: &Path, settings: &DesktopSettings) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_directory)?;
+    let temporary = data_directory.join(format!(".settings-{}.tmp", Uuid::now_v7()));
+    let body = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    std::fs::write(&temporary, body)?;
+    std::fs::rename(&temporary, settings_path(data_directory))?;
+    Ok(())
+}
+
 /// 当前生效的桌面运行时；更换模型时整体替换，避免两个宿主同时持有同一组数据库连接。
 pub struct DesktopRuntime {
     pub host: Arc<DesktopHost>,
@@ -209,6 +239,7 @@ struct DesktopSeed {
     clock: Clock,
     approval_mode: ApprovalMode,
     approvals: Arc<ApprovalCoordinator>,
+    external_tools_trusted: Arc<AtomicBool>,
 }
 
 /// 前端命令共享的宿主状态。
@@ -257,6 +288,30 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .approver
             .revoke_sessions();
+    }
+
+    /// 外部工具是否全权信任（免审批）；默认要求授权。
+    pub fn external_tools_trusted(&self) -> bool {
+        self.seed.external_tools_trusted.load(Ordering::SeqCst)
+    }
+
+    /// 持久化外部工具授权策略；切换后清除既有会话委托，下一次外部动作按新策略处理。
+    pub fn set_external_tools_trusted(&self, trusted: bool) -> Result<(), HostError> {
+        self.ensure_idle()?;
+        let settings = DesktopSettings {
+            external_tools_trusted: trusted,
+        };
+        write_settings(&self.seed.data_directory, &settings)
+            .map_err(|_| HostError::InvalidConfig)?;
+        self.seed
+            .external_tools_trusted
+            .store(trusted, Ordering::SeqCst);
+        self.runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .approver
+            .revoke_sessions();
+        Ok(())
     }
 
     fn ensure_idle(&self) -> Result<(), HostError> {
@@ -347,19 +402,32 @@ fn build_runtime(
         agent_host::assemble_model(setup, seed.owner, &seed.agent_did, Arc::clone(&seed.clock))?;
     let fell_back = assembly.fell_back_to_development;
     let reason = Translator::default().translate("approval.system_reason", &[]);
-    let confirmation = Arc::new(TauriApprovalConfirmation::new(
+    let confirmation: Arc<dyn UserConfirmation> = Arc::new(TauriApprovalConfirmation::new(
         seed.app.clone(),
         Arc::clone(&seed.approvals),
         platform_confirmation(reason),
     ));
-    let signer = Arc::new(KeychainApprovalSigner::open().map_err(|_| HostError::InvalidConfig)?);
+    let signer: Arc<dyn ApprovalSigner> =
+        Arc::new(KeychainApprovalSigner::open().map_err(|_| HostError::InvalidConfig)?);
+    // 用户主动发送模型请求时不再要求审批卡片或系统在场认证；应用仍签发并验证审批证据，
+    // 以便走既有的 grant、凭据边界和审计路径。其他 L2 动作继续使用配置的交互式审批。
     let approver = Arc::new(PlatformApprover::new(
         seed.approval_mode,
+        Arc::clone(&confirmation),
+        Arc::clone(&signer),
+        Arc::clone(&seed.clock),
+    ));
+    let model_approver = Arc::new(PlatformApprover::new(
+        ApprovalMode::Auto,
         confirmation,
         signer,
         Arc::clone(&seed.clock),
     ));
-    let action_approver: Arc<dyn ActionApprover> = approver.clone();
+    let action_approver: Arc<dyn ActionApprover> = Arc::new(ApprovalRouter::new(
+        model_approver,
+        Arc::clone(&approver),
+        Arc::clone(&seed.external_tools_trusted),
+    ));
     let config = HostConfig {
         agent_did: seed.agent_did.clone(),
         owner: seed.owner,
@@ -521,6 +589,8 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let approvals = Arc::new(ApprovalCoordinator::new());
+    let settings = read_settings(&data_directory);
+    let external_tools_trusted = Arc::new(AtomicBool::new(settings.external_tools_trusted));
     let seed = DesktopSeed {
         app: app.clone(),
         agent_did: agent_did.clone(),
@@ -532,6 +602,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         clock,
         approval_mode,
         approvals: Arc::clone(&approvals),
+        external_tools_trusted,
     };
     let runtime = build_startup_runtime(&seed)?;
     let provider = runtime.provider.clone();
@@ -647,5 +718,22 @@ mod tests {
         assert!(configured.is_ready());
         assert_eq!(configured.mode, "configured");
         assert!(!configured.endpoint.is_empty());
+    }
+
+    #[test]
+    fn external_tool_access_defaults_to_require_and_round_trips() {
+        let directory = temp_directory();
+        assert!(!read_settings(&directory).external_tools_trusted);
+        write_settings(
+            &directory,
+            &DesktopSettings {
+                external_tools_trusted: true,
+            },
+        )
+        .unwrap();
+        assert!(read_settings(&directory).external_tools_trusted);
+        std::fs::write(settings_path(&directory), b"{not-json").unwrap();
+        assert!(!read_settings(&directory).external_tools_trusted);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }
