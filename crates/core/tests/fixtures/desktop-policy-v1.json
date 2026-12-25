@@ -10,6 +10,7 @@
     {"action_id": "memory.read", "resource": "memory/shared", "max_data_scope": "public", "risk_floor": "l2"},
     {"action_id": "memory.read", "resource": "memory/manual", "max_data_scope": "agent_private", "risk_floor": "l3"},
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "max_data_scope": "agent_private",

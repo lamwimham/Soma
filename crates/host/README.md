@@ -10,6 +10,8 @@ Tauri or webview code; the desktop shell depends on it.
   each in its own database file.
 - `SkillCatalog` over host-supplied user and project roots.
 - `LocalPolicy` from the host policy document.
+- The optional `workspace_root` configuration, which registers the workspace-scoped
+  `write_file` tool and confines it to that directory.
 - The injected `ModelProvider` adapter.
 - `AgentLoop` and `PolicyAuthorizer` for the bounded turn.
 
@@ -19,8 +21,8 @@ Tauri or webview code; the desktop shell depends on it.
 history, and runs the agent loop. Every model request and tool call passes through
 `PolicyAuthorizer`, which:
 
-1. Builds a prepared action for `model.invoke`, `memory.read`, or `skill.load` with host-owned
-   facts and the current policy revision.
+1. Builds a prepared action for `model.invoke`, `memory.read`, `skill.load`, or `workspace.write`
+   with host-owned facts and the current policy revision.
 2. Evaluates the local policy and appends the decision to the audit chain (a failed audit
    denies the request).
 3. For L2 model requests, asks the `ActionApprover` port for a `VerifiedApproval`, then issues
@@ -40,6 +42,8 @@ credential, and audit records.
 - `capture_memory`, `search_memory`, `inspect_memory`, `delete_memory` for retained memory; all
   operations are scoped to the host agent DID.
 - `skill_summaries` for the catalog. Skill bodies load only through the `load_skill` tool.
+- `write_file` for workspace-scoped UTF-8 text writes. The desktop host defaults the workspace to
+  `~/SomaWorkspace`; an absolute `workspace_root` in `settings.json` overrides it.
 
 ## Boundaries
 

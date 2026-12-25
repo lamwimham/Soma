@@ -4,6 +4,7 @@
 //! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
 
 mod model_setup;
+mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
 
@@ -126,6 +127,8 @@ pub struct HostConfig {
     pub conversation_database: PathBuf,
     pub audit_database: PathBuf,
     pub grant_database: PathBuf,
+    /// 工作区根目录。配置后注册 `write_file` 工具，宿主只允许写入该目录。
+    pub workspace_root: Option<PathBuf>,
     pub skill_roots: Vec<SkillRoot>,
     pub policy_document: Option<String>,
     /// L2 模型请求的目标端点；进入动作绑定与策略评估。
@@ -303,6 +306,22 @@ impl DesktopHost {
             }
         };
         let mut tools = ToolRegistry::builtin(&config.loop_config);
+        if let Some(root) = &config.workspace_root {
+            let root = workspace::canonical_root(root)?;
+            let executor: Arc<dyn ToolExecutor> =
+                Arc::new(workspace::WorkspaceFileExecutor::new(root));
+            let action = ActionId::try_from(workspace::WRITE_FILE_ACTION.to_owned())
+                .map_err(|_| HostError::InvalidConfig)?;
+            tools
+                .register(
+                    workspace::write_file_definition(),
+                    action,
+                    workspace::WRITE_FILE_RESOURCE.to_owned(),
+                    ToolEffect::SideEffecting,
+                    executor,
+                )
+                .map_err(|_| HostError::InvalidConfig)?;
+        }
         let mut wasm_plugins = HashMap::new();
         for setup in &config.wasm_tools {
             let executor: Arc<dyn ToolExecutor> = match &setup.destination {

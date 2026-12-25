@@ -195,10 +195,13 @@ fn read_provider_file(data_directory: &Path) -> Option<ProviderFile> {
 }
 
 /// 持久化的桌面用户设置（非秘密）。默认要求外部工具授权。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 struct DesktopSettings {
     #[serde(default)]
     external_tools_trusted: bool,
+    /// 可选的工作区根目录；配置必须使用绝对路径，缺省使用用户主目录下的 SomaWorkspace。
+    #[serde(default)]
+    workspace_root: Option<PathBuf>,
 }
 
 fn settings_path(data_directory: &Path) -> PathBuf {
@@ -236,6 +239,7 @@ struct DesktopSeed {
     data_directory: PathBuf,
     user_skills: PathBuf,
     project_skills: PathBuf,
+    workspace_root: PathBuf,
     clock: Clock,
     approval_mode: ApprovalMode,
     approvals: Arc<ApprovalCoordinator>,
@@ -298,9 +302,8 @@ impl AppState {
     /// 持久化外部工具授权策略；切换后清除既有会话委托，下一次外部动作按新策略处理。
     pub fn set_external_tools_trusted(&self, trusted: bool) -> Result<(), HostError> {
         self.ensure_idle()?;
-        let settings = DesktopSettings {
-            external_tools_trusted: trusted,
-        };
+        let mut settings = read_settings(&self.seed.data_directory);
+        settings.external_tools_trusted = trusted;
         write_settings(&self.seed.data_directory, &settings)
             .map_err(|_| HostError::InvalidConfig)?;
         self.seed
@@ -435,6 +438,7 @@ fn build_runtime(
         conversation_database: seed.data_directory.join("conversation.sqlite"),
         audit_database: seed.data_directory.join("audit.sqlite"),
         grant_database: seed.data_directory.join("grants.sqlite"),
+        workspace_root: Some(seed.workspace_root.clone()),
         skill_roots: vec![
             SkillRoot {
                 scope: SkillScope::User,
@@ -590,6 +594,16 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
     let approvals = Arc::new(ApprovalCoordinator::new());
     let settings = read_settings(&data_directory);
+    let default_workspace = app.path().home_dir()?.join("SomaWorkspace");
+    let workspace_root = match settings.workspace_root.clone() {
+        Some(path) if path.is_absolute() => path,
+        Some(_) => {
+            eprintln!("Soma workspace_root must be an absolute path; using the default workspace.");
+            default_workspace
+        }
+        None => default_workspace,
+    };
+    std::fs::create_dir_all(&workspace_root)?;
     let external_tools_trusted = Arc::new(AtomicBool::new(settings.external_tools_trusted));
     let seed = DesktopSeed {
         app: app.clone(),
@@ -599,12 +613,14 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         data_directory,
         user_skills,
         project_skills,
+        workspace_root,
         clock,
         approval_mode,
         approvals: Arc::clone(&approvals),
         external_tools_trusted,
     };
     let runtime = build_startup_runtime(&seed)?;
+    eprintln!("Soma workspace: {}", seed.workspace_root.display());
     let provider = runtime.provider.clone();
     app.manage(AppState {
         seed,
@@ -724,14 +740,18 @@ mod tests {
     fn external_tool_access_defaults_to_require_and_round_trips() {
         let directory = temp_directory();
         assert!(!read_settings(&directory).external_tools_trusted);
+        let workspace = directory.join("workspace");
         write_settings(
             &directory,
             &DesktopSettings {
                 external_tools_trusted: true,
+                workspace_root: Some(workspace.clone()),
             },
         )
         .unwrap();
-        assert!(read_settings(&directory).external_tools_trusted);
+        let saved = read_settings(&directory);
+        assert!(saved.external_tools_trusted);
+        assert_eq!(saved.workspace_root, Some(workspace));
         std::fs::write(settings_path(&directory), b"{not-json").unwrap();
         assert!(!read_settings(&directory).external_tools_trusted);
         let _ = std::fs::remove_dir_all(&directory);
