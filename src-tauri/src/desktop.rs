@@ -5,7 +5,6 @@
 //! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use agent_app::agent::Cancellation;
@@ -14,7 +13,7 @@ use agent_app::skill::SkillRoot;
 use agent_core::conversation::ConversationScope;
 use agent_core::credentials::CredentialSecret;
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
-use agent_core::security::HttpsEndpoint;
+use agent_core::security::{HttpsEndpoint, PermissionMode, PermissionModeHandle};
 use agent_core::skill::SkillScope;
 use agent_host::{
     ActionApprover, DesktopHost, HostConfig, HostError, ModelSetup, ReqwestHttpTransport,
@@ -194,14 +193,35 @@ fn read_provider_file(data_directory: &Path) -> Option<ProviderFile> {
     }
 }
 
-/// 持久化的桌面用户设置（非秘密）。默认要求外部工具授权。
+/// 持久化的桌面用户设置（非秘密）。默认权限模式为 `workspace_write`。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 struct DesktopSettings {
-    #[serde(default)]
-    external_tools_trusted: bool,
+    /// 三态权限模式；缺少时按下方的旧版 `external_tools_trusted` 迁移。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permission_mode: Option<PermissionMode>,
+    /// 旧版双态设置，只用于读取既有 settings.json，保存新设置时移除。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_tools_trusted: Option<bool>,
     /// 可选的工作区根目录；配置必须使用绝对路径，缺省使用用户主目录下的 SomaWorkspace。
     #[serde(default)]
     workspace_root: Option<PathBuf>,
+}
+
+impl DesktopSettings {
+    fn effective_permission_mode(&self) -> PermissionMode {
+        self.permission_mode.unwrap_or_else(|| {
+            if self.external_tools_trusted == Some(true) {
+                PermissionMode::FullAccess
+            } else {
+                PermissionMode::WorkspaceWrite
+            }
+        })
+    }
+
+    fn set_permission_mode(&mut self, mode: PermissionMode) {
+        self.permission_mode = Some(mode);
+        self.external_tools_trusted = None;
+    }
 }
 
 fn settings_path(data_directory: &Path) -> PathBuf {
@@ -243,7 +263,7 @@ struct DesktopSeed {
     clock: Clock,
     approval_mode: ApprovalMode,
     approvals: Arc<ApprovalCoordinator>,
-    external_tools_trusted: Arc<AtomicBool>,
+    permission_mode: PermissionModeHandle,
 }
 
 /// 前端命令共享的宿主状态。
@@ -294,21 +314,19 @@ impl AppState {
             .revoke_sessions();
     }
 
-    /// 外部工具是否全权信任（免审批）；默认要求授权。
-    pub fn external_tools_trusted(&self) -> bool {
-        self.seed.external_tools_trusted.load(Ordering::SeqCst)
+    /// 当前权限模式。
+    pub fn permission_mode(&self) -> PermissionMode {
+        self.seed.permission_mode.get()
     }
 
-    /// 持久化外部工具授权策略；切换后清除既有会话委托，下一次外部动作按新策略处理。
-    pub fn set_external_tools_trusted(&self, trusted: bool) -> Result<(), HostError> {
+    /// 持久化权限模式；切换后清除既有会话委托，下一次动作按新权限处理。
+    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), HostError> {
         self.ensure_idle()?;
         let mut settings = read_settings(&self.seed.data_directory);
-        settings.external_tools_trusted = trusted;
+        settings.set_permission_mode(mode);
         write_settings(&self.seed.data_directory, &settings)
             .map_err(|_| HostError::InvalidConfig)?;
-        self.seed
-            .external_tools_trusted
-            .store(trusted, Ordering::SeqCst);
+        self.seed.permission_mode.set(mode);
         self.runtime
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -429,7 +447,7 @@ fn build_runtime(
     let action_approver: Arc<dyn ActionApprover> = Arc::new(ApprovalRouter::new(
         model_approver,
         Arc::clone(&approver),
-        Arc::clone(&seed.external_tools_trusted),
+        seed.permission_mode.clone(),
     ));
     let config = HostConfig {
         agent_did: seed.agent_did.clone(),
@@ -439,6 +457,7 @@ fn build_runtime(
         audit_database: seed.data_directory.join("audit.sqlite"),
         grant_database: seed.data_directory.join("grants.sqlite"),
         workspace_root: Some(seed.workspace_root.clone()),
+        permission_mode: seed.permission_mode.clone(),
         skill_roots: vec![
             SkillRoot {
                 scope: SkillScope::User,
@@ -594,6 +613,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
     let approvals = Arc::new(ApprovalCoordinator::new());
     let settings = read_settings(&data_directory);
+    let permission_mode = PermissionModeHandle::new(settings.effective_permission_mode());
     let default_workspace = app.path().home_dir()?.join("SomaWorkspace");
     let workspace_root = match settings.workspace_root.clone() {
         Some(path) if path.is_absolute() => path,
@@ -604,7 +624,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         None => default_workspace,
     };
     std::fs::create_dir_all(&workspace_root)?;
-    let external_tools_trusted = Arc::new(AtomicBool::new(settings.external_tools_trusted));
     let seed = DesktopSeed {
         app: app.clone(),
         agent_did: agent_did.clone(),
@@ -617,7 +636,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         clock,
         approval_mode,
         approvals: Arc::clone(&approvals),
-        external_tools_trusted,
+        permission_mode,
     };
     let runtime = build_startup_runtime(&seed)?;
     eprintln!("Soma workspace: {}", seed.workspace_root.display());
@@ -737,23 +756,53 @@ mod tests {
     }
 
     #[test]
-    fn external_tool_access_defaults_to_require_and_round_trips() {
+    fn permission_mode_defaults_round_trips_and_migrates_legacy_trust() {
         let directory = temp_directory();
-        assert!(!read_settings(&directory).external_tools_trusted);
+        assert_eq!(
+            read_settings(&directory).effective_permission_mode(),
+            PermissionMode::WorkspaceWrite
+        );
+
         let workspace = directory.join("workspace");
-        write_settings(
-            &directory,
-            &DesktopSettings {
-                external_tools_trusted: true,
-                workspace_root: Some(workspace.clone()),
-            },
+        let mut settings = DesktopSettings {
+            permission_mode: None,
+            external_tools_trusted: None,
+            workspace_root: Some(workspace.clone()),
+        };
+        settings.set_permission_mode(PermissionMode::ReadOnly);
+        write_settings(&directory, &settings).unwrap();
+        let saved = read_settings(&directory);
+        assert_eq!(saved.effective_permission_mode(), PermissionMode::ReadOnly);
+        assert_eq!(saved.workspace_root, Some(workspace));
+        let raw = std::fs::read_to_string(settings_path(&directory)).unwrap();
+        assert!(raw.contains("\"permission_mode\": \"read_only\""));
+        assert!(!raw.contains("external_tools_trusted"));
+
+        // 旧版 settings.json 的两态值按 DSH 预设迁移为三态。
+        std::fs::write(
+            settings_path(&directory),
+            br#"{"external_tools_trusted":true}"#,
         )
         .unwrap();
-        let saved = read_settings(&directory);
-        assert!(saved.external_tools_trusted);
-        assert_eq!(saved.workspace_root, Some(workspace));
+        assert_eq!(
+            read_settings(&directory).effective_permission_mode(),
+            PermissionMode::FullAccess
+        );
+        std::fs::write(
+            settings_path(&directory),
+            br#"{"external_tools_trusted":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_settings(&directory).effective_permission_mode(),
+            PermissionMode::WorkspaceWrite
+        );
+
         std::fs::write(settings_path(&directory), b"{not-json").unwrap();
-        assert!(!read_settings(&directory).external_tools_trusted);
+        assert_eq!(
+            read_settings(&directory).effective_permission_mode(),
+            PermissionMode::WorkspaceWrite
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

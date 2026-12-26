@@ -16,7 +16,8 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 
 - `bootstrap` returns the agent DID, locale, catalog strings for the initial screen, discovered
   Skill metadata, the non-secret `provider` status (`configured`, `development`, or
-  `unconfigured`), and `external_tools_trusted`.
+  `unconfigured`), and the current `permission_mode` (`read_only`, `workspace_write`, or
+  `full_access`).
 - `send_message` / `retry_turn` run one bounded turn and return the committed timeline plus a
   stable error code when the turn fails. `cancel_turn` cancels the active turn's cancellation
   token; a pending approval is dropped and fails closed.
@@ -27,9 +28,9 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   current process to the local echo provider without overwriting saved configuration.
 - `respond_approval`, `approval_session`, and `revoke_approval_session` connect the inline
   approval card and session chip to the host approval path; see [Approval](#approval).
-- `set_external_tool_trust` persists the **External tools** choice (`Ask first` or `Trust all`)
-  in `settings.json` and clears active approval sessions; it is rejected while a turn is
-  active. The app-bar selector reads the initial value from `bootstrap`.
+- `set_permission_mode` persists the **Permissions** choice (`read_only`, `workspace_write`, or
+  `full_access`) in `settings.json` and clears active approval sessions; it is rejected while a
+  turn is active. The app-bar selector reads the initial value from `bootstrap`.
 - `memory_*`, `list_skills`, `dispatches`, and `resolve_dispatch` remain available for later UI
   slices; the Chat first slice does not render management panels for them. Tool outcomes from
   the built-in loop (for example `memory_search` or `load_skill`) appear in the thread and
@@ -92,19 +93,20 @@ is not deleted automatically.
 - `model.invoke` (a user-initiated model send) is auto-approved with app-key evidence: no
   inline card and no OS presence check, because the Send gesture is the consent. The policy,
   grant, credential boundary, and audit path are unchanged.
-- External tool actions (currently `wasm.network_outbound`, `mcp.invoke`, `mcp.read`) use the
-  app-bar **External tools** choice. **Ask first** (default) uses the interactive card and
-  platform presence flow below. **Trust all** auto-approves those actions internally with
-  app-key evidence, with no card or OS presence check. Changing the choice revokes active
-  approval sessions. Other L2 actions remain interactive regardless of this choice.
+- All policy-gated L2 actions except `model.invoke` follow the app-bar **Permissions** selector
+  modeled on DeepSeek Harness. **Read Only** and **Workspace Write** (default) use the interactive
+  card and platform presence flow below; **Full Access** auto-approves them internally with
+  app-key evidence, with no card or OS presence check. Changing the mode revokes active approval
+  sessions. **Read Only** additionally refuses workspace file writes at execution and is
+  documented in [desktop approval experience](desktop-approval-ux.md).
 
 Approval is not a data-privacy control. Data localization, minimization, and redaction are a
 follow-up topic in [data localization and redaction](backlog/data-localization-and-redaction.md).
 
 ### Inline card and events
 
-`TauriApprovalConfirmation` wraps the platform presence check. For each approval-gated
-external L2 request it:
+`TauriApprovalConfirmation` wraps the platform presence check. For each approval-gated L2
+request in Read Only or Workspace Write it:
 
 1. registers a one-shot request in the in-process `ApprovalCoordinator` and emits
    `approval-requested` with facts from the same `PreparedAction` and `PolicyEvaluation`
@@ -130,7 +132,7 @@ clears it. The UI shows a chip with the latest expiry across active in-memory de
 offers **Revoke**, which clears all in-memory delegations. Signed evidence, grants, and audit
 records remain; revocation only means the next matching action prompts again.
 
-`SOMA_APPROVAL_MODE` selects platform approval behaviour for approval-gated external actions:
+`SOMA_APPROVAL_MODE` selects platform approval behaviour for approval-gated L2 actions:
 
 - `prompt` (default): every such L2 action asks the inline card and then the platform. `Deny`
   denies; `Once` runs once; `Session` delegates the exact scope for five minutes.
@@ -142,11 +144,11 @@ records remain; revocation only means the next matching action prompts again.
   Logged at startup and never a release default.
 
 Model sends are always auto-approved by the desktop with app-key evidence, and the app-bar
-**External tools** choice can auto-approve external actions as well. All paths still produce
-the same challenge, binding check, grant, and audit records; only the user-verification step
-changes. The macOS adapter is compile-verified here; Touch ID behaviour, locked-device handling,
-and the signed-host evidence still need the platform acceptance run (#24/#30/#36). Non-macOS
-builds fail closed on interactive external approval until a native adapter exists.
+**Permissions** mode can auto-approve other L2 actions in **Full Access**. All paths still
+produce the same challenge, binding check, grant, and audit records; only the user-verification
+step changes. The macOS adapter is compile-verified here; Touch ID behaviour, locked-device
+handling, and the signed-host evidence still need the platform acceptance run (#24/#30/#36).
+Non-macOS builds fail closed on interactive approval until a native adapter exists.
 
 ### Known limitations
 

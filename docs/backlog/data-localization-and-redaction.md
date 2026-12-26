@@ -8,9 +8,9 @@ The user-facing L2 approval card and system-presence check for user-initiated mo
 were removed on 2026-12-24. Approving a send does not reduce what leaves the device, and
 system authentication answers "who is at the device", not "which data may leave". The desktop
 therefore treats an explicit Send as consent for that model request. External side-effecting
-actions such as network tools and MCP calls still go through policy and grants; by default
-**External tools: Ask first** requires approval, while **Trust all** lets the user auto-approve
-them. That choice is not a privacy control.
+actions such as network tools and MCP calls still go through policy and grants; **Read Only**
+and **Workspace Write** require approval, while **Full Access** auto-approves the remaining L2
+actions. That permission mode is not a privacy control.
 
 Privacy for cloud model use is a separate topic: keep the data local where possible, send the
 minimum needed, and redact sensitive data before egress. This page records that follow-up.
@@ -65,8 +65,8 @@ approval did not address this gap.
 ## Non-goals
 
 - No per-message OS-presence check or identity proof for model sends; approval is not the
-  privacy control. External L2 actions keep their user-selectable approval flow (**Ask first**
-  or **Trust all**).
+  privacy control. External L2 actions keep their interactive approval flow in **Read Only** and
+  **Workspace Write**; **Full Access** auto-approves them.
 - No guarantee that redaction catches every identifier; minimization, local-only mode, and
   provider choice remain the primary controls.
 - No enforcement of a provider's retention or training terms inside Soma. That is a provider
@@ -112,8 +112,8 @@ approval did not address this gap.
 - Enabling history, memory, or attachments, or changing endpoint/provider, requires a fresh,
   explicit choice; no silent provider switch occurs.
 - A local-only path works without network access and leaves local state intact.
-- Approval remains in force for external L2 side effects under the user's **External tools**
-  choice and is not shown for user-initiated model sends.
+- Approval remains in force for approval-gated L2 side effects in **Read Only** and **Workspace
+  Write**; **Full Access** auto-approves them, and model sends never show a card.
 
 ## References
 

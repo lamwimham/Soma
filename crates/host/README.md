@@ -30,11 +30,15 @@ history, and runs the agent loop. Every model request and tool call passes throu
    denied actions never reach the provider or tool handler.
 
 `ActionApprover` is the only platform-specific piece. The desktop shell implements it with
-`ApprovalRouter`: it auto-approves user-initiated `model.invoke` requests internally, and
-routes external L2 actions either to the platform verifier and approval UI or, when the user
-selects **External tools: Trust all**, to the same app-signed auto-approval path. Tests
+`ApprovalRouter`: it auto-approves user-initiated `model.invoke` requests internally in every
+mode, and routes non-model L2 actions to the platform verifier and approval UI in **Read Only**
+and **Workspace Write** or to the same app-signed auto-approval path in **Full Access**. Tests
 implement the port with a local fake. Every route still produces the same challenge, grant,
 credential, and audit records.
+
+`HostConfig.permission_mode` is shared with the workspace `write_file` executor: **Read Only**
+returns `permission_denied` for workspace writes, while **Workspace Write** and **Full Access**
+allow the existing workspace-contained write path.
 
 ## Host operations
 

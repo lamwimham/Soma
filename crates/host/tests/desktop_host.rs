@@ -25,7 +25,7 @@ use agent_core::security::grants::{GrantAccess, GrantId, GrantStore};
 use agent_core::security::policy::PolicyEvaluation;
 use agent_core::security::ActionPlugin;
 use agent_core::security::PreparedAction;
-use agent_core::security::{ActionId, HttpsEndpoint};
+use agent_core::security::{ActionId, HttpsEndpoint, PermissionMode, PermissionModeHandle};
 use agent_core::skill::SkillScope;
 use agent_host::{
     ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, McpSetup, ModelCredential,
@@ -247,6 +247,7 @@ fn host_config(
         audit_database: directory.path().join("audit.sqlite"),
         grant_database: directory.path().join("grants.sqlite"),
         workspace_root: None,
+        permission_mode: PermissionModeHandle::new(PermissionMode::WorkspaceWrite),
         skill_roots: skills,
         policy_document: Some(POLICY.to_owned()),
         model_destination: agent_core::security::HttpsEndpoint::try_from(
@@ -1817,6 +1818,44 @@ async fn write_file_creates_a_file_inside_the_configured_workspace() {
         std::fs::read_to_string(workspace.join("notes/todo.txt")).unwrap(),
         content
     );
+}
+
+#[tokio::test]
+async fn read_only_mode_denies_workspace_write_file() {
+    let directory = TempDirectory::new("permission-mode");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = permission_mode.clone();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(write_file(
+            "call_denied",
+            "blocked.txt",
+            "should not be written",
+        ))),
+        Ok(text_response("Denied.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    permission_mode.set(PermissionMode::ReadOnly);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Try to write.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_denied")
+        .expect("write_file tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
+    assert!(!workspace.join("blocked.txt").exists());
 }
 
 #[tokio::test]

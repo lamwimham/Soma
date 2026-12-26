@@ -37,7 +37,7 @@ Local first, with explicit degradation when cloud relays or models are unavailab
 
 - Plugin manifests declare capabilities. The host enforces policy, user grants, and Tauri access controls, denying undeclared outbound access by default. New capabilities require SDK serialization, policy, enforcement, and test updates.
 - Risk levels: L1 auto-approves read-only/low-risk local actions; L2 requires a plan, approval, and an expiring grant; L3 requires a trusted-device user action.
-- Desktop decision (2026-12-24): a user-initiated model send auto-approves `model.invoke` internally. The **External tools** choice controls approval for known external actions (`wasm.network_outbound`, `mcp.invoke`, `mcp.read`); other L2 actions remain interactive. Policy, grant, credential, and audit checks still apply.
+- Desktop permission modes (2026-12-26, modeled on DeepSeek Harness): **Read Only** blocks workspace writes, **Workspace Write** (default) allows writes inside the workspace, and **Full Access** removes approval prompts. In Read Only and Workspace Write, approval-gated L2 actions other than user-initiated model sends still use interactive approval; Full Access auto-approves them. User-initiated model sends auto-approve in every mode. Policy, grant, credential, and audit checks still apply.
 - Credentials stay behind opaque references and the credential proxy; never put secrets in prompts, logs, manifests, plugin output, or audit. Audit policy-relevant calls with subject, decision, target, result, and time.
 
 ## Data and synchronization

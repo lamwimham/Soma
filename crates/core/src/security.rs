@@ -1,6 +1,8 @@
 use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +18,75 @@ pub mod grants;
 pub mod policy;
 
 pub const ACTION_BINDING_VERSION: u8 = 1;
+
+/// 三种桌面权限模式，语义参考 DeepSeek Harness 的权限预设。
+///
+/// - `ReadOnly`：只读；代理不能修改工作区文件。
+/// - `WorkspaceWrite`：默认；允许工作区文件修改，外部动作仍需审批。
+/// - `FullAccess`：完全权限；所有受策略约束的 L2 动作无需审批；模型发送在所有模式下自动放行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    ReadOnly,
+    #[default]
+    WorkspaceWrite,
+    FullAccess,
+}
+
+impl PermissionMode {
+    pub fn allows_workspace_writes(self) -> bool {
+        !matches!(self, Self::ReadOnly)
+    }
+
+    pub fn auto_approves_actions(self) -> bool {
+        matches!(self, Self::FullAccess)
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::ReadOnly => 0,
+            Self::WorkspaceWrite => 1,
+            Self::FullAccess => 2,
+        }
+    }
+
+    fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::ReadOnly),
+            1 => Some(Self::WorkspaceWrite),
+            2 => Some(Self::FullAccess),
+            _ => None,
+        }
+    }
+}
+
+/// 宿主与桌面适配器共享的当前权限模式。
+#[derive(Debug, Clone)]
+pub struct PermissionModeHandle {
+    inner: Arc<AtomicU8>,
+}
+
+impl PermissionModeHandle {
+    pub fn new(mode: PermissionMode) -> Self {
+        Self {
+            inner: Arc::new(AtomicU8::new(mode.as_u8())),
+        }
+    }
+
+    pub fn get(&self) -> PermissionMode {
+        PermissionMode::from_u8(self.inner.load(Ordering::SeqCst)).unwrap_or_default()
+    }
+
+    pub fn set(&self, mode: PermissionMode) {
+        self.inner.store(mode.as_u8(), Ordering::SeqCst);
+    }
+}
+
+impl Default for PermissionModeHandle {
+    fn default() -> Self {
+        Self::new(PermissionMode::default())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

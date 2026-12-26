@@ -26,11 +26,12 @@
         <span class="provider" id="providerStatus" role="status" aria-label="Model provider" data-i18n-aria-label="a11y.provider">
           <i class="status-dot"></i><span id="providerLabel"></span>
         </span>
-        <label class="tool-policy" for="externalToolsMode">
-          <span class="tool-policy-label" data-i18n="ui.tools.label">External tools</span>
-          <select id="externalToolsMode" aria-label="External tool approval" data-i18n-aria-label="a11y.external_tools">
-            <option value="require" data-i18n="ui.tools.require">Ask first</option>
-            <option value="trust" data-i18n="ui.tools.trust">Trust all</option>
+        <label class="tool-policy" for="permissionMode">
+          <span class="tool-policy-label" data-i18n="ui.permissions.label">Permissions</span>
+          <select id="permissionMode" aria-label="Permission mode" data-i18n-aria-label="a11y.permission_mode">
+            <option value="read_only" data-i18n="ui.permissions.read_only">Read Only</option>
+            <option value="workspace_write" data-i18n="ui.permissions.workspace_write">Workspace Write</option>
+            <option value="full_access" data-i18n="ui.permissions.full_access">Full Access</option>
           </select>
         </label>
         <button class="top-btn results-btn" id="resultsBtn" type="button" aria-expanded="false" aria-label="Results" data-i18n-aria-label="a11y.results">
@@ -63,7 +64,7 @@
               </button>
             </form>
             <p class="dock-hint">
-              <span id="externalToolsHint" data-i18n="ui.chat.hint">Soma asks before external tools act</span>
+              <span id="permissionHint" data-i18n="ui.chat.hint.workspace_write">Workspace Write: workspace edits; external tools ask first</span>
               <span class="sep">·</span>
               <kbd>Enter</kbd>
               <span data-i18n="ui.chat.send_hint">Enter to send</span>

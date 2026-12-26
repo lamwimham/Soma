@@ -39,7 +39,7 @@ Soma is an early-stage, local-first Personal Agent. One agent works across deskt
 | Skills | First-class `SKILL.md` bundles, discovered from local roots and loaded lazily through a built-in `load_skill` tool |
 | Tool calling | Schema-validated model tool calls through a bounded loop; every side effect audited per action |
 | Extensibility | Wasm plugins and configured MCP capabilities; native plugins limited to reviewed code |
-| Security model | L1/L2/L3 action policy, explicit approval, single-use scoped grants, credential proxy, local audit |
+| Security model | Three permission modes (Read Only, Workspace Write, Full Access) with action policy, approval where applicable, single-use scoped grants, credential proxy, and local audit |
 | Identity | Separate identities for the owner, the agent (DID), and each device |
 | Sync | End-to-end encrypted CRDT across devices (planned, M4) |
 | Interface language | English first; catalog-backed localization with locale fallback |

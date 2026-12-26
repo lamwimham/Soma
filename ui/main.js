@@ -29,7 +29,7 @@
     locale: 'en',
     provider: null,
     providerReady: false,
-    externalToolsTrusted: false,
+    permissionMode: 'workspace_write',
     serverMessages: [],
     renderedCount: 0,
     busy: false,
@@ -58,14 +58,18 @@
     }
   }
 
-  function renderToolPolicy() {
-    const select = $('externalToolsMode');
-    if (select) select.value = state.externalToolsTrusted ? 'trust' : 'require';
-    const hint = $('externalToolsHint');
+  const PERMISSION_HINT_KEYS = {
+    read_only: 'ui.chat.hint.read_only',
+    workspace_write: 'ui.chat.hint.workspace_write',
+    full_access: 'ui.chat.hint.full_access',
+  };
+
+  function renderPermissionMode() {
+    const select = $('permissionMode');
+    if (select) select.value = state.permissionMode;
+    const hint = $('permissionHint');
     if (hint) {
-      hint.textContent = state.externalToolsTrusted
-        ? text('ui.chat.hint.trust')
-        : text('ui.chat.hint');
+      hint.textContent = text(PERMISSION_HINT_KEYS[state.permissionMode] || PERMISSION_HINT_KEYS.workspace_write);
     }
   }
 
@@ -139,8 +143,8 @@
     const disabled = state.busy || !state.providerReady;
     $('composerInput').disabled = disabled;
     $('sendBtn').disabled = disabled;
-    const tools = $('externalToolsMode');
-    if (tools) tools.disabled = disabled;
+    const permissions = $('permissionMode');
+    if (permissions) permissions.disabled = state.busy;
     $('composerForm').classList.toggle('busy', state.busy);
   }
 
@@ -931,9 +935,9 @@
     state.locale = bootstrap && bootstrap.locale ? bootstrap.locale : 'en';
     state.provider = bootstrap && bootstrap.provider ? bootstrap.provider : null;
     state.providerReady = !!(state.provider && (state.provider.mode === 'configured' || state.provider.mode === 'development'));
-    state.externalToolsTrusted = !!(bootstrap && bootstrap.external_tools_trusted);
+    state.permissionMode = bootstrap && bootstrap.permission_mode ? bootstrap.permission_mode : 'workspace_write';
     applyStaticCopy();
-    renderToolPolicy();
+    renderPermissionMode();
     document.body.classList.remove('booting');
   }
 
@@ -1010,18 +1014,18 @@
       $('composerForm').requestSubmit();
     });
     $('resultsBtn').addEventListener('click', () => setResultsOpen(!state.resultsOpen));
-    $('externalToolsMode').addEventListener('change', async (event) => {
-      const trusted = event.target.value === 'trust';
-      if (trusted === state.externalToolsTrusted) return;
+    $('permissionMode').addEventListener('change', async (event) => {
+      const mode = event.target.value;
+      if (mode === state.permissionMode) return;
       event.target.disabled = true;
       try {
-        await invoke('set_external_tool_trust', { trusted });
-        state.externalToolsTrusted = trusted;
+        await invoke('set_permission_mode', { mode });
+        state.permissionMode = mode;
         await refreshSession();
       } catch (_) {
         // 保存失败时回退到已持久化的设置。
       } finally {
-        renderToolPolicy();
+        renderPermissionMode();
         updateComposer();
       }
     });

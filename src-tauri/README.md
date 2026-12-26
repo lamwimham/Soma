@@ -11,8 +11,8 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   Skills, and the local policy. Model requests run through the same authorization and
   audit path as the headless host tests.
 - The UI is static HTML/CSS/JS at `../ui` with no Node build step. It implements the Chat
-  room, first-run setup card, **External tools** selector, inline approval card + session chip
-  for external L2 actions, Stop/Retry, and the Results shelf. Memory/Skills management panels,
+  room, first-run setup card, **Permissions** selector, inline approval card + session chip
+  for approval-gated L2 actions, Stop/Retry, and the Results shelf. Memory/Skills management panels,
   MCP configuration UI, a Voice room, deliverables, router/worker sessions, and a
   compact/separate window are not in this slice.
 - First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
@@ -23,15 +23,18 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   optional `SOMA_MODEL_NAME` and `SOMA_MODEL_PROVIDER`. `SOMA_MODEL_API_KEY` provisions the
   keyring entry; later runs need only the endpoint. Without a usable model the development
   echo provider is used; the UI marks it `development only` and never shows it as configured.
-- `ApprovalRouter` auto-approves user-initiated `model.invoke` requests internally with
-  app-key evidence: sending a message shows no approval card and no OS presence prompt. The
-  grant, credential boundary, and audit path are unchanged. External L2 actions follow the
-  **External tools** selector: **Ask first** (default) emits the inline card and collects Deny
-  / Allow once / Allow for 5 min before the system presence check (macOS LocalAuthentication;
-  non-macOS fails closed); **Trust all** auto-approves them internally with no card or OS
-  prompt. The choice is stored in `settings.json`; changing it revokes active approval
-  sessions. `SOMA_APPROVAL_MODE` still sets the interactive mode and remains development-only
-  in `auto`.
+- The **Permissions** selector offers the three DeepSeek Harness-style modes and persists
+  `permission_mode` in `settings.json`. Old `external_tools_trusted` settings migrate
+  (`true` -> **Full Access**, `false`/absent -> **Workspace Write**):
+  - **Read Only** refuses workspace file writes; approval-gated L2 actions other than
+    user-initiated model sends still use the interactive approval card and system presence check.
+  - **Workspace Write** (default) allows writes inside the workspace; approval-gated external
+    actions still use the interactive card and system presence check.
+  - **Full Access** auto-approves every policy-gated L2 action internally through the app-key
+    path, with no card or OS prompt.
+  User-initiated `model.invoke` requests auto-approve in every mode. Changing the mode revokes
+  active approval sessions. `SOMA_APPROVAL_MODE` still sets the interactive mode and remains
+  development-only in `auto`.
 - The UI renders only catalog output and structured values. Labels come from `agent-app`'s
   English catalog via `bootstrap` and `translate`; error messages use stable codes and
   catalog keys, never raw internal text. Model output, tool bodies, and user text are
@@ -72,7 +75,7 @@ the real host.
 
 ## IPC surface
 
-Commands: `bootstrap`, `set_external_tool_trust`, `configure_provider`,
+Commands: `bootstrap`, `set_permission_mode`, `configure_provider`,
 `use_development_provider`, `respond_approval`, `approval_session`, `revoke_approval_session`,
 `send_message`, `retry_turn`, `cancel_turn`, `history`, `memory_search`, `memory_capture`,
 `memory_inspect`, `memory_delete`, `list_skills`, `translate`, `dispatches`,

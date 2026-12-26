@@ -8,7 +8,7 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
 
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
   [desktop UI direction](desktop-ui-rooms.md)). The shell supports the first-run setup card,
-  chat, the **External tools** selector, inline approval for external actions, Stop/Retry,
+  chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions, Stop/Retry,
   the Results shelf, and the session approval chip.
 - Not in this slice, so the related rows are deferred: memory/Skills management panels
   (B1/B2/C1/C2 below) and MCP configuration/status UI (#112). The backend commands remain.
@@ -20,13 +20,15 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   screenshots, logs, or issue comments.
 - Approval mode `prompt` for the per-card approval rows (Deny, Allow once, Allow for 5 min),
   or `session:900` for the session-mode rows. `auto` is a development mode and must be excluded
-  from acceptance evidence. Model sends no longer prompt for approval; these rows apply to
-  external tool actions and are deferred while the Chat slice has no configured external tool.
-- The app-bar **External tools** selector defaults to **Ask first**. **Trust all** auto-approves
-  external actions without a card or OS presence; the choice is stored in `settings.json`.
+  from acceptance evidence. Model sends do not prompt; approval-gated L2 actions other than
+  model sends use the interactive flow in **Read Only** and **Workspace Write**, and auto-approve
+  in **Full Access**.
+- The app-bar **Permissions** selector defaults to **Workspace Write** and offers **Read Only**,
+  **Workspace Write**, and **Full Access**. The mode is stored in `settings.json` as
+  `permission_mode`; **Full Access** removes approval prompts.
 - Use a throwaway app-data directory when possible, or back up/remove `provider.json`,
   `settings.json`, and the keyring entry before testing first run. Record the platform, app
-  version, and approval mode.
+  version, and permission mode.
 
 If `SOMA_MODEL_ENDPOINT` is set, the first-run card is skipped and the environment path is
 used. To exercise the setup card, launch without the `SOMA_MODEL_*` environment variables and
@@ -42,11 +44,12 @@ SOMA_MODEL_API_KEY=sk-<test-key> \
 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-Model sends do not prompt for approval in any mode. Interactive approval applies only to
-external L2 actions when **External tools** is **Ask first**; with `prompt` the first of those
-asks for platform verification, and session mode delegates the same scope for the configured
-TTL. The Chat slice currently has no external tool configured, so these interactions are
-exercised by the external-tool tests and deferred runbook rows below.
+Model sends do not prompt for approval in any mode. In **Read Only** and **Workspace Write**,
+approval-gated L2 actions other than model sends use the interactive card; with `prompt` the
+first of those asks for platform verification, and session mode delegates the same scope for
+the configured TTL. In **Full Access** those actions auto-approve through the app-key path. The
+Chat slice currently has no external tool configured, so these interactions are exercised by
+the external-tool tests and deferred runbook rows below.
 
 ## Scenarios
 
@@ -57,7 +60,7 @@ exercised by the external-tool tests and deferred runbook rows below.
 | A2 | Provider unavailable and retry | Use an invalid endpoint or disconnect the network; send a prompt; restore connectivity and press **Retry** | Inline error card with stable code; input remains in the conversation; Retry resumes without duplicating the user message; a successful retry renders the reply | Screenshot |
 | A3 | Stop/cancel | Send a prompt and press **Stop** while the working row is visible | "Stopped. Nothing was sent." note; no reply; the composer re-enables; the next send works | Screenshot |
 | A4 | Results shelf | After a turn that used a tool (for example `memory_search`), open **Results**; select the item; close the preview with the button, backdrop, and Escape | Shelf lists real tool outcomes only; the preview shows tool, call id, outcome, summary, and raw body; no fabricated deliverables; focus returns to the trigger | Screenshot |
-| A5 | External tools choice | Change **External tools** from **Ask first** to **Trust all**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json`; model sends work the same in both modes; no approval card appears | Screenshot + `settings.json` excerpt |
+| A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; **Full Access** shows no approval card | Screenshot + `settings.json` excerpt |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
 Deferred rows (not runnable in the Chat first slice; kept for the next UI slice):
@@ -75,7 +78,7 @@ Deferred rows (not runnable in the Chat first slice; kept for the next UI slice)
 
 ## Evidence to record on #36
 
-- Platform and app version, approval mode, and provider used (no API key).
+- Platform and app version, permission mode, and provider used (no API key).
 - Pass/fail for A0–E2 and the deferred rows; screenshots or captured error codes.
 - Any deviation with the exact stable error code and whether the input was preserved.
 - Confirm the M1 policy/grant path is the one used (audit records exist for each L2 request).
@@ -88,8 +91,9 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
 
 - Host: macOS 15.5 (24F74), Apple silicon.
 - Build: local debug `soma-desktop` from `main@dbcd13e`; workspace version `0.1.0`.
-- Provider: configured `deepseek-chat`; `settings.json` had `external_tools_trusted: true`
-  (**External tools: Trust all**). Model sends auto-approved as intended.
+- Provider: configured `deepseek-chat`; at the time of this pre-mode run, legacy
+  `settings.json` had `external_tools_trusted: true` (now migrated to **Full Access**). Model
+  sends auto-approved as intended.
 - Results:
   - **A1 pass** - a real prompt (`请创建 mac-acceptance.txt，内容写 mac-ok`) invoked `write_file`,
     created a 7-byte file, rendered the reply with no approval card, and increased Results to 3.
@@ -100,7 +104,8 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
     and Escape closed the preview and left focus on the trigger.
   - **E1 pass** - the system locale was `zh-Hans-CN`; the chat UI rendered English fallback copy.
   - **Not run:** A0 (clean-profile first-run setup), A2 (invalid endpoint/offline retry), A3
-    (Stop/cancel), A5 (External tools selector change and restart).
+    (Stop/cancel), A5 (permission-mode change and restart; the pre-mode legacy selector was not
+    tested either).
   - **Deferred by the Chat first slice:** B1/B2, C1/C2, D1-D3, and E2.
 - Evidence captured locally: screenshots of the reply/Results/preview, workspace file content,
   conversation rows 45-47, and the audit records above. No API key is recorded.

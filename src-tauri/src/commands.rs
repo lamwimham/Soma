@@ -12,6 +12,7 @@ use agent_core::conversation::{
 use agent_core::identity::ExecutionId;
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::ModelProviderError;
+use agent_core::security::PermissionMode;
 use agent_core::skill::SkillScope;
 use agent_host::{DesktopHost, HostError};
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,9 @@ const UI_KEYS: &[&str] = &[
     "ui.chat.empty_title",
     "ui.chat.empty_body",
     "ui.chat.placeholder",
-    "ui.chat.hint",
+    "ui.chat.hint.read_only",
+    "ui.chat.hint.workspace_write",
+    "ui.chat.hint.full_access",
     "ui.chat.send_hint",
     "ui.turn.stopped",
     "ui.turn.not_run",
@@ -164,11 +167,11 @@ const UI_KEYS: &[&str] = &[
     "a11y.approval",
     "a11y.result_preview",
     "a11y.stop",
-    "ui.tools.label",
-    "ui.tools.require",
-    "ui.tools.trust",
-    "ui.chat.hint.trust",
-    "a11y.external_tools",
+    "ui.permissions.label",
+    "ui.permissions.read_only",
+    "ui.permissions.workspace_write",
+    "ui.permissions.full_access",
+    "a11y.permission_mode",
 ];
 
 #[derive(Serialize)]
@@ -179,7 +182,7 @@ pub struct Bootstrap {
     pub messages: BTreeMap<String, String>,
     pub skills: Vec<SkillView>,
     pub provider: ProviderStatus,
-    pub external_tools_trusted: bool,
+    pub permission_mode: PermissionMode,
 }
 
 #[derive(Serialize)]
@@ -238,9 +241,12 @@ pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
 }
 
 #[tauri::command]
-pub fn set_external_tool_trust(state: State<'_, AppState>, trusted: bool) -> Result<(), UiError> {
+pub fn set_permission_mode(
+    state: State<'_, AppState>,
+    mode: PermissionMode,
+) -> Result<(), UiError> {
     state
-        .set_external_tools_trusted(trusted)
+        .set_permission_mode(mode)
         .map_err(|error| ui_error(&state, &error))
 }
 
@@ -256,7 +262,7 @@ fn bootstrap_view(state: &AppState) -> Bootstrap {
         messages,
         skills: skill_views(state),
         provider: state.provider(),
-        external_tools_trusted: state.external_tools_trusted(),
+        permission_mode: state.permission_mode(),
     }
 }
 
@@ -835,7 +841,6 @@ pub async fn resolve_dispatch(
 #[cfg(test)]
 mod dispatch_ipc_tests {
     use super::*;
-    use agent_core::identity::TaskId;
     use chrono::TimeZone;
 
     fn record(outcome: Option<ToolOutcome>) -> DispatchRecord {
