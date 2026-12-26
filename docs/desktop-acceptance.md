@@ -178,9 +178,23 @@ configured provider.
   external-approval subcheck.
 - The temporary profiles were deleted after the probe.
 
+## macOS signed-package probe - 2026-12-26
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: release `.app`/`.dmg` from `main` with a local Developer ID Application identity;
+  `Entitlements.plist` supplies the Wasm JIT entitlement.
+- **Verified:** `codesign --verify --deep --strict` reported the app valid and satisfying its
+  Designated Requirement; the signature carries the hardened-runtime flag, a Developer ID
+  authority chain, and a timestamp. The app entitlement is
+  `com.apple.security.cs.allow-jit`. The DMG is signed and passes `hdiutil verify`. The signed
+  app launched in a clean profile using the development echo provider.
+- **Open:** Gatekeeper reports `source=Unnotarized Developer ID`, and `stapler validate` reports
+  no ticket. Notarization credentials (`APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID` or an App Store
+  Connect API key) are not configured, so the notarization and stapling step remains open.
+
 ## Out of scope for this run
 
-- Production signed/notarized packaging (M2) and the M1 locally signed platform checks (#24).
+- Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
 - Windows Hello approval evidence (a Windows x64 machine is required).
 - `SOMA_APPROVAL_MODE=auto` (development only).
 - Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, memory
