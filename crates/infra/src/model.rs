@@ -3,7 +3,7 @@
 //! 这里是唯一允许出现供应商私有结构的位置；输出必须是 `agent_core::model` 的中性契约。
 //! 归一化是纯函数：不发起网络请求、不读取凭证，解析失败只返回结构化错误码。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use agent_core::model::{
@@ -420,18 +420,137 @@ impl<T> ChatCompletionsProvider<T> {
     }
 }
 
+const MAX_WIRE_TOOL_NAME: usize = 64;
+
+/// 供应商工具名到线缆别名的双向映射。
+///
+/// 中性契约保留 `mcp/<server>/<tool>` 等命名空间；部分供应商只接受
+/// `[A-Za-z0-9_-]+`。适配器只在出站请求使用安全别名，返回时恢复内部名字。
+#[derive(Debug, Default)]
+struct ToolNameAliases {
+    forward: BTreeMap<String, String>,
+    reverse: BTreeMap<String, String>,
+}
+
+impl ToolNameAliases {
+    fn for_request(request: &ModelRequest) -> Self {
+        let mut names = BTreeSet::new();
+        for tool in &request.tools {
+            if !tool.name.is_empty() {
+                names.insert(tool.name.clone());
+            }
+        }
+        for message in &request.messages {
+            if message.role == ModelRole::Assistant {
+                for call in &message.tool_calls {
+                    if !call.name.is_empty() {
+                        names.insert(call.name.clone());
+                    }
+                }
+            }
+        }
+
+        let mut aliases = Self::default();
+        // 先保留本来安全的名称，避免被其它名称的清洗结果挤占。
+        for name in &names {
+            if wire_safe(name) {
+                aliases.forward.insert(name.clone(), name.clone());
+                aliases.reverse.insert(name.clone(), name.clone());
+            }
+        }
+        for name in &names {
+            if aliases.forward.contains_key(name) {
+                continue;
+            }
+            let mut candidate = sanitize_wire_name(name);
+            if candidate.is_empty()
+                || candidate.len() > MAX_WIRE_TOOL_NAME
+                || aliases.reverse.contains_key(&candidate)
+            {
+                candidate = hashed_wire_name(name);
+            }
+            let base = candidate.clone();
+            let mut suffix = 1usize;
+            while aliases.reverse.contains_key(&candidate) {
+                let suffix_text = format!("_{suffix}");
+                let mut truncated = base.clone();
+                truncated.truncate(MAX_WIRE_TOOL_NAME.saturating_sub(suffix_text.len()));
+                candidate = format!("{truncated}{suffix_text}");
+                suffix += 1;
+            }
+            aliases.forward.insert(name.clone(), candidate.clone());
+            aliases.reverse.insert(candidate, name.clone());
+        }
+        aliases
+    }
+
+    fn wire_name(&self, name: &str) -> String {
+        self.forward
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    fn restore(&self, response: &mut ModelResponse) {
+        for call in &mut response.tool_calls {
+            if let Some(internal) = self.reverse.get(&call.name) {
+                call.name = internal.clone();
+            }
+        }
+    }
+}
+
+fn wire_safe(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_WIRE_TOOL_NAME
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn sanitize_wire_name(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn hashed_wire_name(name: &str) -> String {
+    let mut base = sanitize_wire_name(name);
+    base.truncate(MAX_WIRE_TOOL_NAME.saturating_sub(17));
+    if base.is_empty() {
+        base.push_str("tool");
+    }
+    format!("{base}_{:016x}", stable_hash(name.as_bytes()))
+}
+
+fn stable_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// 把中性请求编码成供应商私有形状。编码失败只返回结构化原因。
 pub fn encode_chat_completion(
     model: &str,
     request: &ModelRequest,
 ) -> Result<Vec<u8>, ModelProviderError> {
-    encode_chat_completion_body(model, request, false)
+    encode_chat_completion_body(model, request, false, None)
 }
 
 fn encode_chat_completion_body(
     model: &str,
     request: &ModelRequest,
     stream: bool,
+    aliases: Option<&ToolNameAliases>,
 ) -> Result<Vec<u8>, ModelProviderError> {
     if request.messages.is_empty() {
         return Err(ModelProviderError::InvalidRequest(
@@ -500,8 +619,12 @@ fn encode_chat_completion_body(
                     "content": message.text,
                 });
                 if !message.tool_calls.is_empty() {
-                    let calls =
-                        encode_assistant_tool_calls(index, &message.tool_calls, &mut known_calls)?;
+                    let calls = encode_assistant_tool_calls(
+                        index,
+                        &message.tool_calls,
+                        &mut known_calls,
+                        aliases,
+                    )?;
                     encoded["tool_calls"] = calls;
                 }
                 messages.push(encoded);
@@ -534,10 +657,13 @@ fn encode_chat_completion_body(
             .tools
             .iter()
             .map(|tool| {
+                let name = aliases
+                    .map(|aliases| aliases.wire_name(tool.name.as_str()))
+                    .unwrap_or_else(|| tool.name.clone());
                 serde_json::json!({
                     "type": "function",
                     "function": {
-                        "name": tool.name,
+                        "name": name,
                         "description": tool.description,
                         "parameters": tool.input_schema,
                     }
@@ -556,6 +682,7 @@ fn encode_assistant_tool_calls(
     message_index: usize,
     calls: &[ModelToolCall],
     known_calls: &mut std::collections::BTreeSet<String>,
+    aliases: Option<&ToolNameAliases>,
 ) -> Result<serde_json::Value, ModelProviderError> {
     let mut encoded = Vec::with_capacity(calls.len());
     for (index, call) in calls.iter().enumerate() {
@@ -575,11 +702,14 @@ fn encode_assistant_tool_calls(
         let arguments = serde_json::to_string(&call.arguments).map_err(|_| {
             ModelProviderError::InvalidRequest(ModelRequestIssue::InvalidToolSchema { index })
         })?;
+        let name = aliases
+            .map(|aliases| aliases.wire_name(call.name.as_str()))
+            .unwrap_or_else(|| call.name.clone());
         encoded.push(serde_json::json!({
             "id": call.call_id,
             "type": "function",
             "function": {
-                "name": call.name,
+                "name": name,
                 "arguments": arguments,
             }
         }));
@@ -594,7 +724,8 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
         _context: &ModelContext,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ModelProviderError> {
-        let body = encode_chat_completion(&self.model, request)?;
+        let aliases = ToolNameAliases::for_request(request);
+        let body = encode_chat_completion_body(&self.model, request, false, Some(&aliases))?;
         let response = self
             .transport
             .send(body)
@@ -603,7 +734,9 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
         let response = String::from_utf8(response).map_err(|_| {
             ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
         })?;
-        normalize_chat_completion(&response)
+        let mut response = normalize_chat_completion(&response)?;
+        aliases.restore(&mut response);
+        Ok(response)
     }
 
     async fn generate_stream(
@@ -612,7 +745,8 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
         request: &ModelRequest,
         observer: &dyn ModelStreamObserver,
     ) -> Result<ModelResponse, ModelProviderError> {
-        let body = encode_chat_completion_body(&self.model, request, true)?;
+        let aliases = ToolNameAliases::for_request(request);
+        let body = encode_chat_completion_body(&self.model, request, true, Some(&aliases))?;
         let accumulator = Mutex::new(StreamAccumulator::new());
         self.transport
             .send_stream(body, &|chunk| {
@@ -626,7 +760,10 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
         let mut accumulator = accumulator
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        std::mem::replace(&mut *accumulator, StreamAccumulator::new()).finish(observer)
+        let mut response =
+            std::mem::replace(&mut *accumulator, StreamAccumulator::new()).finish(observer)?;
+        aliases.restore(&mut response);
+        Ok(response)
     }
 
     fn supports_tool_calls(&self) -> bool {
@@ -775,6 +912,35 @@ mod provider_tests {
                 "finish_reason": finish,
             }]
         })
+    }
+
+    fn mcp_request() -> ModelRequest {
+        ModelRequest {
+            messages: vec![
+                user("call echo"),
+                agent_core::model::ModelMessage {
+                    role: ModelRole::Assistant,
+                    text: String::new(),
+                    tool_call_id: None,
+                    tool_calls: vec![ModelToolCall {
+                        call_id: "call-1".to_owned(),
+                        name: "mcp/alpha/echo".to_owned(),
+                        arguments: json!({"text": "hi"}),
+                    }],
+                },
+                agent_core::model::ModelMessage {
+                    role: ModelRole::Tool,
+                    text: "echoed".to_owned(),
+                    tool_call_id: Some("call-1".to_owned()),
+                    tool_calls: Vec::new(),
+                },
+            ],
+            tools: vec![agent_core::model::ModelToolDefinition {
+                name: "mcp/alpha/echo".to_owned(),
+                description: "Echo".to_owned(),
+                input_schema: json!({"type": "object"}),
+            }],
+        }
     }
 
     #[tokio::test]
@@ -1154,6 +1320,113 @@ mod provider_tests {
             error,
             ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
         );
+    }
+
+    #[tokio::test]
+    async fn maps_mcp_tool_names_to_wire_safe_aliases_and_back() {
+        let request = mcp_request();
+        let wire_name = ToolNameAliases::for_request(&request).wire_name("mcp/alpha/echo");
+        assert!(wire_safe(&wire_name));
+        assert_ne!(wire_name, "mcp/alpha/echo");
+
+        let transport = FakeTransport::responding(chat_response(
+            None,
+            Some(json!([{
+                "id": "call-1",
+                "function": {
+                    "name": wire_name,
+                    "arguments": "{}"
+                }
+            }])),
+            "tool_calls",
+        ));
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let response = provider.generate(&context(), &request).await.unwrap();
+
+        assert_eq!(response.tool_calls[0].name, "mcp/alpha/echo");
+        let sent = transport.sent();
+        let body: Value = serde_json::from_slice(&sent[0]).unwrap();
+        assert_eq!(body["tools"][0]["function"]["name"], wire_name);
+        assert_eq!(
+            body["messages"][1]["tool_calls"][0]["function"]["name"],
+            wire_name
+        );
+    }
+
+    #[tokio::test]
+    async fn restores_mcp_tool_names_from_streamed_tool_calls() {
+        let request = mcp_request();
+        let wire_name = ToolNameAliases::for_request(&request).wire_name("mcp/alpha/echo");
+        let events = [
+            json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-2",
+                            "function": {
+                                "name": wire_name,
+                                "arguments": "{\"text\":\"hi\"}"
+                            }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "choices": [{"delta": {}, "finish_reason": "tool_calls"}]
+            }),
+        ];
+        let mut body = String::new();
+        for event in events {
+            body.push_str(&format!("data: {event}\n\n"));
+        }
+        body.push_str("data: [DONE]\n\n");
+        let transport = ChunkedTransport::new(&body, 9);
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(&context(), &request, &observer)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.tool_calls,
+            vec![ModelToolCall {
+                call_id: "call-2".to_owned(),
+                name: "mcp/alpha/echo".to_owned(),
+                arguments: json!({"text": "hi"}),
+            }]
+        );
+        let sent = transport.sent();
+        let body: Value = serde_json::from_slice(&sent[0]).unwrap();
+        assert_eq!(body["tools"][0]["function"]["name"], wire_name);
+    }
+
+    #[test]
+    fn preserves_safe_tool_names_and_avoids_alias_collisions() {
+        let request = ModelRequest {
+            messages: vec![user("call")],
+            tools: vec![
+                agent_core::model::ModelToolDefinition {
+                    name: "mcp/alpha/echo".to_owned(),
+                    description: String::new(),
+                    input_schema: json!({"type": "object"}),
+                },
+                agent_core::model::ModelToolDefinition {
+                    name: "mcp_alpha_echo".to_owned(),
+                    description: String::new(),
+                    input_schema: json!({"type": "object"}),
+                },
+            ],
+        };
+        let aliases = ToolNameAliases::for_request(&request);
+        let mcp_wire = aliases.wire_name("mcp/alpha/echo");
+        let safe_wire = aliases.wire_name("mcp_alpha_echo");
+
+        assert_eq!(safe_wire, "mcp_alpha_echo");
+        assert!(wire_safe(&mcp_wire));
+        assert_ne!(mcp_wire, safe_wire);
     }
 
     #[tokio::test]

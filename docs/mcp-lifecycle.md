@@ -93,6 +93,14 @@ stable hash of the original pair is appended so distinct MCP names cannot collid
 description carries the server origin. `ToolRegistry` accepts up to three name segments and now
 exposes `remove` for catalog sync on disconnect/removal.
 
+The neutral name is not a safe Chat Completions function name: on 2026-12-27 the configured
+DeepSeek endpoint returned HTTP 400 for `mcp/echo/echo` because function names must match
+`^[a-zA-Z0-9_-]+$`. The Chat Completions adapter therefore emits a provider-safe alias for
+non-conforming tool names (including MCP names and assistant tool-call history), keeps aliases
+unique and bounded, and maps returned calls back to the neutral name before the loop or
+conversation store sees them. A direct probe with the safe alias returned HTTP 200. The same
+mapping is covered for whole-response and SSE paths by provider tests.
+
 ## Shared loop and gateway wiring (#39b)
 
 `DesktopHost` keeps the tool registry behind a mutex and takes a snapshot for each turn. After every
