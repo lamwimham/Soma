@@ -83,11 +83,20 @@ there.
 
 ## Package (macOS)
 
-The macOS bundle sets `LSMinimumSystemVersion` to `14.0` for the Apple-silicon target. Build a
-local, unsigned package from the repository root:
+The macOS bundle sets `LSMinimumSystemVersion` to `14.0` for the Apple-silicon target.
+`Entitlements.plist` enables Wasmtime JIT under the hardened runtime. Build a local, unsigned
+package from the repository root:
 
 ```sh
 cargo tauri build --no-sign --bundles app,dmg
+```
+
+To produce a Developer ID-signed package, select an identity from
+`security find-identity -v -p codesigning` and set it for the build:
+
+```sh
+APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<TEAMID>)" \
+  cargo tauri build --bundles app,dmg
 ```
 
 Artifacts:
@@ -95,9 +104,13 @@ Artifacts:
 - `src-tauri/target/release/bundle/macos/Soma.app`
 - `src-tauri/target/release/bundle/dmg/Soma_0.1.0_aarch64.dmg`
 
-The local package runs for development verification. Production distribution still requires a
-Developer ID Application signature and Apple notarization; those credentials and signing steps
-remain tracked with #36.
+Developer ID signing, hardened runtime, the JIT entitlement, and the signed DMG can be verified
+locally with `codesign --verify --deep --strict --verbose=2` and `codesign -dv --verbose=4`.
+Notarization is skipped when Apple credentials are not configured; Tauri requires
+`APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key. An unnotarized
+signed app is rejected by Gatekeeper with `source=Unnotarized Developer ID`. Notarization and
+stapling remain tracked with #36; use `--no-sign` for local development verification when no
+identity is available.
 
 ## IPC surface
 
