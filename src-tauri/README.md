@@ -24,6 +24,10 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   local credential file; later runs need only the endpoint. Without a usable model the
   development echo provider is used; the UI marks it `development only` and never shows it as
   configured.
+- For local acceptance only, the development echo provider reads the
+  `SOMA_DEV_PROVIDER_*` controls documented in the
+  [desktop acceptance runbook](../docs/desktop-acceptance.md); they do not affect a configured
+  provider.
 - Soma no longer calls macOS Keychain or Windows Credential Manager. Existing Keychain items
   are not read or migrated; a saved `provider.json` with no matching local credential opens
   first-run setup and requires the API key to be entered again.
