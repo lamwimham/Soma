@@ -12,8 +12,9 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   the Results shelf, and the session approval chip.
 - Not in this slice, so the related rows are deferred: memory/Skills management panels
   (B1/B2/C1/C2 below) and MCP configuration/status UI (#112). The backend commands remain.
-- macOS 14+ Apple silicon with Touch ID (or device password fallback), or Windows 11 x64
-  (Windows build/CI is tracked in #113; non-macOS approval currently fails closed).
+- macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
+  is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
+  currently fails closed).
 - A configured provider endpoint and API key (for the configured-provider scenarios), or the
   development echo provider for UI-only checks. Use a test key; never paste a real key into
   screenshots, logs, or issue comments.
