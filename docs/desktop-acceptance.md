@@ -80,7 +80,7 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | B1 | Memory retained across restart | Open **Memory**, save a fact, quit, relaunch, open **Memory**, and search for it | The saved item is present after restart and scoped to the current agent; **Inspect** shows memory ID, source, and updated time | Screenshots + memory search result |
 | B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
 | C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Results count includes the `load_skill` call | Screenshot + tool call record |
-| C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots + host test |
+| C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots (debug and packaged build) + host test |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
 Deferred rows (not runnable without an external L2 tool in this slice):
@@ -215,7 +215,7 @@ This probe used the development echo provider and a temporary clean app-data pro
   After another restart, the same search still returned no matches.
 - The temporary profile was deleted after the probe.
 
-## macOS Skills drawer probe - 2026-12-26 (partial)
+## macOS Skills drawer probe - 2026-12-26 (C1 development-provider pass, C2 pass)
 
 This probe used the development echo provider and a temporary clean app-data profile with
 `skills/user/cite/SKILL.md` present.
@@ -227,23 +227,28 @@ This probe used the development echo provider and a temporary clean app-data pro
   A prompt produced a scripted `load_skill` call; the thread showed "Skill loaded: cite" with the
   `load_skill` tool chip, and **Results** counted two committed `load_skill` outcomes over two
   turns. No approval card appeared. A configured-provider Skill turn remains open.
-- **C2 partial pass** - after editing `SKILL.md` following discovery, **Inspect** reported
+- **C2 pass** - after editing `SKILL.md` following discovery, **Inspect** reported
   "The Skill changed since it was discovered."; **Refresh** then showed "Skills refreshed." and
-  updated the version and digest. Refreshed content loading is covered by the host test
-  `refreshes_skills_and_rejects_stale_bodies`; the same-window load immediately after Refresh
-  was not captured because the probe window lost focus to another application.
+  updated the version and digest. In the packaged build (see below), the same window's **Inspect**
+  then loaded the updated body. The host test `refreshes_skills_and_rejects_stale_bodies` also
+  covers stale rejection, refresh, and loading the refreshed body.
 - The temporary profile was deleted after the probe.
 
 ## macOS signed-package probe - 2026-12-26
 
 - Host: macOS 15.5 (24F74), Apple silicon.
-- Build: release `.app`/`.dmg` from `main` with a local Developer ID Application identity;
-  `Entitlements.plist` supplies the Wasm JIT entitlement.
+- Build: release `.app`/`.dmg` from `main` at `9a0ae41` (Memory and Skills drawers) with the
+  local Developer ID Application identity; `Entitlements.plist` supplies the Wasm JIT entitlement.
+  The app's `LSMinimumSystemVersion` is `14.0`; the build timestamp is 2026-12-26 20:14:21.
 - **Verified:** `codesign --verify --deep --strict` reported the app valid and satisfying its
   Designated Requirement; the signature carries the hardened-runtime flag, a Developer ID
   authority chain, and a timestamp. The app entitlement is
   `com.apple.security.cs.allow-jit`. The DMG is signed and passes `hdiutil verify`. The signed
-  app launched in a clean profile using the development echo provider.
+  app launched in a temporary clean profile using the development echo provider; the window
+  showed the current Chat shell with **Memory** and **Skills**. In the packaged app, **Skills**
+  listed `cite`, **Inspect** loaded its body, an edit after discovery produced the stale-Skill
+  error, and **Refresh** followed by **Inspect** loaded the updated body in the same window.
+  The DMG SHA-256 is `b33b08aaa30b3055780d7c2470c6d243d2dceb1af0600d6b9fa76591bdc97584`.
 - **Open:** Gatekeeper reports `source=Unnotarized Developer ID`, and `stapler validate` reports
   no ticket. Notarization credentials (`APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID` or an App Store
   Connect API key) are not configured, so the notarization and stapling step remains open.
