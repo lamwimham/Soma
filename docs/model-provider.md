@@ -77,10 +77,11 @@ grant, or outcome audit. The single authorized model action is built by `HostMod
 the request body is serialized (resource, provider destination, payload, credential reference) and
 goes through the shared host authorization path, which writes the decision, approval, grant, and
 execution-outcome audit. On the desktop, `ApprovalRouter` auto-approves user-initiated
-`model.invoke` requests with app-key evidence (no approval card or OS presence check); external
-L2 actions keep the interactive approval flow unless the user selects **External tools: Trust
-all**. Provider transports that bypass `HostModelTransport` (for example the development echo
-provider) therefore enforce only the precheck; they are development-only.
+`model.invoke` requests with app-key evidence (no approval card or OS presence check); other
+approval-gated L2 actions keep the interactive flow in **Read Only** and **Workspace Write** and
+auto-approve in **Full Access**. Provider transports that bypass `HostModelTransport` (for
+example the development echo provider) therefore enforce only the precheck; they are
+development-only.
 
 
 ## Host model composition

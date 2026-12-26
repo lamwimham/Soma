@@ -44,7 +44,8 @@ use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantSto
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
 use agent_core::security::{
     ActionContext, ActionDestination, ActionFacts, ActionId, ActionPlugin, ActionProposal,
-    ActionResource, ActionTarget, DataScope, HttpsEndpoint, PolicyDecision, PreparedAction,
+    ActionResource, ActionTarget, DataScope, HttpsEndpoint, PermissionModeHandle, PolicyDecision,
+    PreparedAction,
 };
 use agent_core::skill::{SkillMetadata, SkillScope};
 use agent_infra::audit::SqliteAuditLog;
@@ -129,6 +130,8 @@ pub struct HostConfig {
     pub grant_database: PathBuf,
     /// 工作区根目录。配置后注册 `write_file` 工具，宿主只允许写入该目录。
     pub workspace_root: Option<PathBuf>,
+    /// 当前桌面权限模式；工作区写入执行器和审批路由共享同一选择。
+    pub permission_mode: PermissionModeHandle,
     pub skill_roots: Vec<SkillRoot>,
     pub policy_document: Option<String>,
     /// L2 模型请求的目标端点；进入动作绑定与策略评估。
@@ -308,8 +311,10 @@ impl DesktopHost {
         let mut tools = ToolRegistry::builtin(&config.loop_config);
         if let Some(root) = &config.workspace_root {
             let root = workspace::canonical_root(root)?;
-            let executor: Arc<dyn ToolExecutor> =
-                Arc::new(workspace::WorkspaceFileExecutor::new(root));
+            let executor: Arc<dyn ToolExecutor> = Arc::new(workspace::WorkspaceFileExecutor::new(
+                root,
+                config.permission_mode.clone(),
+            ));
             let action = ActionId::try_from(workspace::WRITE_FILE_ACTION.to_owned())
                 .map_err(|_| HostError::InvalidConfig)?;
             tools

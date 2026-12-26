@@ -50,21 +50,23 @@ Reasons:
 
 ## Approval modes
 
-The desktop host exposes one approval port for external L2 actions, with three modes selected
-by `SOMA_APPROVAL_MODE`:
+The desktop host exposes one approval port for approval-gated L2 actions, with three platform
+modes selected by `SOMA_APPROVAL_MODE`:
 
 | Mode | Behavior | Use |
 | --- | --- | --- |
-| `prompt` (default) | Every approval-gated external L2 action requires platform user verification | Release default |
+| `prompt` (default) | Every approval-gated L2 action requires platform user verification | Release default for lower permission modes |
 | `session:<seconds>` | First confirmation delegates the same action scope (action, destination, data scope) for up to 86400 seconds; restart or expiry clears it | Opt-in convenience |
 | `auto` | No platform verification; development only and logged as such | Local debugging |
 
 User-initiated model sends are auto-approved by the desktop `ApprovalRouter` with app-key
-evidence and do not consult these modes. The app-bar **External tools** choice controls external
-actions: **Ask first** (default) uses the modes above, while **Trust all** auto-approves external
-L2 actions with app-key evidence. Every path still runs challenge binding, policy evaluation,
-single-use grant issuance and audit; session delegation only replaces repeated user verification
-for the same scope. The session cache is in memory, per process, and is cleared on restart.
+evidence and do not consult these modes. The app-bar **Permissions** mode (modeled on DeepSeek
+Harness) controls the remaining L2 actions: **Read Only** and **Workspace Write** (default) use
+the approval modes above, while **Full Access** auto-approves them with app-key evidence.
+**Read Only** additionally blocks workspace file writes. Every path still runs challenge
+binding, policy evaluation, single-use grant issuance, and audit; session delegation only
+replaces repeated user verification for the same scope. The session cache is in memory, per
+process, and is cleared on restart.
 
 ## Platform prerequisites and limitations
 

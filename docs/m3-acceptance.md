@@ -16,11 +16,12 @@ remaining gaps before it can be declared complete.
   on-demand loading, listed-path and digest validation, cache invalidation on reconnect/credential
   change, `mcp_capability` audit reference events carrying server origin/version without URLs,
   headers or content.
-- Desktop approval for external L2 actions: platform confirmation on macOS with keychain-backed
-  HMAC challenge signing; other platforms fail closed until a native adapter exists. The app-bar
-  **External tools** choice can switch external actions to **Trust all** (auto-approval without
-  card or OS presence); user-initiated model sends are always auto-approved. Evidence for
-  signing/platform checks is tracked with #24/#30/#36.
+- Desktop approval for approval-gated L2 actions: platform confirmation on macOS with
+  keychain-backed HMAC challenge signing; other platforms fail closed until a native adapter
+  exists. The app-bar **Permissions** mode modeled on DeepSeek Harness controls the remaining
+  L2 actions: **Read Only** and **Workspace Write** prompt, while **Full Access** auto-approves
+  without a card or OS presence; user-initiated model sends are always auto-approved. Evidence
+  for signing/platform checks is tracked with #24/#30/#36.
 
 ## Acceptance evidence
 
@@ -32,7 +33,7 @@ remaining gaps before it can be declared complete.
 | Interrupted external call has an explicit unknown outcome on restart; unresolved requests await explicit resolution | `crates/host/tests/desktop_host.rs` restart/retry and dispatch tests; `crates/infra/tests/` attempt recovery suites; desktop IPC `dispatches` / `resolve_dispatch` (crates/host dispatches/resolve tests, src-tauri commands). |
 | MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
 | M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
-| Platform coverage before MVP completion | **Open**: signed desktop host and approval mechanism evidence for macOS Apple silicon and Windows x64 are tracked by #24/#30/#36; the Windows Hello adapter is not implemented (non-macOS fails closed). The B · Rooms Chat first slice of the desktop UI (#115) now exists under `ui/` and covers conversation, first-run provider setup, external-L2 inline approval with the **External tools** trust selector, the Results shelf, and Stop/Retry; the windowed runbook (`docs/desktop-acceptance.md`) has not yet been executed on the real host. |
+| Platform coverage before MVP completion | **Open**: signed desktop host and approval mechanism evidence for macOS Apple silicon and Windows x64 are tracked by #24/#30/#36; the Windows Hello adapter is not implemented (non-macOS fails closed). The B · Rooms Chat first slice of the desktop UI (#115) now exists under `ui/` and covers conversation, first-run provider setup, approval-gated L2 inline approval with the three-mode **Permissions** selector, the Results shelf, and Stop/Retry; the windowed runbook (`docs/desktop-acceptance.md`) has not yet been executed on the real host. |
 
 ## Local verification
 

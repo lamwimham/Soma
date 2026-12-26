@@ -17,9 +17,11 @@ put internal mechanics ahead of the conversation. B keeps a calm, editorial work
   Rooms language (`Soma · Chat`) so a Voice room can join later without redesigning the shell.
 - Work collected from the conversation lives in a right-hand **Results** shelf, not in a
   second navigation hierarchy. Results are real tool outcomes from committed messages.
-- External-tool permission requests read as an editorial note inside the thread: what runs,
-  where, with what data, and for how long; the OS presence check is the final gate when the
-  user keeps **External tools: Ask first**. User-initiated model sends are sent directly.
+- Approval-gated L2 requests read as an editorial note inside the thread: what runs,
+  where, with what data, and for how long; the OS presence check is the final gate in **Read
+  Only** and **Workspace Write**. User-initiated model sends are sent directly, and **Full
+  Access** skips approval prompts. The top bar offers exactly the Read Only / Workspace Write
+  / Full Access permission modes.
 - First run is one calm split card (green aside, form) rather than an empty chat with hidden
   configuration.
 
@@ -65,11 +67,10 @@ and styles (`style-src` also allows inline styles for script-driven presentation
 
 ### Inline approval
 
-This section applies only to external L2 actions while the app-bar **External tools**
-selector is **Ask first**. User-initiated model sends are auto-approved by the desktop and
-never show a card or OS prompt. With **Trust all**, external actions also skip the card and
-OS prompt; the choice is persisted in `settings.json` and changing it revokes active approval
-sessions.
+This section applies to approval-gated L2 actions in **Read Only** and **Workspace Write**.
+User-initiated model sends are auto-approved by the desktop and never show a card or OS prompt.
+With **Full Access**, all policy-gated L2 actions skip the card and OS prompt. The permission
+mode is persisted in `settings.json` and changing it revokes active approval sessions.
 
 - The host's `TauriApprovalConfirmation` registers a one-shot request, emits
   `approval-requested`, and waits up to 300 seconds for the in-app decision. The request view
@@ -145,10 +146,10 @@ New or extended Tauri commands:
 
 | Command | Arguments | Result |
 | --- | --- | --- |
-| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }`, `mode` is `configured`, `development`, or `unconfigured`, and `external_tools_trusted`. |
+| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }` where `mode` is `configured`, `development`, or `unconfigured`, and `permission_mode` (`read_only`, `workspace_write`, or `full_access`). |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the keyring, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
-| `set_external_tool_trust` | `trusted: boolean` | Persists **External tools** (`Ask first` when false, `Trust all` when true), revokes approval sessions, and returns `Ok(())`; rejected while a turn is active. |
+| `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode, revokes approval sessions, and returns `Ok(())`; rejected while a turn is active. |
 | `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
 | `approval_session` | — | RFC 3339 expiry of the latest active in-memory delegation, or `null`. |
 | `revoke_approval_session` | — | Clears the host's in-memory delegations. |
@@ -188,7 +189,7 @@ installed.
 - `cargo check --manifest-path src-tauri/Cargo.toml --locked` and
   `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (26 tests, including the approval
   router, bridge view/coordinator/timeout cleanup, provider validation, and the persisted
-  external-tool setting).
+  permission mode).
 - A process-only browser mock of the Tauri commands/events (not committed; kept under the
   ignored `.oil-ui/` workspace) was screenshotted at 1440×900 and 1100×760 for: first-run
   setup and validation, empty state, approval card, waiting for device confirmation, allowed

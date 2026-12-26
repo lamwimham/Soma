@@ -128,7 +128,7 @@ body:not(.booting) .boot { display: none; }
   white-space: nowrap;
 }
 .tool-policy select {
-  max-width: 112px;
+  max-width: 140px;
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;

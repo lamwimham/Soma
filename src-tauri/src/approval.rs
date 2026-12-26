@@ -1,17 +1,14 @@
 //! L2 审批模式与可测的委托逻辑；平台弹窗只做薄封装。
 //!
 //! 用户主动发送消息即视为同意本次模型请求：桌面端对 `model.invoke` 不展示审批卡片，
-//! 也不要求系统在场认证（见 [`ApprovalRouter`]）。模型请求仍由应用密钥签发并验证
-//! 审批证据，随后走既有 grant、凭据与审计路径。外部工具动作由用户设置决定：需要授权时
-//! 继续按审批模式确认；设为全权信任时不弹卡片、不做系统在场认证：
-//! - `prompt`（默认）：每次 L2 动作都由平台确认。
-//! - `session:<秒>`：一次确认后，同一动作作用域在 TTL 内自动放行。
-//! - `auto`：开发态自动批准，日志与文档都标注为不可发布默认值。
+//! 也不要求系统在场认证（见 [`ApprovalRouter`]）。权限预设遵循 DeepSeek Harness 模型：
+//! - `ReadOnly` / `WorkspaceWrite`：除模型请求外的 L2 动作继续走交互式审批。
+//! - `FullAccess`：所有 L2 动作自动放行，不弹卡片、不做系统在场认证。
 //!
-//! 无论哪种模式，challenge、绑定校验、grant 签发与审计仍走同一条 M1 路径。
+//! 审批模块自身仍支持 `prompt` / `session:<秒>` / `auto` 三种平台交互模式；`auto` 仅用于开发。
+//! 无论哪种路径，challenge、绑定校验、grant 签发与审计仍走同一条 M1 路径。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_app::security::ApprovalService;
@@ -19,7 +16,7 @@ use agent_core::security::approval::{
     ApprovalChallenge, ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
 };
 use agent_core::security::policy::PolicyEvaluation;
-use agent_core::security::{ActionDestination, PreparedAction};
+use agent_core::security::{ActionDestination, PermissionModeHandle, PreparedAction};
 use agent_host::ActionApprover;
 use chrono::{DateTime, TimeDelta, Utc};
 use hmac::{Hmac, Mac};
@@ -255,37 +252,28 @@ impl ActionApprover for PlatformApprover {
     }
 }
 
-/// 桌面审批路由：模型请求由应用自动签发审批证据；外部工具由用户设置决定是否自动放行。
+/// 桌面审批路由：模型请求在所有权限模式下自动签发审批证据；其余 L2 动作随权限模式变化。
 ///
 /// 产品决定：用户点击发送的当前消息视为对本次模型请求的同意，因此不弹审批卡片、
-/// 不要求系统在场认证。外部工具在用户选择“全权信任”时不弹卡片；否则走配置的交互式审批。
-/// 所有路径仍经过既有 policy、grant、凭据边界与审计。
+/// 不要求系统在场认证。`ReadOnly` 和 `WorkspaceWrite` 下其余 L2 动作走交互式审批，
+/// `FullAccess` 下自动放行。所有路径仍经过既有 policy、grant、凭据边界与审计。
 pub struct ApprovalRouter {
     auto: Arc<PlatformApprover>,
     interactive: Arc<PlatformApprover>,
-    trust_external_tools: Arc<AtomicBool>,
+    permission_mode: PermissionModeHandle,
 }
 
 impl ApprovalRouter {
     pub fn new(
         auto: Arc<PlatformApprover>,
         interactive: Arc<PlatformApprover>,
-        trust_external_tools: Arc<AtomicBool>,
+        permission_mode: PermissionModeHandle,
     ) -> Self {
         Self {
             auto,
             interactive,
-            trust_external_tools,
+            permission_mode,
         }
-    }
-
-    /// “全权信任”只覆盖已知外部工具动作；新增外部工具动作时必须在此登记。
-    /// 被策略抬高到 L2 的本地动作不适用该设置，仍需授权。
-    fn is_external_tool_action(action_id: &str) -> bool {
-        matches!(
-            action_id,
-            "wasm.network_outbound" | "mcp.invoke" | "mcp.read"
-        )
     }
 }
 
@@ -299,10 +287,9 @@ impl ActionApprover for ApprovalRouter {
         max_uses: u8,
     ) -> Result<VerifiedApproval, ApprovalError> {
         let action_id = action.facts().action_id.as_str();
-        let trusted = action_id == "model.invoke"
-            || (Self::is_external_tool_action(action_id)
-                && self.trust_external_tools.load(Ordering::SeqCst));
-        if trusted {
+        let auto_approve =
+            action_id == "model.invoke" || self.permission_mode.get().auto_approves_actions();
+        if auto_approve {
             self.auto
                 .verify(action, evaluation, lifetime, max_uses)
                 .await
@@ -503,7 +490,7 @@ mod tests {
     use agent_core::security::policy::{LocalPolicy, SubjectTrust};
     use agent_core::security::{
         ActionContext, ActionFacts, ActionId, ActionProposal, ActionResource, ActionTarget,
-        DataScope, HttpsEndpoint,
+        DataScope, HttpsEndpoint, PermissionMode,
     };
     use serde_json::json;
     use std::collections::VecDeque;
@@ -657,7 +644,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn approval_router_skips_confirmation_for_model_and_trusted_external_actions() {
+    async fn approval_router_uses_permission_mode_for_non_model_actions() {
         let confirmation =
             FakeConfirmation::new(vec![Ok(ApprovalChoice::Once), Ok(ApprovalChoice::Once)]);
         let (_, clock) = clock();
@@ -673,12 +660,8 @@ mod tests {
             test_signer(),
             clock,
         ));
-        let trust_external_tools = Arc::new(AtomicBool::new(false));
-        let approver = ApprovalRouter::new(
-            auto,
-            Arc::clone(&interactive),
-            Arc::clone(&trust_external_tools),
-        );
+        let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+        let approver = ApprovalRouter::new(auto, Arc::clone(&interactive), permission_mode.clone());
         let policy = policy();
 
         // 模型请求：不弹审批、不创建会话委托，但仍生成签名证据。
@@ -690,7 +673,7 @@ mod tests {
         assert_eq!(confirmation.calls(), 0);
         assert_eq!(interactive.active_session_until(), None);
 
-        // 默认要求授权时，外部 L2 动作仍走交互式审批。
+        // 非完全权限模式下，外部 L2 动作走交互式审批。
         let (external, external_evaluation) = prepared_mcp(&policy);
         approver
             .verify(&external, &external_evaluation, TimeDelta::seconds(90), 1)
@@ -698,20 +681,25 @@ mod tests {
             .unwrap();
         assert_eq!(confirmation.calls(), 1);
 
-        // 用户选择全权信任后，外部工具动作自动放行。
-        trust_external_tools.store(true, Ordering::SeqCst);
-        approver
-            .verify(&external, &external_evaluation, TimeDelta::seconds(90), 1)
-            .await
-            .unwrap();
-        assert_eq!(confirmation.calls(), 1);
-
-        // 全权信任只针对外部工具；被策略抬到 L2 的本地动作仍走交互式审批。
+        // 被策略抬到 L2 的本地动作也走交互式审批。
         let (local, local_evaluation) = prepared_local_l2(&policy);
         approver
             .verify(&local, &local_evaluation, TimeDelta::seconds(90), 1)
             .await
             .unwrap();
+        assert_eq!(confirmation.calls(), 2);
+
+        // 完全权限模式：所有 L2 动作直接自动放行。
+        permission_mode.set(PermissionMode::FullAccess);
+        for (action, evaluation) in [
+            (&external, &external_evaluation),
+            (&local, &local_evaluation),
+        ] {
+            approver
+                .verify(action, evaluation, TimeDelta::seconds(90), 1)
+                .await
+                .unwrap();
+        }
         assert_eq!(confirmation.calls(), 2);
     }
 

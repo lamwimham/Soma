@@ -1,6 +1,7 @@
 //! 工作区文件能力：只允许在宿主配置的目录内创建或覆盖 UTF-8 文本文件。
 //!
 //! 路径解析拒绝绝对路径、父级跳转和符号链接，写入先落到同目录临时文件再原子重命名。
+//! `ReadOnly` 权限模式在执行层拒绝所有写入，`WorkspaceWrite`/`FullAccess` 允许工作区写入。
 //! 该能力只负责文件系统副作用；策略、审批和审计仍由宿主统一处理。
 
 use std::fs::{self, OpenOptions};
@@ -11,6 +12,7 @@ use agent_app::agent::AgentLoopConfig;
 use agent_app::{Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, TOOL_FAILED};
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
+use agent_core::security::PermissionModeHandle;
 use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -25,6 +27,7 @@ pub(crate) const WRITE_FILE_RESOURCE: &str = "workspace/file";
 const MAX_WRITE_FILE_BYTES: usize = 256 * 1024;
 const MAX_WORKSPACE_PATH_BYTES: usize = 512;
 const MAX_WORKSPACE_PATH_DEPTH: usize = 16;
+const PERMISSION_DENIED: &str = "permission_denied";
 
 /// 创建并规范化工作区根目录。根目录由用户配置，后续所有路径都相对它解析。
 pub(crate) fn canonical_root(path: &Path) -> Result<PathBuf, HostError> {
@@ -40,7 +43,7 @@ pub(crate) fn canonical_root(path: &Path) -> Result<PathBuf, HostError> {
 pub(crate) fn write_file_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: WRITE_FILE_TOOL.to_owned(),
-        description: "Create or replace a UTF-8 text file inside the agent workspace. The path is relative to the workspace root; use forward slashes for subdirectories.".to_owned(),
+        description: "Create or replace a UTF-8 text file inside the agent workspace. The path is relative to the workspace root; use forward slashes for subdirectories. File writes are unavailable in Read Only mode.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -65,11 +68,15 @@ pub(crate) fn write_file_definition() -> ModelToolDefinition {
 /// 宿主侧的工作区写入执行器。根路径在构造时已经规范化。
 pub(crate) struct WorkspaceFileExecutor {
     root: PathBuf,
+    permission_mode: PermissionModeHandle,
 }
 
 impl WorkspaceFileExecutor {
-    pub(crate) fn new(root: PathBuf) -> Self {
-        Self { root }
+    pub(crate) fn new(root: PathBuf, permission_mode: PermissionModeHandle) -> Self {
+        Self {
+            root,
+            permission_mode,
+        }
     }
 }
 
@@ -98,6 +105,9 @@ impl ToolExecutor for WorkspaceFileExecutor {
         };
         if name != WRITE_FILE_TOOL {
             return error(TOOL_FAILED);
+        }
+        if !self.permission_mode.get().allows_workspace_writes() {
+            return error(PERMISSION_DENIED);
         }
         let (relative, content) = match parse_write_file_arguments(arguments) {
             Ok(parsed) => parsed,
