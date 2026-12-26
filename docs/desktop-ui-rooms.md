@@ -126,8 +126,8 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
 
 ### Memory drawer
 
-- The top bar **Memory** button opens a right-hand drawer. Only one of Results, Memory, and
-  Skills is open at a time; the drawer is in-flow on wide windows and an overlay at ≤980 px,
+- The top bar **Memory** button opens a right-hand drawer. Only one of Results, Memory, Skills,
+  and MCP is open at a time; the drawer is in-flow on wide windows and an overlay at ≤980 px,
   matching Results.
 - **Search** calls `memory_search` with a non-empty query and renders matching items. **Save**
   calls `memory_capture`, prepends the new item when no search is active, and reports the catalog
@@ -151,6 +151,19 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
 - Skill bodies are rendered as text, never HTML. The drawer closes with Escape or its Close
   button.
 
+### MCP drawer
+
+- The top bar **MCP** button opens a right-hand drawer over servers configured in `mcp.json`.
+  It is mutually exclusive with Results, Memory, and Skills and follows the same
+  in-flow/overlay behaviour. Servers are not connected automatically at launch.
+- Each row shows the server id, connection state, and, when ready, the server name/version,
+  transport, and advertised capabilities grouped by kind. **Connect**, **Disconnect**, and
+  **Retry** call the MCP lifecycle commands; a disconnected or disabled server contributes no
+  tools to the model catalog. The drawer closes with Escape or its Close button.
+- The config file is loaded by the desktop composition root and policy rules for each configured
+  server are appended at runtime build. Secrets, credential references, per-server environment,
+  server editing, capability reads, and event-driven refresh are not exposed in this slice.
+
 ### Deferred from the UI (explicitly not in this slice)
 
 - **Voice room** (the default full-screen voice conversation in the vision): there is no
@@ -162,8 +175,8 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
   The Results shelf only lists tool outcomes.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
-- **MCP configuration/status UI** (#112), activity timeline, and additional locales remain
-  follow-ups.
+- **MCP capability reads, credential/server editing** (#112), activity timeline, and additional
+  locales remain follow-ups.
 
 ## IPC and event contract
 
@@ -182,6 +195,10 @@ New or extended Tauri commands:
 | `list_skills` | — | Current `SkillView` list from the host catalog. |
 | `refresh_skills` | — | Re-discovers both Skill roots and returns the updated `SkillView` list. |
 | `skill_content` | `skillId`, `scope?` (`user` or `project`) | On-demand `SkillContentView` with metadata and body; source/digest validation errors use `skill_changed` or `skill_unavailable`. |
+| `mcp_servers` | — | Configured MCP server views with id, state, and ready catalog origin/version/capabilities. |
+| `mcp_connect` | `serverId` | Connects a configured server and returns the updated MCP server views; errors use `mcp_error`. |
+| `mcp_disconnect` | `serverId` | Closes the server, clears its catalog, and returns the updated views. |
+| `mcp_reconnect` | `serverId` | Re-establishes and rediscovers a failed or needs-auth server. |
 | `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
 | `approval_session` | — | RFC 3339 expiry of the latest active in-memory delegation, or `null`. |
 | `revoke_approval_session` | — | Clears the host's in-memory delegations. |
@@ -204,10 +221,10 @@ installed.
   resources, and digests are structured values, not catalog text.
 - Model output, tool bodies, user text, and structured facts are inserted with `textContent`
   (or DOM text nodes); only fixed icon markup is assigned as HTML. No inline script is used.
-- Accessibility: labelled composer, send, Stop, Results toggle/drawer, preview dialog, and
-  setup dialog; focus moves to the first approval action when a card appears and back to the
-  preview trigger when it closes; `Escape` closes preview then the Results shelf; status
-  regions announce provider and error states; reduced-motion disables animations.
+- Accessibility: labelled composer, send, Stop, Results toggle/drawer, Memory/Skills/MCP drawers,
+  preview dialog, and setup dialog; focus moves to the first approval action when a card appears
+  and back to the preview trigger when it closes; `Escape` closes preview then the active
+  drawer; status regions announce provider and error states; reduced-motion disables animations.
 - Keyboard: Enter in the composer submits; form controls are reachable in order; approval
   buttons are plain buttons; the preview closes with its button, backdrop, or `Escape`.
 - Layout: designed for the default 1100×760 window and verified in a browser mock at
