@@ -3,7 +3,9 @@
 //! 平台细节（本地凭据文件、系统确认弹窗、审批签名）仍留在 `src-tauri`；这里只接收凭据目录、
 //! 密钥存储和出站传输的最小组件，并在宿主内完成引用派生、策略目的地替换与回落判定。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use agent_core::credentials::{
     CredentialCatalog, CredentialProviderId, CredentialReference, CredentialScope, CredentialSecret,
@@ -11,7 +13,7 @@ use agent_core::credentials::{
 use agent_core::identity::{AgentDid, UserId};
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
-    ModelStopReason,
+    ModelStopReason, ModelToolCall,
 };
 use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_infra::credentials::{
@@ -56,7 +58,7 @@ pub struct ModelAssembly {
 impl ModelAssembly {
     fn development(fell_back_to_development: bool) -> Self {
         Self {
-            provider: Some(Arc::new(DevelopmentProvider) as Arc<dyn ModelProvider>),
+            provider: Some(Arc::new(DevelopmentProvider::from_env()) as Arc<dyn ModelProvider>),
             credential: None,
             destination: HttpsEndpoint::try_from(DEV_PROVIDER_DESTINATION)
                 .expect("stable development destination"),
@@ -141,7 +143,43 @@ pub fn assemble_model(
 }
 
 /// 开发用回显 provider：回显最后一条用户消息，不访问网络。
-struct DevelopmentProvider;
+///
+/// 仅开发/验收环境可用三个环境变量驱动本地失败与工具循环：
+/// `SOMA_DEV_PROVIDER_FAIL_ONCE=1`、`SOMA_DEV_PROVIDER_DELAY_MS=<ms>`、
+/// `SOMA_DEV_PROVIDER_WRITE_FILE=1`。它们不改变配置化 provider 的行为。
+struct DevelopmentProvider {
+    delay: Option<Duration>,
+    fail_once: AtomicBool,
+    scripted_write: bool,
+}
+
+impl DevelopmentProvider {
+    fn from_env() -> Self {
+        let delay = std::env::var("SOMA_DEV_PROVIDER_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|milliseconds| *milliseconds > 0)
+            .map(|milliseconds| Duration::from_millis(milliseconds.min(60_000)));
+        let fail_once = environment_flag("SOMA_DEV_PROVIDER_FAIL_ONCE");
+        let scripted_write = environment_flag("SOMA_DEV_PROVIDER_WRITE_FILE");
+        Self::new(delay, fail_once, scripted_write)
+    }
+
+    fn new(delay: Option<Duration>, fail_once: bool, scripted_write: bool) -> Self {
+        Self {
+            delay,
+            fail_once: AtomicBool::new(fail_once),
+            scripted_write,
+        }
+    }
+}
+
+fn environment_flag(name: &str) -> bool {
+    matches!(
+        std::env::var(name).as_deref(),
+        Ok("1") | Ok("true") | Ok("yes")
+    )
+}
 
 #[async_trait::async_trait]
 impl ModelProvider for DevelopmentProvider {
@@ -150,6 +188,32 @@ impl ModelProvider for DevelopmentProvider {
         _context: &ModelContext,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ModelProviderError> {
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
+        if self.fail_once.swap(false, Ordering::SeqCst) {
+            return Err(ModelProviderError::ProviderUnavailable);
+        }
+        if self.scripted_write
+            && request.tools.iter().any(|tool| tool.name == "write_file")
+            && request
+                .messages
+                .last()
+                .is_some_and(|message| message.role == ModelRole::User)
+        {
+            return Ok(ModelResponse {
+                text: String::new(),
+                tool_calls: vec![ModelToolCall {
+                    call_id: format!("dev-write-file-{}", Uuid::new_v4()),
+                    name: "write_file".to_owned(),
+                    arguments: serde_json::json!({
+                        "path": "dev-acceptance.txt",
+                        "content": "dev-ok",
+                    }),
+                }],
+                stop_reason: ModelStopReason::ToolCalls,
+            });
+        }
         let text = request
             .messages
             .iter()
@@ -166,5 +230,79 @@ impl ModelProvider for DevelopmentProvider {
 
     fn supports_tool_calls(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_core::identity::{DeviceId, TaskId};
+    use agent_core::model::{ModelMessage, ModelToolDefinition};
+    use serde_json::json;
+
+    fn context() -> ModelContext {
+        ModelContext {
+            agent_did: AgentDid::try_from("did:web:agent.example".to_owned()).unwrap(),
+            device_id: DeviceId::from(Uuid::from_u128(2)),
+            task_id: TaskId::from(Uuid::from_u128(3)),
+        }
+    }
+
+    fn user_request(tools: bool) -> ModelRequest {
+        ModelRequest {
+            messages: vec![ModelMessage {
+                role: ModelRole::User,
+                text: "hello".to_owned(),
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            }],
+            tools: if tools {
+                vec![ModelToolDefinition {
+                    name: "write_file".to_owned(),
+                    description: String::new(),
+                    input_schema: json!({}),
+                }]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn development_provider_fails_once_then_recovers() {
+        let provider = DevelopmentProvider::new(None, true, false);
+        let request = user_request(false);
+        assert!(matches!(
+            provider.generate(&context(), &request).await,
+            Err(ModelProviderError::ProviderUnavailable)
+        ));
+        let response = provider.generate(&context(), &request).await.unwrap();
+        assert_eq!(response.text, "Development provider reply: hello");
+        assert!(response.tool_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn development_provider_can_emit_a_scripted_write_then_final_text() {
+        let provider = DevelopmentProvider::new(None, false, true);
+        let mut request = user_request(true);
+        let response = provider.generate(&context(), &request).await.unwrap();
+        assert_eq!(response.stop_reason, ModelStopReason::ToolCalls);
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].name, "write_file");
+        assert_eq!(
+            response.tool_calls[0].arguments,
+            json!({"path": "dev-acceptance.txt", "content": "dev-ok"})
+        );
+
+        request.messages.push(ModelMessage {
+            role: ModelRole::Tool,
+            text: "written".to_owned(),
+            tool_call_id: Some("call".to_owned()),
+            tool_calls: Vec::new(),
+        });
+        let response = provider.generate(&context(), &request).await.unwrap();
+        assert_eq!(response.stop_reason, ModelStopReason::EndTurn);
+        assert!(response.tool_calls.is_empty());
+        assert_eq!(response.text, "Development provider reply: hello");
     }
 }

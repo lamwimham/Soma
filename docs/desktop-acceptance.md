@@ -51,6 +51,19 @@ the configured TTL. In **Full Access** those actions auto-approve through the ap
 Chat slice currently has no external tool configured, so these interactions are exercised by
 the external-tool tests and deferred runbook rows below.
 
+### Development echo-provider controls
+
+These environment controls affect only the development echo provider, which is selected by
+`SOMA_MODEL_ENDPOINT` without an API key (or by explicit fallback). They never alter a configured
+provider and are not substitutes for configured-provider acceptance evidence:
+
+- `SOMA_DEV_PROVIDER_FAIL_ONCE=1` makes the first generation fail with provider-unavailable,
+  then recover.
+- `SOMA_DEV_PROVIDER_DELAY_MS=<milliseconds>` inserts a delay (capped at 60 seconds) before
+  generating, for Stop/cancel probes.
+- `SOMA_DEV_PROVIDER_WRITE_FILE=1` makes a user turn return a scripted `write_file` call for
+  `dev-acceptance.txt` with content `dev-ok`, followed by the echo reply.
+
 ## Scenarios
 
 | # | Scenario | Steps | Expected | Evidence |
@@ -137,6 +150,23 @@ This was a follow-up probe after removing OS Keychain access.
   mode selection and restart, and the mode hints; `settings.json`, `provider.json` (no key), and
   `credentials.json` (0600) excerpts without secrets.
 - This does not close #36.
+
+## macOS development-provider failure/retry probe - 2026-12-26 (partial)
+
+This probe used the development echo provider with the new test controls; it did not call a
+configured provider.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: local debug `soma-desktop` with the development-provider controls; temporary clean
+  app-data profile.
+- **A2 partial pass** - with `SOMA_DEV_PROVIDER_FAIL_ONCE=1`, a prompt produced the error card
+  "The model provider is unavailable." with **Retry**; the user message remained visible. **Retry**
+  rendered the echo reply without duplicating the user message. The production network/endpoint
+  failure path remains to be recorded against a configured provider.
+- Not completed in this probe: A3 Stop with `SOMA_DEV_PROVIDER_DELAY_MS`, and A5
+  `SOMA_DEV_PROVIDER_WRITE_FILE` under **Read Only**/**Workspace Write**. The controls' unit tests
+  cover the provider responses; windowed probes remain open.
+- The temporary profile was deleted after the probe.
 
 ## Out of scope for this run
 
