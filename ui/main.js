@@ -38,6 +38,10 @@
     pendingApproval: null,
     approvalOutcome: null,
     resultsOpen: false,
+    memoryOpen: false,
+    memoryItems: [],
+    memoryQuery: '',
+    memoryBusy: false,
     sessionUntil: 0,
     sessionTimer: null,
     previewTrigger: null,
@@ -419,9 +423,222 @@
 
   function setResultsOpen(open) {
     state.resultsOpen = !!open;
+    if (state.resultsOpen) {
+      state.memoryOpen = false;
+      $('memoryDrawer').classList.remove('open');
+      $('memoryDrawer').setAttribute('aria-hidden', 'true');
+      $('memoryBtn').setAttribute('aria-expanded', 'false');
+    }
     $('resultsDrawer').classList.toggle('open', state.resultsOpen);
     $('resultsDrawer').setAttribute('aria-hidden', state.resultsOpen ? 'false' : 'true');
     $('resultsBtn').setAttribute('aria-expanded', state.resultsOpen ? 'true' : 'false');
+  }
+
+  /* ---------- memory ---------- */
+
+  function showMemoryError(message) {
+    const node = $('memoryError');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function showMemoryStatus(message) {
+    const node = $('memoryStatus');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function updateMemoryBusy() {
+    document.querySelectorAll('.memory-submit').forEach((button) => {
+      button.disabled = state.memoryBusy;
+    });
+  }
+
+  function memoryErrorText(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text('error.generic');
+  }
+
+  function formatMemoryTime(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    try {
+      return date.toLocaleString(state.locale || 'en');
+    } catch (_) {
+      return String(value);
+    }
+  }
+
+  function renderMemoryList() {
+    const list = $('memoryList');
+    list.replaceChildren();
+    if (!state.memoryItems.length) {
+      const key = state.memoryQuery ? 'ui.memory_empty' : 'ui.memory.initial';
+      list.append(create('div', 'memory-empty', text(key)));
+      return;
+    }
+    state.memoryItems.forEach((item) => list.append(memoryCard(item)));
+  }
+
+  function memoryDetailElement(item) {
+    const detail = create('div', 'memory-detail');
+    const rows = [
+      [text('ui.memory.id'), item.memory_id || '—'],
+      [text('ui.memory.source'), item.source_ref || '—'],
+      [text('ui.memory.updated'), formatMemoryTime(item.updated_at)],
+    ];
+    rows.forEach(([label, value]) => {
+      detail.append(
+        create('span', 'memory-detail-label', label),
+        create('span', 'memory-detail-value', value),
+      );
+    });
+    return detail;
+  }
+
+  async function inspectMemory(item, article, button) {
+    const existing = article.querySelector('.memory-detail');
+    if (existing) {
+      existing.remove();
+      button.textContent = text('action.inspect');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const detail = await invoke('memory_inspect', { memoryId: item.memory_id });
+      if (!article.isConnected) return;
+      article.append(memoryDetailElement(detail && typeof detail === 'object' ? detail : item));
+      button.textContent = text('ui.memory.hide');
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function memoryCard(item) {
+    const article = create('article', 'memory-item');
+    const head = create('div', 'memory-item-head');
+    head.append(
+      create('span', 'memory-kind', item.kind || 'fact'),
+      create('span', 'memory-time', formatMemoryTime(item.updated_at)),
+    );
+    article.append(head, create('p', 'memory-content', item.content || ''));
+
+    const actions = create('div', 'memory-actions');
+    const inspect = create('button', 'memory-action', text('action.inspect'));
+    inspect.type = 'button';
+    inspect.addEventListener('click', () => inspectMemory(item, article, inspect));
+    const remove = create('button', 'memory-action', text('action.delete'));
+    remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      if (remove.dataset.armed !== 'true') {
+        remove.dataset.armed = 'true';
+        remove.classList.add('danger');
+        remove.textContent = text('ui.memory.confirm_delete');
+        return;
+      }
+      remove.disabled = true;
+      try {
+        await invoke('memory_delete', { memoryId: item.memory_id });
+        state.memoryItems = state.memoryItems.filter((entry) => entry.memory_id !== item.memory_id);
+        showMemoryError('');
+        showMemoryStatus(text('memory.deleted'));
+        renderMemoryList();
+      } catch (error) {
+        remove.disabled = false;
+        showMemoryError(memoryErrorText(error));
+      }
+    });
+    actions.append(inspect, remove);
+    article.append(actions);
+    return article;
+  }
+
+  async function loadMemories(query) {
+    if (state.memoryBusy) return;
+    state.memoryBusy = true;
+    updateMemoryBusy();
+    showMemoryError('');
+    try {
+      const matches = await invoke('memory_search', { query, limit: 20 });
+      state.memoryQuery = query;
+      state.memoryItems = Array.isArray(matches) ? matches : [];
+      renderMemoryList();
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
+    } finally {
+      state.memoryBusy = false;
+      updateMemoryBusy();
+    }
+  }
+
+  function searchMemory(event) {
+    event.preventDefault();
+    const query = $('memorySearchInput').value.trim();
+    if (!query) {
+      showMemoryError(text('ui.memory.need_query'));
+      return;
+    }
+    showMemoryStatus('');
+    loadMemories(query);
+  }
+
+  async function captureMemory(event) {
+    event.preventDefault();
+    if (state.memoryBusy) return;
+    const input = $('memoryCaptureInput');
+    const content = input.value.trim();
+    if (!content) {
+      showMemoryError(text('ui.memory.need_content'));
+      return;
+    }
+    state.memoryBusy = true;
+    updateMemoryBusy();
+    showMemoryError('');
+    showMemoryStatus('');
+    try {
+      const created = await invoke('memory_capture', { content });
+      input.value = '';
+      if (state.memoryQuery) {
+        const matches = await invoke('memory_search', {
+          query: state.memoryQuery,
+          limit: 20,
+        });
+        state.memoryItems = Array.isArray(matches) ? matches : [];
+        renderMemoryList();
+      } else if (created) {
+        state.memoryItems = [
+          created,
+          ...state.memoryItems.filter((item) => item.memory_id !== created.memory_id),
+        ];
+        renderMemoryList();
+      }
+      showMemoryStatus(text('memory.saved'));
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
+    } finally {
+      state.memoryBusy = false;
+      updateMemoryBusy();
+    }
+  }
+
+  function setMemoryOpen(open) {
+    state.memoryOpen = !!open;
+    if (state.memoryOpen) {
+      state.resultsOpen = false;
+      $('resultsDrawer').classList.remove('open');
+      $('resultsDrawer').setAttribute('aria-hidden', 'true');
+      $('resultsBtn').setAttribute('aria-expanded', 'false');
+    }
+    $('memoryDrawer').classList.toggle('open', state.memoryOpen);
+    $('memoryDrawer').setAttribute('aria-hidden', state.memoryOpen ? 'false' : 'true');
+    $('memoryBtn').setAttribute('aria-expanded', state.memoryOpen ? 'true' : 'false');
+    if (state.memoryOpen) {
+      renderMemoryList();
+      $('memorySearchInput').focus({ preventScroll: true });
+    }
   }
 
   function openPreview(tool, trigger) {
@@ -971,9 +1188,19 @@
     state.pendingApproval = null;
     state.approvalOutcome = null;
     state.cancelRequested = false;
+    state.memoryItems = [];
+    state.memoryQuery = '';
+    state.memoryBusy = false;
+    state.memoryOpen = false;
+    $('memorySearchInput').value = '';
+    $('memoryCaptureInput').value = '';
+    showMemoryError('');
+    showMemoryStatus('');
+    updateMemoryBusy();
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setResultsOpen(false);
+    setMemoryOpen(false);
     setBusy(false);
     await renderProvider();
     await loadHistory();
@@ -1014,6 +1241,10 @@
       $('composerForm').requestSubmit();
     });
     $('resultsBtn').addEventListener('click', () => setResultsOpen(!state.resultsOpen));
+    $('memoryBtn').addEventListener('click', () => setMemoryOpen(!state.memoryOpen));
+    $('memoryClose').addEventListener('click', () => setMemoryOpen(false));
+    $('memorySearchForm').addEventListener('submit', searchMemory);
+    $('memoryCaptureForm').addEventListener('submit', captureMemory);
     $('permissionMode').addEventListener('change', async (event) => {
       const mode = event.target.value;
       if (mode === state.permissionMode) return;
@@ -1038,6 +1269,9 @@
       if (event.key !== 'Escape') return;
       if (!$('previewModal').hidden) {
         closePreview();
+      } else if (state.memoryOpen) {
+        setMemoryOpen(false);
+        $('memoryBtn').focus({ preventScroll: true });
       } else if (state.resultsOpen) {
         setResultsOpen(false);
         $('resultsBtn').focus({ preventScroll: true });

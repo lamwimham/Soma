@@ -34,6 +34,9 @@
             <option value="full_access" data-i18n="ui.permissions.full_access">Full Access</option>
           </select>
         </label>
+        <button class="top-btn memory-btn" id="memoryBtn" type="button" aria-expanded="false" aria-label="Memory" data-i18n-aria-label="a11y.memory">
+          <span data-i18n="ui.memory.title">Memory</span>
+        </button>
         <button class="top-btn results-btn" id="resultsBtn" type="button" aria-expanded="false" aria-label="Results" data-i18n-aria-label="a11y.results">
           <span data-i18n="ui.results.title">Results</span><span class="count" id="resultsCount">0</span>
         </button>
@@ -73,7 +76,7 @@
         </div>
       </main>
 
-      <aside class="results-drawer" id="resultsDrawer" aria-hidden="true" aria-label="Results" data-i18n-aria-label="a11y.results">
+      <aside class="side-drawer" id="resultsDrawer" aria-hidden="true" aria-label="Results" data-i18n-aria-label="a11y.results">
         <div class="drawer-head">
           <div>
             <p class="eyebrow" data-i18n="ui.results.eyebrow">Collected work</p>
@@ -84,7 +87,33 @@
           </button>
         </div>
         <p class="drawer-sub" data-i18n="ui.results.subtitle">Tool outcomes and references worth keeping from this conversation.</p>
-        <div class="results-body" id="resultsBody"></div>
+        <div class="drawer-body" id="resultsBody"></div>
+      </aside>
+
+      <aside class="side-drawer" id="memoryDrawer" aria-hidden="true" aria-label="Memory" data-i18n-aria-label="a11y.memory">
+        <div class="drawer-head">
+          <div>
+            <p class="eyebrow" data-i18n="ui.memory.eyebrow">Retained context</p>
+            <h2 data-i18n="ui.memory.title">Memory</h2>
+          </div>
+          <button class="icon-btn" id="memoryClose" type="button" aria-label="Close memory" data-i18n-aria-label="a11y.close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <p class="drawer-sub" data-i18n="ui.memory.subtitle">Search, inspect, and remove what Soma remembers for this agent.</p>
+        <div class="drawer-body memory-body">
+          <form class="memory-form" id="memorySearchForm" autocomplete="off">
+            <input id="memorySearchInput" type="search" placeholder="Search retained memory" data-i18n-placeholder="ui.memory_placeholder" aria-label="Search retained memory" data-i18n-aria-label="ui.memory_placeholder" maxlength="512">
+            <button class="memory-submit" type="submit" data-i18n="action.search">Search</button>
+          </form>
+          <form class="memory-form" id="memoryCaptureForm" autocomplete="off">
+            <input id="memoryCaptureInput" type="text" placeholder="Save a memory item" data-i18n-placeholder="ui.memory_capture_placeholder" aria-label="Save a memory item" data-i18n-aria-label="ui.memory_capture_placeholder">
+            <button class="memory-submit" type="submit" data-i18n="action.save">Save</button>
+          </form>
+          <p class="memory-status" id="memoryStatus" role="status" hidden></p>
+          <p class="memory-error" id="memoryError" role="alert" hidden></p>
+          <div class="memory-list" id="memoryList" aria-label="Retained memory list" data-i18n-aria-label="a11y.memory_list"></div>
+        </div>
       </aside>
     </div>
   </div>

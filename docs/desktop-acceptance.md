@@ -8,10 +8,10 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
 
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
   [desktop UI direction](desktop-ui-rooms.md)). The shell supports the first-run setup card,
-  chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions, Stop/Retry,
-  the Results shelf, and the session approval chip.
-- Not in this slice, so the related rows are deferred: memory/Skills management panels
-  (B1/B2/C1/C2 below) and MCP configuration/status UI (#112). The backend commands remain.
+  chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions,
+  Stop/Retry, the Results shelf, the Memory drawer, and the session approval chip.
+- Not in this slice, so the related rows are deferred: the Skills management panel
+  (C1/C2 below) and MCP configuration/status UI (#112). The backend commands remain.
 - macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
   is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
   currently fails closed).
@@ -74,14 +74,14 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | A3 | Stop/cancel | Send a prompt and press **Stop** while the working row is visible | "Stopped. Nothing was sent." note; no reply; the composer re-enables; the next send works | Screenshot |
 | A4 | Results shelf | After a turn that used a tool (for example `memory_search`), open **Results**; select the item; close the preview with the button, backdrop, and Escape | Shelf lists real tool outcomes only; the preview shows tool, call id, outcome, summary, and raw body; no fabricated deliverables; focus returns to the trigger | Screenshot |
 | A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; **Full Access** shows no approval card | Screenshot + `settings.json` excerpt |
+| B1 | Memory retained across restart | Open **Memory**, save a fact, quit, relaunch, open **Memory**, and search for it | The saved item is present after restart and scoped to the current agent; **Inspect** shows memory ID, source, and updated time | Screenshots + memory search result |
+| B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
 Deferred rows (not runnable in the Chat first slice; kept for the next UI slice):
 
 | # | Scenario | Why deferred |
 | --- | --- | --- |
-| B1 | Memory retained across restart | No memory management UI in this slice; backend commands/tests remain |
-| B2 | Memory inspect/delete | Same |
 | C1 | Skill loaded on demand via UI timeline | No Skills panel or separate activity timeline; tool outcomes appear in the thread/Results shelf and are covered by host tests |
 | C2 | Skill change detection | Same |
 | D1 | External approval denied | Requires a configured external L2 tool in the UI; none in this slice |
@@ -177,6 +177,21 @@ configured provider.
 - Remaining: A2 against a configured provider, A3/A5 against a configured provider, and the A5
   external-approval subcheck.
 - The temporary profiles were deleted after the probe.
+
+## macOS Memory drawer probe - 2026-12-26 (partial)
+
+This probe used the development echo provider and a temporary clean app-data profile.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: local debug `soma-desktop` with the Memory drawer.
+- **B1 partial pass** - saved `memory-acceptance-1` through **Memory**; after quitting and restarting,
+  searching for the same text returned the item with its fact kind and captured timestamp.
+  **Inspect** showed the memory ID, `desktop` source, and updated time. Agent scoping and cross-agent
+  isolation are covered by host tests rather than this windowed probe.
+- **B2 pass** - **Inspect** succeeded; the first **Delete** click changed the action to **Confirm
+  delete**, the second click removed the item, and the list reported "No retained memory matches."
+  After another restart, the same search still returned no matches.
+- The temporary profile was deleted after the probe.
 
 ## macOS signed-package probe - 2026-12-26
 
