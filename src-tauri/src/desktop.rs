@@ -16,7 +16,7 @@ use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::security::{HttpsEndpoint, PermissionMode, PermissionModeHandle};
 use agent_core::skill::SkillScope;
 use agent_host::{
-    ActionApprover, DesktopHost, HostConfig, HostError, ModelSetup, ReqwestHttpTransport,
+    ActionApprover, DesktopHost, HostConfig, HostError, McpSetup, ModelSetup, ReqwestHttpTransport,
 };
 use agent_infra::credentials::ReqwestCredentialTransport;
 use chrono::{DateTime, Utc};
@@ -425,6 +425,16 @@ fn build_runtime(
     let assembly =
         agent_host::assemble_model(setup, seed.owner, &seed.agent_did, Arc::clone(&seed.clock))?;
     let fell_back = assembly.fell_back_to_development;
+    let mcp_servers = match crate::mcp_config::load(&seed.data_directory) {
+        Ok(servers) => servers,
+        Err(error) => {
+            eprintln!("Soma {error}; MCP servers are disabled for this launch.");
+            Vec::new()
+        }
+    };
+    let policy_document =
+        crate::mcp_config::policy_with_mcp_rules(assembly.policy_document.clone(), &mcp_servers)
+            .map_err(|_| HostError::InvalidConfig)?;
     let reason = Translator::default().translate("approval.system_reason", &[]);
     let confirmation: Arc<dyn UserConfirmation> = Arc::new(TauriApprovalConfirmation::new(
         seed.app.clone(),
@@ -472,7 +482,7 @@ fn build_runtime(
                 directory: seed.project_skills.clone(),
             },
         ],
-        policy_document: assembly.policy_document,
+        policy_document,
         model_destination: assembly.destination,
         instructions: agent_host::DEFAULT_INSTRUCTIONS.to_owned(),
         loop_config: Default::default(),
@@ -480,7 +490,11 @@ fn build_runtime(
         model_credential: assembly.credential,
         wasm_tools: Vec::new(),
         http_transport: Some(Arc::new(ReqwestHttpTransport::new()?)),
-        mcp: Default::default(),
+        mcp: McpSetup {
+            servers: mcp_servers,
+            transport: None,
+            secrets: None,
+        },
     };
     let host = DesktopHost::open(config, assembly.provider, Arc::clone(&seed.clock))?;
     Ok((

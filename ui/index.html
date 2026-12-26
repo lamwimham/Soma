@@ -40,6 +40,9 @@
         <button class="top-btn skills-btn" id="skillsBtn" type="button" aria-expanded="false" aria-label="Skills" data-i18n-aria-label="a11y.skills">
           <span data-i18n="ui.skills.title">Skills</span>
         </button>
+        <button class="top-btn mcp-btn" id="mcpBtn" type="button" aria-expanded="false" aria-label="MCP" data-i18n-aria-label="a11y.mcp">
+          <span data-i18n="ui.mcp.title">MCP</span>
+        </button>
         <button class="top-btn results-btn" id="resultsBtn" type="button" aria-expanded="false" aria-label="Results" data-i18n-aria-label="a11y.results">
           <span data-i18n="ui.results.title">Results</span><span class="count" id="resultsCount">0</span>
         </button>
@@ -137,6 +140,27 @@
           <p class="memory-status" id="skillsStatus" role="status" hidden></p>
           <p class="memory-error" id="skillsError" role="alert" hidden></p>
           <div class="skills-list" id="skillsList" aria-label="Available skills" data-i18n-aria-label="a11y.skill_list"></div>
+        </div>
+      </aside>
+
+      <aside class="side-drawer" id="mcpDrawer" aria-hidden="true" aria-label="MCP" data-i18n-aria-label="a11y.mcp">
+        <div class="drawer-head">
+          <div>
+            <p class="eyebrow" data-i18n="ui.mcp.eyebrow">External capabilities</p>
+            <h2 data-i18n="ui.mcp.title">MCP</h2>
+          </div>
+          <button class="icon-btn" id="mcpClose" type="button" aria-label="Close MCP" data-i18n-aria-label="a11y.close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <p class="drawer-sub" data-i18n="ui.mcp.subtitle">Configured MCP servers and the capabilities they advertise.</p>
+        <div class="drawer-body mcp-body">
+          <p class="mcp-hint" data-i18n="ui.mcp.config_hint">Servers are read from mcp.json in Soma's app-data folder at launch.</p>
+          <div class="skills-toolbar">
+            <button class="skill-refresh" id="mcpRefreshBtn" type="button" data-i18n="ui.mcp.refresh">Refresh</button>
+          </div>
+          <p class="memory-error" id="mcpError" role="alert" hidden></p>
+          <div class="mcp-list" id="mcpList" aria-label="MCP servers" data-i18n-aria-label="a11y.mcp_list"></div>
         </div>
       </aside>
     </div>

@@ -47,6 +47,9 @@
     skillsOpen: false,
     skills: [],
     skillsBusy: false,
+    mcpOpen: false,
+    mcpServers: [],
+    mcpBusy: false,
     sessionUntil: 0,
     sessionTimer: null,
     previewTrigger: null,
@@ -472,6 +475,7 @@
       $('skillsDrawer').classList.remove('open');
       $('skillsDrawer').setAttribute('aria-hidden', 'true');
       $('skillsBtn').setAttribute('aria-expanded', 'false');
+      closeMcpDrawer();
     }
     $('resultsDrawer').classList.toggle('open', state.resultsOpen);
     $('resultsDrawer').setAttribute('aria-hidden', state.resultsOpen ? 'false' : 'true');
@@ -679,6 +683,7 @@
       $('skillsDrawer').classList.remove('open');
       $('skillsDrawer').setAttribute('aria-hidden', 'true');
       $('skillsBtn').setAttribute('aria-expanded', 'false');
+      closeMcpDrawer();
     }
     $('memoryDrawer').classList.toggle('open', state.memoryOpen);
     $('memoryDrawer').setAttribute('aria-hidden', state.memoryOpen ? 'false' : 'true');
@@ -826,6 +831,7 @@
       $('memoryDrawer').classList.remove('open');
       $('memoryDrawer').setAttribute('aria-hidden', 'true');
       $('memoryBtn').setAttribute('aria-expanded', 'false');
+      closeMcpDrawer();
     }
     $('skillsDrawer').classList.toggle('open', state.skillsOpen);
     $('skillsDrawer').setAttribute('aria-hidden', state.skillsOpen ? 'false' : 'true');
@@ -835,6 +841,191 @@
       renderSkillsList();
       loadSkills(false);
       $('skillsClose').focus({ preventScroll: true });
+    }
+  }
+
+  /* ---------- MCP ---------- */
+
+  function closeMcpDrawer() {
+    state.mcpOpen = false;
+    $('mcpDrawer').classList.remove('open');
+    $('mcpDrawer').setAttribute('aria-hidden', 'true');
+    $('mcpBtn').setAttribute('aria-expanded', 'false');
+  }
+
+  function showMcpError(message) {
+    const node = $('mcpError');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function updateMcpBusy() {
+    $('mcpRefreshBtn').disabled = state.mcpBusy;
+    document.querySelectorAll('.mcp-action').forEach((button) => {
+      button.disabled = state.mcpBusy;
+    });
+  }
+
+  function mcpErrorText(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text('ui.mcp.error');
+  }
+
+  function mcpStateLabel(value) {
+    return text(`ui.mcp.state.${value}`, value || '—');
+  }
+
+  function mcpKindLabel(value) {
+    return text(`ui.mcp.kind.${value}`, value || '—');
+  }
+
+  function mcpServerMeta(catalog) {
+    const meta = create('div', 'mcp-meta');
+    const rows = [
+      [
+        text('ui.mcp.server'),
+        `${catalog.server_name || '—'} · ${text('ui.mcp.version')} ${catalog.server_version || '—'}`,
+      ],
+      [text('ui.mcp.transport'), catalog.transport || '—'],
+    ];
+    rows.forEach(([label, value]) => {
+      meta.append(
+        create('span', 'mcp-meta-label', label),
+        create('span', 'mcp-meta-value', value),
+      );
+    });
+    return meta;
+  }
+
+  function mcpCapabilities(catalog) {
+    const capabilities = Array.isArray(catalog.capabilities) ? catalog.capabilities : [];
+    if (!capabilities.length) return create('p', 'mcp-no-caps', text('ui.mcp.no_capabilities'));
+    const section = create('div', 'mcp-capabilities');
+    section.append(create('div', 'mcp-cap-title', text('ui.mcp.capabilities')));
+    capabilities.forEach((capability) => {
+      const row = create('div', 'mcp-capability');
+      row.append(
+        create('span', 'mcp-kind', mcpKindLabel(capability.kind)),
+        create('span', 'mcp-cap-name', capability.name || '—'),
+      );
+      if (capability.description) row.append(create('p', 'mcp-cap-desc', capability.description));
+      section.append(row);
+    });
+    return section;
+  }
+
+  function mcpAction(server) {
+    const actions = create('div', 'mcp-actions');
+    let label = null;
+    let command = null;
+    if (server.state === 'configured') {
+      label = text('ui.mcp.connect');
+      command = 'connect';
+    } else if (server.state === 'ready') {
+      label = text('ui.mcp.disconnect');
+      command = 'disconnect';
+    } else if (server.state === 'needs_auth' || server.state === 'failed') {
+      label = text('ui.mcp.retry');
+      command = 'reconnect';
+    }
+    if (!label || !command) return actions;
+    const button = create('button', 'mcp-action', label);
+    button.type = 'button';
+    button.addEventListener('click', () => changeMcp(server.id, command));
+    actions.append(button);
+    return actions;
+  }
+
+  function renderMcpList() {
+    const list = $('mcpList');
+    list.replaceChildren();
+    if (!state.mcpServers.length) {
+      list.append(create('div', 'memory-empty', text('ui.mcp.empty')));
+      return;
+    }
+    state.mcpServers.forEach((server) => {
+      const article = create('article', 'mcp-item');
+      const head = create('div', 'mcp-item-head');
+      head.append(
+        create('span', 'mcp-name', server.id || '—'),
+        create('span', `mcp-state state-${server.state}`, mcpStateLabel(server.state)),
+      );
+      article.append(head);
+      if (server.catalog) {
+        article.append(mcpServerMeta(server.catalog));
+        article.append(mcpCapabilities(server.catalog));
+      }
+      article.append(mcpAction(server));
+      list.append(article);
+    });
+  }
+
+  async function loadMcp() {
+    if (state.mcpBusy) return;
+    state.mcpBusy = true;
+    updateMcpBusy();
+    showMcpError('');
+    try {
+      const items = await invoke('mcp_servers');
+      state.mcpServers = Array.isArray(items) ? items : [];
+      renderMcpList();
+    } catch (error) {
+      showMcpError(mcpErrorText(error));
+    } finally {
+      state.mcpBusy = false;
+      updateMcpBusy();
+    }
+  }
+
+  async function changeMcp(serverId, action) {
+    if (state.mcpBusy) return;
+    state.mcpBusy = true;
+    updateMcpBusy();
+    showMcpError('');
+    const command =
+      action === 'connect' ? 'mcp_connect' : action === 'disconnect' ? 'mcp_disconnect' : 'mcp_reconnect';
+    try {
+      const items = await invoke(command, { serverId });
+      state.mcpServers = Array.isArray(items) ? items : [];
+      renderMcpList();
+    } catch (error) {
+      showMcpError(mcpErrorText(error));
+      try {
+        const items = await invoke('mcp_servers');
+        state.mcpServers = Array.isArray(items) ? items : [];
+        renderMcpList();
+      } catch (_) {
+        // 状态刷新失败时保留原列表，错误消息已经展示。
+      }
+    } finally {
+      state.mcpBusy = false;
+      updateMcpBusy();
+    }
+  }
+
+  function setMcpOpen(open) {
+    state.mcpOpen = !!open;
+    if (state.mcpOpen) {
+      state.resultsOpen = false;
+      $('resultsDrawer').classList.remove('open');
+      $('resultsDrawer').setAttribute('aria-hidden', 'true');
+      $('resultsBtn').setAttribute('aria-expanded', 'false');
+      state.memoryOpen = false;
+      $('memoryDrawer').classList.remove('open');
+      $('memoryDrawer').setAttribute('aria-hidden', 'true');
+      $('memoryBtn').setAttribute('aria-expanded', 'false');
+      state.skillsOpen = false;
+      $('skillsDrawer').classList.remove('open');
+      $('skillsDrawer').setAttribute('aria-hidden', 'true');
+      $('skillsBtn').setAttribute('aria-expanded', 'false');
+    }
+    $('mcpDrawer').classList.toggle('open', state.mcpOpen);
+    $('mcpDrawer').setAttribute('aria-hidden', state.mcpOpen ? 'false' : 'true');
+    $('mcpBtn').setAttribute('aria-expanded', state.mcpOpen ? 'true' : 'false');
+    if (state.mcpOpen) {
+      renderMcpList();
+      loadMcp();
+      $('mcpClose').focus({ preventScroll: true });
     }
   }
 
@@ -1405,11 +1596,16 @@
     showSkillsError('');
     showSkillsStatus('');
     updateSkillsBusy();
+    state.mcpOpen = false;
+    state.mcpServers = [];
+    state.mcpBusy = false;
+    showMcpError('');
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setResultsOpen(false);
     setMemoryOpen(false);
     setSkillsOpen(false);
+    setMcpOpen(false);
     setBusy(false);
     await renderProvider();
     await loadHistory();
@@ -1457,6 +1653,9 @@
     $('skillsBtn').addEventListener('click', () => setSkillsOpen(!state.skillsOpen));
     $('skillsClose').addEventListener('click', () => setSkillsOpen(false));
     $('skillsRefreshBtn').addEventListener('click', () => loadSkills(true));
+    $('mcpBtn').addEventListener('click', () => setMcpOpen(!state.mcpOpen));
+    $('mcpClose').addEventListener('click', () => setMcpOpen(false));
+    $('mcpRefreshBtn').addEventListener('click', () => loadMcp());
     $('permissionMode').addEventListener('change', async (event) => {
       const mode = event.target.value;
       if (mode === state.permissionMode) return;
@@ -1481,6 +1680,9 @@
       if (event.key !== 'Escape') return;
       if (!$('previewModal').hidden) {
         closePreview();
+      } else if (state.mcpOpen) {
+        setMcpOpen(false);
+        $('mcpBtn').focus({ preventScroll: true });
       } else if (state.skillsOpen) {
         setSkillsOpen(false);
         $('skillsBtn').focus({ preventScroll: true });

@@ -3,6 +3,7 @@ mod approval_ui;
 mod commands;
 mod credential_store;
 mod desktop;
+mod mcp_config;
 mod mobile;
 mod private_file;
 
@@ -32,6 +33,10 @@ pub fn run() {
             commands::list_skills,
             commands::refresh_skills,
             commands::skill_content,
+            commands::mcp_servers,
+            commands::mcp_connect,
+            commands::mcp_disconnect,
+            commands::mcp_reconnect,
             commands::translate,
             commands::dispatches,
             commands::resolve_dispatch,

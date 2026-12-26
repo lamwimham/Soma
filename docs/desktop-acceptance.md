@@ -9,10 +9,10 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
   [desktop UI direction](desktop-ui-rooms.md)). The shell supports the first-run setup card,
   chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions,
-  Stop/Retry, the Results shelf, the Memory drawer, the Skills drawer, and the session approval
-  chip.
-- Not in this slice, so the related rows are deferred: MCP configuration/status UI (#112) and
-  the external-L2 approval rows below. The backend commands remain.
+  Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers, and the session approval chip.
+- MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, and
+  retry them. Editing servers or credentials, capability reads, and the D2/D3/E2 external
+  approval rows below remain deferred.
 - macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
   is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
   currently fails closed).
@@ -83,14 +83,13 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots (debug and packaged build) + host test |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
-Deferred rows (not runnable without an external L2 tool in this slice):
+Rows still awaiting manual OS-presence checks (D2/D3/E2):
 
 | # | Scenario | Why deferred |
 | --- | --- | --- |
-| D1 | External approval denied | Requires a configured external L2 tool in the UI; none in this slice |
-| D2 | External approval once/session chip | Same |
-| D3 | External device verification failure | Same |
-| E2 | External session expiry/revoke | Same |
+| D2 | External approval once/session chip | Requires a successful OS device verification to create a delegation; not run in this probe |
+| D3 | External device verification failure | Requires an OS presence failure or cancel; not run in this probe |
+| E2 | External session expiry/revoke | Requires a successful session delegation; not run in this probe |
 
 ## Evidence to record on #36
 
@@ -146,8 +145,8 @@ This was a follow-up probe after removing OS Keychain access.
   - **A5 partial pass** - the Permissions selector switched among **Read Only**, **Workspace Write**,
     and **Full Access**; the hint updated. The selection survived a restart in `settings.json` as
     `permission_mode`; a prompt sent under **Read Only** received the echo reply. **Read Only**'s
-    workspace-write refusal and **Full Access**'s no-card path remain covered by tests rather than
-    this windowed probe. No Keychain prompt appeared.
+    workspace-write refusal and **Full Access**'s no-card path were covered by later probes rather
+    than this one. No Keychain prompt appeared.
   - **Not run:** A2 (invalid endpoint/offline retry), A3 (Stop/cancel) in the window, A5's
     file/approval subchecks, and a real provider call after local-secret migration.
 - Evidence captured locally: screenshots of the setup card and empty-key validation, permission
@@ -195,9 +194,10 @@ configured provider.
   - **Workspace Write** produced "File written: dev-acceptance.txt write_file" and wrote the file
     with content `dev-ok`.
   - The mode switch updated the selector hint and persisted in `settings.json`. The **Full
-    Access** external-L2 no-card path still requires an external tool and remains deferred.
+    Access** external-L2 no-card path still requires an external tool (later covered by the MCP
+    probe below).
 - The later configured-provider probe covers A2/A3 and the A5 read/write subchecks; the A5
-  **Full Access** external-approval subcheck remains open.
+  **Full Access** external-approval subcheck was later covered by the MCP probe below.
 - The temporary profiles were deleted after the probe.
 
 ## macOS Memory drawer probe - 2026-12-26 (partial)
@@ -260,11 +260,12 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   `real-acceptance.txt` (7 bytes, `real-ok`). Switching to **Read Only** (hint updated;
   `settings.json` recorded `read_only`) and asking for another write produced
   `permission_denied` and no `real-readonly.txt`. The **Full Access** external-L2 no-card path
-  still needs an external tool.
+  was later covered by the MCP probe below.
 - **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
   thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
-- Remaining: the A5 external-approval subcheck, the external-L2 MCP rows, MCP configuration UI,
-  and notarization/stapling. Temporary profiles were deleted after the probe.
+- Remaining: D2/D3/E2, MCP capability reads/credential editing, and notarization/stapling. The
+  A5 external-approval subcheck and D1 were later covered by the MCP probe below; temporary
+  profiles from this probe were deleted.
 
 ## macOS signed-package probe - 2026-12-26
 
@@ -313,13 +314,51 @@ profiles were deleted afterwards.
   not yet streamed. The A2/A3/A5/C1 probes above were recorded before streaming was added; host
   tests cover the shared failure, stop, permission, and Skill loop contracts.
 
+## macOS MCP configuration and external-L2 probe - 2026-12-27
+
+This probe exercised the new desktop MCP drawer and configured stdio server in a temporary clean
+profile. The profile used the same real configured provider (`deepseek-chat`) and a local Python
+stdio echo server; the provider key was copied only into the temporary profile and is not
+recorded in the repository or screenshots. The temporary profile was removed after the probe.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Builds: a debug `soma-desktop` from the MCP feature branch and a rebuilt
+  Developer ID-signed `.app`. The signed app's timestamp is 2026-12-27 04:06:50;
+  `codesign --verify --deep --strict` reports it valid and satisfying its Designated
+  Requirement, `hdiutil verify` passes, and the DMG SHA-256 is
+  `2ce28a48f6894dd42dcdb6caf3af0db13cfe9cc53d059dc85d888340a7d06949`. Notarization/stapling
+  remain open.
+- **MCP drawer pass** - `mcp.json` configured one stdio server (`echo`). The **MCP** drawer
+  listed it as Configured; **Connect** produced Ready with server name `soma-echo-mcp`, version
+  `0.1.0`, transport `stdio`, and one advertised `echo` tool. **Disconnect** cleared the catalog
+  and returned the server to Configured; **Connect** restored Ready and the catalog. The signed
+  app showed the same state and catalog.
+- **A5 Full Access external-L2 pass** - in **Full Access**, a real prompt asked the model to call
+  `mcp_echo_echo`; the provider saw the wire-safe alias and the app received
+  `mcp/echo/echo`. No approval card appeared. The thread showed `Tool completed. mcp/echo/echo`
+  and Results incremented; the debug run's audit contained `policy_decision`, `approval_outcome`,
+  `grant_issued`, `grant_used`, and `execution_outcome` for `mcp.invoke`. The rebuilt signed app
+  repeated the connect and invocation and returned `echo: final-build-mcp`.
+- **D1 pass** - under **Workspace Write**, the next prompt showed the inline L2 card with
+  `mcp.invoke`, resource `mcp/echo`, destination "This device", and the three choices. **Deny**
+  collapsed the card to "Not run — you denied access", the tool line read
+  `Tool failed: permission_denied mcp/echo/echo`, and the turn completed with the denial result.
+  The conversation database recorded `{"kind":"error","code":"permission_denied"}` for that call;
+  its only `mcp.invoke` audit record was `policy_decision` (no approval, grant, or execution
+  records), consistent with fail-closed behavior.
+- **Remaining** - D2/D3/E2 require manual OS presence success/cancel or a session delegation;
+  MCP capability reads, credential/server editing, per-server environment, and a real
+  third-party MCP server are still untested. The debug denial run had no dispatch record, but
+  the probe did not instrument the echo server to prove it received no bytes.
+
 ## Out of scope for this run
 
 - Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
 - Windows Hello approval evidence (a Windows x64 machine is required).
 - `SOMA_APPROVAL_MODE=auto` (development only).
 - Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, and MCP
-  configuration UI (later slices; see [desktop UI direction](desktop-ui-rooms.md)).
+  capability-read/credential/server-editing UI (later slices; see
+  [desktop UI direction](desktop-ui-rooms.md)).
 
 ## After the run
 
