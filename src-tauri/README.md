@@ -70,8 +70,26 @@ cargo build --manifest-path src-tauri/Cargo.toml
 The `Tauri desktop` GitHub workflow runs the locked check on a macOS runner. The root
 workspace checks do not build this crate because `src-tauri` is outside the Cargo
 workspace. Windowed acceptance is tracked in
-[docs/desktop-acceptance.md](../docs/desktop-acceptance.md); it has not yet been executed on
-the real host.
+[docs/desktop-acceptance.md](../docs/desktop-acceptance.md); a partial macOS run is recorded
+there.
+
+## Package (macOS)
+
+The macOS bundle sets `LSMinimumSystemVersion` to `14.0` for the Apple-silicon target. Build a
+local, unsigned package from the repository root:
+
+```sh
+cargo tauri build --no-sign --bundles app,dmg
+```
+
+Artifacts:
+
+- `src-tauri/target/release/bundle/macos/Soma.app`
+- `src-tauri/target/release/bundle/dmg/Soma_0.1.0_aarch64.dmg`
+
+The local package runs for development verification. Production distribution still requires a
+Developer ID Application signature and Apple notarization; those credentials and signing steps
+remain tracked with #36.
 
 ## IPC surface
 
@@ -97,9 +115,9 @@ values. Secrets, raw audit bodies, and approval parameters are never returned.
   assembly. A release host must load a reviewed policy document. The macOS approval adapter
   is compile-verified; Touch ID/locked-device behaviour and signed-host evidence still need
   the platform acceptance run (#24/#30/#36).
-- Interactive approval decisions for external L2 actions are one-shot and fail closed on
+- Interactive approval decisions for approval-gated L2 actions are one-shot and fail closed on
   timeout, cancellation, unknown or late responses, and platform verification failure.
   Revoking a session clears the host's in-memory delegations; signed evidence, grants, and
-  audit records are retained. Model sends and trusted external actions use app-signed evidence
-  and record the same audit path without a user prompt. Data localization/redaction is a
+  audit records are retained. Model sends and Full Access actions use app-signed evidence and
+  record the same audit path without a user prompt. Data localization/redaction is a
   separate follow-up: [data localization and redaction](../docs/backlog/data-localization-and-redaction.md).
