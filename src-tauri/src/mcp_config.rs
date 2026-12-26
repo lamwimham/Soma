@@ -132,7 +132,7 @@ fn bounded_timeout(milliseconds: u64) -> Option<Duration> {
     }
 }
 
-/// 在开发/桌面策略基础上为每个已配置服务器追加最小权限的 `mcp.invoke` 规则。
+/// 在开发/桌面策略基础上为每个已配置服务器追加最小权限的 `mcp.invoke` 与 `mcp.read` 规则。
 ///
 /// HTTP 服务器绑定其 HTTPS 端点；stdio 服务器使用本地目的地。批准路径仍由共享政策、
 /// 交互审批、grant 与审计处理，这里只声明目标可被评估。
@@ -152,15 +152,17 @@ pub(crate) fn policy_with_mcp_rules(
         .and_then(serde_json::Value::as_array_mut)
         .ok_or(())?;
     for server in servers {
-        let mut rule = serde_json::json!({
-            "action_id": "mcp.invoke",
-            "resource": format!("mcp/{}", server.id.as_str()),
-            "max_data_scope": "agent_private",
-        });
-        if let McpTransportConfig::Http { endpoint } = &server.transport {
-            rule["destination"] = serde_json::Value::String(endpoint.as_str().to_owned());
+        for action_id in ["mcp.invoke", "mcp.read"] {
+            let mut rule = serde_json::json!({
+                "action_id": action_id,
+                "resource": format!("mcp/{}", server.id.as_str()),
+                "max_data_scope": "agent_private",
+            });
+            if let McpTransportConfig::Http { endpoint } = &server.transport {
+                rule["destination"] = serde_json::Value::String(endpoint.as_str().to_owned());
+            }
+            rules.push(rule);
         }
-        rules.push(rule);
     }
     serde_json::to_string(&root).map(Some).map_err(|_| ())
 }
@@ -288,14 +290,21 @@ mod tests {
             .unwrap();
         let value: serde_json::Value = serde_json::from_str(&policy).unwrap();
         let rules = value["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 3);
+        assert_eq!(rules.len(), 5);
         assert_eq!(rules[1]["action_id"], "mcp.invoke");
         assert_eq!(rules[1]["resource"], "mcp/local");
         assert!(rules[1].get("destination").is_none());
-        assert_eq!(rules[2]["action_id"], "mcp.invoke");
-        assert_eq!(rules[2]["resource"], "mcp/remote");
-        assert_eq!(rules[2]["destination"], "https://mcp.example/rpc");
+        assert_eq!(rules[2]["action_id"], "mcp.read");
+        assert_eq!(rules[2]["resource"], "mcp/local");
+        assert!(rules[2].get("destination").is_none());
+        assert_eq!(rules[3]["action_id"], "mcp.invoke");
+        assert_eq!(rules[3]["resource"], "mcp/remote");
+        assert_eq!(rules[3]["destination"], "https://mcp.example/rpc");
+        assert_eq!(rules[4]["action_id"], "mcp.read");
+        assert_eq!(rules[4]["resource"], "mcp/remote");
+        assert_eq!(rules[4]["destination"], "https://mcp.example/rpc");
         assert_eq!(rules[1]["max_data_scope"], "agent_private");
+        assert_eq!(rules[2]["max_data_scope"], "agent_private");
         let _ = std::fs::remove_dir_all(directory);
     }
 }

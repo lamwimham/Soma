@@ -59,17 +59,20 @@ results must be recorded before the desktop MVP is declared complete).
 2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
    first-run provider setup, external-L2 approval card + session chip with the **Permissions**
    selector, Results shelf, Memory, Skills, and MCP drawers, and Stop/Retry over the real Tauri
-   IPC. A separate activity timeline and the remaining MCP capability/credential UI (#112) remain
-   open follow-ups, as do the remaining windowed acceptance
+   IPC. A separate activity timeline and the remaining MCP credential/server-editing UI (#112)
+   remain open follow-ups, as do the remaining windowed acceptance
    evidence and the deferred Voice room, deliverables, router/worker sessions, compact window,
    and additional locales recorded in [desktop UI direction](desktop-ui-rooms.md).
 3. MCP configuration/status/capability IPC/UI (#112): the desktop app now reads `mcp.json`,
-   appends per-server `mcp.invoke` policy rules, and shows server state/catalog with
-   Connect/Disconnect/Retry in the MCP drawer. It still cannot edit servers or credentials or read
-   resources/prompts/remote Skills. #40 is closed (#109 merged the `mcp_capability` audit reference
-   and reconnect re-approval test).
+   appends per-server `mcp.invoke` and `mcp.read` policy rules, and shows server state/catalog with
+   Connect/Disconnect/Retry in the MCP drawer. The drawer can lazily read advertised resources,
+   prompts (with JSON arguments), remote Skills, and listed Skill files through host `mcp.read`;
+   the windowed approval probe for these reads is still pending. Server/credential editing,
+   per-server environment, parse-error display, and event-driven refresh are not implemented.
+   #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect re-approval test).
 4. macOS manual acceptance is partially recorded in `docs/desktop-acceptance.md`; a local stdio
-   MCP echo server was exercised with the real provider in debug and signed builds. A real
+   MCP echo server was exercised with the real provider in debug and signed builds for tool
+   invocation, but its capability-read path still requires a windowed approval run. A real
    third-party MCP server has not been exercised yet.
 
 Contract-level M3 implementation is covered by the test suites above; #41 remains open until the

@@ -17,6 +17,10 @@ use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{DesktopHost, HostError};
+use agent_infra::mcp::{
+    McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
+    McpResourceContent, McpResourceItem,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
@@ -93,6 +97,19 @@ const UI_KEYS: &[&str] = &[
     "ui.mcp.transport",
     "ui.mcp.capabilities",
     "ui.mcp.no_capabilities",
+    "ui.mcp.read",
+    "ui.mcp.get_prompt",
+    "ui.mcp.load_skill",
+    "ui.mcp.read_file",
+    "ui.mcp.arguments",
+    "ui.mcp.arguments_invalid",
+    "ui.mcp.no_content",
+    "ui.mcp.binary_item",
+    "ui.mcp.unsupported_item",
+    "ui.mcp.truncated",
+    "ui.mcp.instructions",
+    "ui.mcp.files",
+    "ui.mcp.messages",
     "ui.mcp.state.configured",
     "ui.mcp.state.connecting",
     "ui.mcp.state.ready",
@@ -285,6 +302,70 @@ pub struct McpServerView {
     pub id: String,
     pub state: String,
     pub catalog: Option<McpCatalogView>,
+}
+
+#[derive(Serialize)]
+pub struct McpResourceItemView {
+    pub kind: String,
+    pub uri: Option<String>,
+    pub mime_type: Option<String>,
+    pub text: Option<String>,
+    pub bytes: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct McpResourceView {
+    pub server_id: String,
+    pub uri: String,
+    pub items: Vec<McpResourceItemView>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct McpPromptMessageView {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Serialize)]
+pub struct McpPromptView {
+    pub server_id: String,
+    pub name: String,
+    pub messages: Vec<McpPromptMessageView>,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct McpRemoteSkillFileView {
+    pub path: String,
+    pub digest: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct McpRemoteSkillView {
+    pub server_id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub digest: String,
+    pub files: Vec<McpRemoteSkillFileView>,
+}
+
+#[derive(Serialize)]
+pub struct McpLoadedSkillView {
+    pub skill: McpRemoteSkillView,
+    pub instructions: String,
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct McpSkillFileView {
+    pub server_id: String,
+    pub skill: String,
+    pub path: String,
+    pub digest: Option<String>,
+    pub text: String,
+    pub truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -597,6 +678,76 @@ pub async fn mcp_reconnect(
     Ok(mcp_views(&host))
 }
 
+/// 经 `mcp.read` 授权读取一个已声明的 MCP 资源。
+#[tauri::command]
+pub async fn mcp_read_resource(
+    state: State<'_, AppState>,
+    server_id: String,
+    uri: String,
+) -> Result<McpResourceView, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let host = state.host();
+    let content = host
+        .mcp_read_resource(&state.scope(), Uuid::now_v7(), &id, &uri)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_resource_view(content))
+}
+
+/// 经 `mcp.read` 授权取得一个已声明的 MCP prompt。
+#[tauri::command]
+pub async fn mcp_get_prompt(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+    arguments: Option<serde_json::Value>,
+) -> Result<McpPromptView, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let arguments = arguments.unwrap_or_else(|| serde_json::json!({}));
+    if !arguments.is_object() {
+        return Err(invalid_input(&state));
+    }
+    let host = state.host();
+    let prompt = host
+        .mcp_get_prompt(&state.scope(), Uuid::now_v7(), &id, &name, arguments)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_prompt_view(prompt))
+}
+
+/// 经 `mcp.read` 授权按需加载一个已声明的远端 Skill。
+#[tauri::command]
+pub async fn mcp_load_remote_skill(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+) -> Result<McpLoadedSkillView, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let host = state.host();
+    let skill = host
+        .mcp_load_remote_skill(&state.scope(), Uuid::now_v7(), &id, &name)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_loaded_skill_view(skill))
+}
+
+/// 经 `mcp.read` 授权读取远端 Skill 清单中列出的文件。
+#[tauri::command]
+pub async fn mcp_read_remote_skill_file(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+    path: String,
+) -> Result<McpSkillFileView, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let host = state.host();
+    let file = host
+        .mcp_read_remote_skill_file(&state.scope(), Uuid::now_v7(), &id, &name, &path)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_skill_file_view(file))
+}
+
 /// 仅按调用者指定技能读取正文；目录中的来源校验与摘要比对由宿主完成。
 #[tauri::command]
 pub async fn skill_content(
@@ -779,6 +930,102 @@ fn mcp_views(host: &DesktopHost) -> Vec<McpServerView> {
             catalog: server.catalog.as_ref().map(mcp_catalog_view),
         })
         .collect()
+}
+
+fn mcp_resource_view(content: McpResourceContent) -> McpResourceView {
+    McpResourceView {
+        server_id: content.server_id.to_string(),
+        uri: content.uri,
+        truncated: content.truncated,
+        items: content
+            .items
+            .into_iter()
+            .map(|item| match item {
+                McpResourceItem::Text {
+                    uri,
+                    mime_type,
+                    text,
+                } => McpResourceItemView {
+                    kind: "text".to_owned(),
+                    uri: Some(uri),
+                    mime_type,
+                    text: Some(text),
+                    bytes: None,
+                },
+                McpResourceItem::Binary {
+                    uri,
+                    mime_type,
+                    bytes,
+                } => McpResourceItemView {
+                    kind: "binary".to_owned(),
+                    uri: Some(uri),
+                    mime_type,
+                    text: None,
+                    bytes: Some(bytes),
+                },
+                McpResourceItem::Unsupported => McpResourceItemView {
+                    kind: "unsupported".to_owned(),
+                    uri: None,
+                    mime_type: None,
+                    text: None,
+                    bytes: None,
+                },
+            })
+            .collect(),
+    }
+}
+
+fn mcp_prompt_view(prompt: McpPromptResult) -> McpPromptView {
+    McpPromptView {
+        server_id: prompt.server_id.to_string(),
+        name: prompt.name,
+        truncated: prompt.truncated,
+        messages: prompt
+            .messages
+            .into_iter()
+            .map(|message| McpPromptMessageView {
+                role: message.role,
+                text: message.text,
+            })
+            .collect(),
+    }
+}
+
+fn mcp_remote_skill_view(skill: &McpRemoteSkill) -> McpRemoteSkillView {
+    McpRemoteSkillView {
+        server_id: skill.server_id.to_string(),
+        name: skill.name.clone(),
+        description: skill.description.clone(),
+        version: skill.version.clone(),
+        digest: skill.digest.clone(),
+        files: skill
+            .files
+            .iter()
+            .map(|file| McpRemoteSkillFileView {
+                path: file.path.clone(),
+                digest: file.digest.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn mcp_loaded_skill_view(skill: McpLoadedRemoteSkill) -> McpLoadedSkillView {
+    McpLoadedSkillView {
+        skill: mcp_remote_skill_view(&skill.skill),
+        instructions: skill.instructions,
+        truncated: skill.truncated,
+    }
+}
+
+fn mcp_skill_file_view(file: McpRemoteSkillFileContent) -> McpSkillFileView {
+    McpSkillFileView {
+        server_id: file.server_id.to_string(),
+        skill: file.skill,
+        path: file.path,
+        digest: file.digest,
+        text: file.text,
+        truncated: file.truncated,
+    }
 }
 
 fn mcp_server_id(state: &AppState, value: &str) -> Result<McpServerId, UiError> {
@@ -1148,6 +1395,7 @@ pub async fn resolve_dispatch(
 #[cfg(test)]
 mod dispatch_ipc_tests {
     use super::*;
+    use agent_infra::mcp::{McpPromptMessage, McpRemoteSkillFile};
     use chrono::TimeZone;
 
     fn record(outcome: Option<ToolOutcome>) -> DispatchRecord {
@@ -1198,5 +1446,80 @@ mod dispatch_ipc_tests {
             confirmed.outcome,
             Some(serde_json::json!({"kind": "error", "code": "unknown_outcome"}))
         );
+    }
+
+    #[test]
+    fn maps_mcp_capability_read_views() {
+        let server_id = McpServerId::try_from("echo").unwrap();
+        let resource = mcp_resource_view(McpResourceContent {
+            server_id: server_id.clone(),
+            uri: "doc://guide".to_owned(),
+            items: vec![
+                McpResourceItem::Text {
+                    uri: "doc://guide".to_owned(),
+                    mime_type: Some("text/plain".to_owned()),
+                    text: "hello".to_owned(),
+                },
+                McpResourceItem::Binary {
+                    uri: "doc://blob".to_owned(),
+                    mime_type: None,
+                    bytes: 8,
+                },
+                McpResourceItem::Unsupported,
+            ],
+            truncated: true,
+        });
+        assert_eq!(resource.server_id, "echo");
+        assert!(resource.truncated);
+        assert_eq!(resource.items.len(), 3);
+        assert_eq!(resource.items[0].kind, "text");
+        assert_eq!(resource.items[0].text.as_deref(), Some("hello"));
+        assert_eq!(resource.items[1].kind, "binary");
+        assert_eq!(resource.items[1].bytes, Some(8));
+        assert_eq!(resource.items[2].kind, "unsupported");
+
+        let prompt = mcp_prompt_view(McpPromptResult {
+            server_id: server_id.clone(),
+            name: "summarize".to_owned(),
+            messages: vec![McpPromptMessage {
+                role: "user".to_owned(),
+                text: "topic".to_owned(),
+            }],
+            truncated: false,
+        });
+        assert_eq!(prompt.name, "summarize");
+        assert_eq!(prompt.messages[0].role, "user");
+        assert_eq!(prompt.messages[0].text, "topic");
+
+        let manifest = McpRemoteSkill {
+            server_id: server_id.clone(),
+            name: "notes".to_owned(),
+            description: "Remote notes".to_owned(),
+            version: "1.0.0".to_owned(),
+            digest: "deadbeef".to_owned(),
+            files: vec![McpRemoteSkillFile {
+                path: "guide.md".to_owned(),
+                digest: Some("cafebabe".to_owned()),
+            }],
+        };
+        let loaded = mcp_loaded_skill_view(McpLoadedRemoteSkill {
+            skill: manifest,
+            instructions: "read me".to_owned(),
+            truncated: false,
+        });
+        assert_eq!(loaded.skill.name, "notes");
+        assert_eq!(loaded.instructions, "read me");
+        assert_eq!(loaded.skill.files.len(), 1);
+
+        let file = mcp_skill_file_view(McpRemoteSkillFileContent {
+            server_id,
+            skill: "notes".to_owned(),
+            path: "guide.md".to_owned(),
+            digest: Some("cafebabe".to_owned()),
+            text: "content".to_owned(),
+            truncated: true,
+        });
+        assert_eq!(file.skill, "notes");
+        assert!(file.truncated);
     }
 }

@@ -34,7 +34,9 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 - `memory_search`, `memory_capture`, `memory_inspect`, and `memory_delete` back the **Memory**
   drawer (search, save, inspect, delete). `list_skills`, `refresh_skills`, and `skill_content`
   back the **Skills** drawer (discovery, refresh, on-demand inspection). `mcp_servers`,
-  `mcp_connect`, `mcp_disconnect`, and `mcp_reconnect` back the **MCP** drawer over
+  `mcp_connect`, `mcp_disconnect`, and `mcp_reconnect` back the **MCP** drawer, and
+  `mcp_read_resource`, `mcp_get_prompt`, `mcp_load_remote_skill`, and
+  `mcp_read_remote_skill_file` read advertised capabilities through host `mcp.read` over
   `mcp.json`-configured servers; their policy rules and current limitations are described in
   [MCP lifecycle](mcp-lifecycle.md). `dispatches` and `resolve_dispatch` remain available for
   later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
@@ -47,8 +49,8 @@ The selected direction is **B · Rooms**: a calm, conversation-first shell with 
 surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, editorial inline
 approval cards, and a split first-run setup card. The Chat room is the only room in this slice;
 the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
-router/worker sessions, a compact/separate window, and the full MCP capability-read/credential
-editing UI are deliberately out of this slice. See
+router/worker sessions, a compact/separate window, and the MCP credential/server-editing UI are
+deliberately out of this slice. See
 [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules
@@ -165,10 +167,11 @@ Non-macOS builds fail closed on interactive approval until a native adapter exis
   the committed turn. Each model round resets the transient text. Approval waiting has no
   visible countdown.
 - MCP servers are configured only by editing `mcp.json` and rebuilding/restarting the runtime;
-  the drawer can connect, disconnect, and retry, but it cannot edit servers or credentials, and
-  it cannot read resources, prompts, or remote Skills yet. Per-server `env` and credential
-  references are not supported. The explicit server setup still flows through the shared
-  policy, approval, grant, and audit path.
+  the drawer can connect, disconnect, retry, and read advertised resources, prompts, and remote
+  Skills, but it cannot edit servers or credentials, show `mcp.json` parse errors, or refresh on
+  server-pushed catalog changes. Per-server `env` and credential references are not supported.
+  The explicit server setup still flows through the shared policy, approval, grant, and audit
+  path.
 - `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.
 
 ## Related

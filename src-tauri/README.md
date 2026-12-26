@@ -18,10 +18,11 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   deliverables, router/worker sessions, and a compact/separate window are not in this slice.
 - MCP servers are configured by editing `mcp.json` in app-data (absolute stdio program plus
   args, or an HTTPS endpoint); malformed entries disable MCP for that launch. The desktop appends
-  a minimal `mcp.invoke` policy rule for each configured server. The MCP drawer shows connection
-  state and ready catalogs; editing servers or credentials, per-server environment, and
-  resource/prompt/remote-Skill reads are not implemented. See
-  [MCP lifecycle](../docs/mcp-lifecycle.md) and the
+  minimal `mcp.invoke` and `mcp.read` policy rules for each configured server. The MCP drawer shows
+  connection state and ready catalogs, and reads resources, prompts, remote Skills, and listed
+  Skill files through the host's `mcp.read` path with the normal approval card. Editing servers or
+  credentials, per-server environment, parse-error display, and event-driven refresh are not
+  implemented. See [MCP lifecycle](../docs/mcp-lifecycle.md) and the
   [desktop acceptance runbook](../docs/desktop-acceptance.md).
 - First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
   key. The key goes through the M1 credential boundary into `credentials.json` in app-data
