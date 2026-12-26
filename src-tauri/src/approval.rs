@@ -9,6 +9,7 @@
 //! 无论哪种路径，challenge、绑定校验、grant 签发与审计仍走同一条 M1 路径。
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use agent_app::security::ApprovalService;
@@ -23,7 +24,9 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use uuid::Uuid;
 
-/// 应用级审批签名：应用持有密钥，密钥由系统钥匙串保护；证据只绑定 challenge 字节。
+use crate::private_file;
+
+/// 应用级审批签名：应用持有本地 0600 密钥文件；证据只绑定 challenge 字节。
 pub trait ApprovalSigner: Send + Sync {
     fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, ()>;
     fn verify(&self, bytes: &[u8], evidence: &[u8]) -> bool;
@@ -37,7 +40,7 @@ fn tag(key: &[u8], bytes: &[u8]) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-/// 开发与测试用的固定密钥签名器；生产使用 `KeychainApprovalSigner`。
+/// 测试用的固定密钥签名器；生产使用 `FileApprovalSigner`。
 #[cfg(test)]
 pub struct StaticApprovalSigner {
     key: Vec<u8>,
@@ -63,32 +66,31 @@ impl ApprovalSigner for StaticApprovalSigner {
     }
 }
 
-/// 生产签名器：32 字节密钥保存在系统钥匙串，首次启动生成。
-pub struct KeychainApprovalSigner {
+const APPROVAL_KEY_FILE: &str = "approval-signing-key";
+
+/// 生产签名器：32 字节密钥保存在应用数据目录的 0600 文件，首次启动生成。
+pub struct FileApprovalSigner {
     key: Vec<u8>,
 }
 
-impl KeychainApprovalSigner {
-    pub fn open() -> Result<Self, std::io::Error> {
-        let entry = keyring::Entry::new("com.soma.agent.approval", "challenge-signing-key")
-            .map_err(|_| std::io::Error::other("approval keyring unavailable"))?;
-        let key = match entry.get_password() {
-            Ok(hex) => decode_hex(&hex)
+impl FileApprovalSigner {
+    pub fn open(data_directory: &Path) -> Result<Self, std::io::Error> {
+        let path = data_directory.join(APPROVAL_KEY_FILE);
+        let key = match std::fs::read_to_string(&path) {
+            Ok(hex) => decode_hex(hex.trim())
                 .ok_or_else(|| std::io::Error::other("approval key is malformed"))?,
-            Err(keyring::Error::NoEntry) => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let generated = generate_key();
-                entry
-                    .set_password(&encode_hex(&generated))
-                    .map_err(|_| std::io::Error::other("approval key cannot be stored"))?;
+                private_file::write_private(&path, encode_hex(&generated).as_bytes())?;
                 generated
             }
-            Err(_) => return Err(std::io::Error::other("approval keyring unavailable")),
+            Err(error) => return Err(error),
         };
         Ok(Self { key })
     }
 }
 
-impl ApprovalSigner for KeychainApprovalSigner {
+impl ApprovalSigner for FileApprovalSigner {
     fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, ()> {
         Ok(tag(&self.key, bytes))
     }
@@ -980,5 +982,25 @@ mod signer_tests {
         let mut tampered = evidence.clone();
         tampered[0] ^= 1;
         assert!(!signer.verify(b"approval", &tampered));
+    }
+
+    #[test]
+    fn file_signer_persists_key_and_rejects_changed_bytes() {
+        let directory = std::env::temp_dir().join(format!("soma-approval-key-{}", Uuid::new_v4()));
+        let signer = FileApprovalSigner::open(&directory).unwrap();
+        let evidence = signer.sign(b"approval").unwrap();
+        let reopened = FileApprovalSigner::open(&directory).unwrap();
+        assert!(reopened.verify(b"approval", &evidence));
+        assert!(!reopened.verify(b"changed", &evidence));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(directory.join(APPROVAL_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

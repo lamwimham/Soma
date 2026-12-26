@@ -105,7 +105,7 @@ persists it in `settings.json` as `permission_mode`. Full Access shows no approv
   that TTL. This mode is for development and windowed acceptance runs.
 - Non-macOS targets fail closed (`UnsupportedConfirmation`) for interactive approvals until a
   native presence adapter exists; model sends and Full Access auto-approval still work.
-- Touch ID/locked-device behaviour, real keychain prompts, and the signed-host acceptance
+- Touch ID/locked-device behaviour, OS presence prompts, and the signed-host acceptance
   evidence remain tracked in #24/#30/#36 and the runbook in
   [desktop acceptance](desktop-acceptance.md). The approval wait has no visible countdown in the
   card.

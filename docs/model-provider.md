@@ -57,8 +57,9 @@ See [desktop approval experience](desktop-approval-ux.md).
 ## Remaining integration (#36)
 
 1. ~~Replace `StaticCredentialStore` with the platform secret store.~~ The desktop host now
-   uses a `KeyringCredentialStore` (macOS Keychain / Windows Credential Manager); the
-   in-process store remains only for tests and development examples.
+   uses `LocalCredentialStore` with a 0600 app-data file; the OS Keychain and in-process store
+   are not used for desktop credentials. The in-process store remains only for tests and
+   development examples.
 2. Use the platform approval adapter for interactive external-L2 actions; user-initiated model
    sends are auto-approved by the desktop with app-key evidence (no card or OS prompt).
 3. Record the configured-provider and approval acceptance evidence against the #36
@@ -99,8 +100,8 @@ configuration and supplies platform adapters:
   configured destination; the credential proxy (`HostCredentialBoundary`) is built in the host.
 - If a configured endpoint has no usable credential, `ModelAssembly::fell_back_to_development`
   reports the explicit fallback to the development provider instead of silently failing.
-- `DEFAULT_INSTRUCTIONS` now lives in the host. The shell keeps keychain/approval platform
-  adapters and passes `ModelAssembly` fields into `HostConfig`.
+- `DEFAULT_INSTRUCTIONS` now lives in the host. The shell keeps local credential and approval
+  platform adapters and passes `ModelAssembly` fields into `HostConfig`.
 
 `CredentialCatalog` gains a `register` method (default unavailable) and `CredentialSecretStore`
 gains optional `store_secret`/`load_secret` methods so platform adapters can expose provisioning

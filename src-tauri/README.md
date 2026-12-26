@@ -16,13 +16,17 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   MCP configuration UI, a Voice room, deliverables, router/worker sessions, and a
   compact/separate window are not in this slice.
 - First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
-  key. The key goes through the M1 credential boundary into the system keyring (macOS
-  Keychain / Windows Credential Manager); non-secret fields are written atomically to
-  `provider.json` in app-data. The key is never written to disk, chat, Results, or logs.
+  key. The key goes through the M1 credential boundary into `credentials.json` in app-data
+  (0600 permissions on Unix); non-secret fields are written atomically to `provider.json`.
+  The key is never written to `provider.json`, chat, Results, logs, or audit.
 - Environment configuration still works: `SOMA_MODEL_ENDPOINT` plus `SOMA_MODEL_API_KEY`,
   optional `SOMA_MODEL_NAME` and `SOMA_MODEL_PROVIDER`. `SOMA_MODEL_API_KEY` provisions the
-  keyring entry; later runs need only the endpoint. Without a usable model the development
-  echo provider is used; the UI marks it `development only` and never shows it as configured.
+  local credential file; later runs need only the endpoint. Without a usable model the
+  development echo provider is used; the UI marks it `development only` and never shows it as
+  configured.
+- Soma no longer calls macOS Keychain or Windows Credential Manager. Existing Keychain items
+  are not read or migrated; a saved `provider.json` with no matching local credential opens
+  first-run setup and requires the API key to be entered again.
 - The **Permissions** selector offers the three DeepSeek Harness-style modes and persists
   `permission_mode` in `settings.json`. Old `external_tools_trusted` settings migrate
   (`true` -> **Full Access**, `false`/absent -> **Workspace Write**):
@@ -39,9 +43,9 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   English catalog via `bootstrap` and `translate`; error messages use stable codes and
   catalog keys, never raw internal text. Model output, tool bodies, and user text are
   inserted as text, not HTML.
-- Data is stored under the platform app-data directory: `provider.json`, `settings.json`,
-  `conversation.sqlite`, `audit.sqlite`, `grants.sqlite`, and the `skills/user` and
-  `skills/project` roots.
+- Data is stored under the platform app-data directory: `provider.json`, `credentials.json`,
+  `approval-signing-key`, `settings.json`, `conversation.sqlite`, `audit.sqlite`,
+  `grants.sqlite`, and the `skills/user` and `skills/project` roots.
 
 ## Run
 
@@ -109,6 +113,9 @@ values. Secrets, raw audit bodies, and approval parameters are never returned.
 
 - The capability grants `core:default` and `core:event:default` only; no shell, filesystem,
   dialog, or network plugin is installed.
+- Provider API keys and the approval HMAC key are local app-data files (`credentials.json`
+  and `approval-signing-key`, 0600 on Unix). Soma does not use OS Keychain/Credential Manager
+  or request those OS authorization prompts.
 - The window loads local assets with a restrictive CSP; `withGlobalTauri` exposes only the
   IPC and event APIs the static UI uses.
 - `crates/host/src/dev-policy.json` is the development policy fixture used by the host model

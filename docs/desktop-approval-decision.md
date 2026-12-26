@@ -31,13 +31,14 @@ verified on both launch platforms.
 
 ## Decision
 
-Use **option B for M1**: a platform-protected, device-bound signing key that requires user
-verification, signing the exact approval challenge, with one `ApprovalVerifier` adapter per OS.
+Use **option B for M1**: a device-local signing key that requires user verification, signing
+the exact approval challenge, with one `ApprovalVerifier` adapter per OS.
 
-- macOS: a P-256 key in the Secure Enclave (or, where unavailable, a Keychain item with user
-  presence access control) signs the challenge. `LocalAuthentication` can gate the use.
-- Windows: a Windows Hello-protected key created through `KeyCredentialManager` (or an equivalent
-  TPM-backed CNG key) signs the challenge after Hello verification.
+- As built (2026-12-26): macOS uses a 32-byte HMAC key in a local 0600 app-data file, and
+  `LocalAuthentication` gates the interactive approval. Soma does not use Keychain, Secure
+  Enclave, or Windows Credential Manager, and does not request their authorization prompts.
+- Windows: a Windows Hello-presence adapter through `KeyCredentialManager` or an equivalent
+  TPM-backed key is not implemented; interactive approval fails closed until it lands.
 
 Reasons:
 
@@ -73,9 +74,9 @@ process, and is cleared on restart.
 | Item | macOS | Windows |
 | --- | --- | --- |
 | User verification | Touch ID / Apple Watch via `LocalAuthentication` | Windows Hello |
-| Key protection | Secure Enclave (preferred) or Keychain access control | TPM-backed key, Hello-protected |
-| Signing prerequisites | Developer ID Application identity, notarization, keychain access group entitlement | Signed executable or MSIX identity; code-signing certificate |
-| Unsigned development | Keychain + `LocalAuthentication` prompt can validate the flow; Secure Enclave behavior is not formally validated | Hello prompt can be exercised, but packaged/signed behavior differs |
+| Key protection | Local 0600 app-data HMAC key (no OS keychain) | Not implemented; fail closed |
+| Signing prerequisites | Developer ID Application identity and notarization for signed evidence | Signed executable or MSIX identity; code-signing certificate |
+| Unsigned development | Local file key + `LocalAuthentication` prompt can validate the flow | Hello prompt can be exercised, but packaged/signed behavior differs |
 | Locked or unavailable device | Verification fails closed | Verification fails closed |
 | Recovery | Device-bound; re-enrollment is a host user action | Device-bound; re-enrollment is a host user action |
 
@@ -86,14 +87,14 @@ platform support. Only the signed hosts satisfy #24.
 ## Verification plan (local first, signed last)
 
 1. **Local development spike (no signing required)**
-   - macOS: sign the challenge with a Keychain key gated by `LocalAuthentication`; record
-     success, cancel, locked session, and changed-challenge rejection.
+   - macOS: sign the challenge with the local file HMAC key gated by `LocalAuthentication`;
+     record success, cancel, locked session, and changed-challenge rejection.
    - Windows (development machine or VM): exercise the Hello prompt and challenge signing
      without claiming packaged behavior.
    - Keep the headless fake verifier separate; label this evidence as local.
 2. **Signed verification (#24, final delivery phase)**
-   - macOS 14+ Apple silicon: signed and notarized host, Secure Enclave key, evidence of success,
-     cancellation, locked device, changed challenge rejection.
+   - macOS 14+ Apple silicon: signed and notarized host, local file HMAC key + `LocalAuthentication`,
+     evidence of success, cancellation, locked device, changed challenge rejection.
    - Windows 11 x64: signed host, Hello-protected key, the same evidence.
    - Record OS versions, architecture, signing context, and the verifier integration decision.
 3. **Update the [M1 acceptance matrix](m1-acceptance.md)** with the signed evidence and close
@@ -101,22 +102,22 @@ platform support. Only the signed hosts satisfy #24.
 
 ## Signing and release inputs needed later
 
-- Apple: Developer ID Application certificate, notarization credentials, Team ID, and the
-  keychain access group entitlement for the app.
+- Apple: Developer ID Application certificate, notarization credentials, and Team ID.
 - Windows: code-signing certificate or MSIX identity, and a Windows 11 x64 machine or runner.
 - CI: secrets for signing are not required for the local spike; they are required only for the
   final signed evidence.
 
 ## M2 handoff
 
-The desktop composition root (#36) supplies the `ApprovalVerifier`. Until the platform adapter
-lands, #36 uses the development verifier and must not present the flow as platform-verified. The
-kernel, gateway, grant store, and audit contracts do not change when the adapter is swapped.
+The desktop composition root (#36) supplies the `ApprovalVerifier`. The macOS host wires the
+local file signer and `LocalAuthentication`; Windows remains fail-closed. #36 must not present
+platform approval as signed-host verified until the acceptance evidence exists. The kernel,
+gateway, grant store, and audit contracts do not change when the adapter is swapped.
 
 ## Open questions
 
-- Whether Secure Enclave keys can be created under the chosen development signing setup before
-  the notarized build exists.
+- Whether to reintroduce OS-held keys later; the current iteration intentionally removed
+  Keychain authorization and uses a local 0600 HMAC key.
 - Whether the Windows host requires MSIX packaging for the chosen Hello API path.
 - Enrollment, re-enrollment, and device-loss recovery UX (M4 owns cross-device recovery).
 - Whether passkey becomes the preferred M4 approval path once device pairing exists.
@@ -125,9 +126,10 @@ kernel, gateway, grant store, and audit contracts do not change when the adapter
 Agreed after M1 review: M1 does not require a Developer ID/notarized or Authenticode-signed build for
 harness evidence. The approved mechanism is:
 
-- **Approval signature**: the app owns a 32-byte HMAC key stored in the platform keychain
-  (`com.soma.agent.approval` / `challenge-signing-key`). Each approval signs the version 2 challenge
-  signing bytes; the verifier recomputes and compares in constant time.
+- **Approval signature**: the app owns a 32-byte HMAC key stored in the app-data file
+  `approval-signing-key` (0600 permissions on Unix). Each approval signs the version 2 challenge
+  signing bytes; the verifier recomputes and compares in constant time. Soma does not read or
+  write Keychain items for this key.
 - **User presence**: signing/verification still requires the OS-backed confirmation
   (LocalAuthentication `DeviceOwnerAuthentication` on macOS; Windows Hello when the Windows adapter
   lands). Cancellation, locked-device, or unavailable verification fails closed before any grant.
@@ -137,10 +139,9 @@ harness evidence. The approved mechanism is:
   mechanism was actually exercised.
 
 Consequences: the approval guarantee is "app key + OS user presence", not an OS-held signing
-credential. Any process running as the user cannot forge evidence without the keychain item, but a
-malicious same-user process with keychain access could; L3 actions must keep requiring explicit
-trusted-device interaction. Windows support remains unverified until the adapter and platform
-evidence exist.
+credential. A malicious same-user process with access to the app-data files could read the
+local key; L3 actions must keep requiring explicit trusted-device interaction. Windows support
+remains unverified until the adapter and platform evidence exist.
 
 
 ## UX amendment

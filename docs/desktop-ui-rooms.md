@@ -51,18 +51,18 @@ and styles (`style-src` also allows inline styles for script-driven presentation
 
 - `bootstrap.provider.mode == "unconfigured"` opens the split setup card instead of the app.
 - Fields: provider (`deepseek`), HTTPS endpoint, model, and API key. The key is sent only over
-  IPC; it is stored in the OS keyring (macOS Keychain / Windows Credential Manager) and never
-  written to `provider.json`, chat, Results, or logs. Non-secret fields are written atomically
-  to `provider.json` after the new host is assembled.
+  IPC; it is stored in `credentials.json` (0600 permissions on Unix) and never written to
+  `provider.json`, chat, Results, or logs. Non-secret fields are written atomically
+  to `provider.json` after the new host is assembled. Soma no longer uses the OS keychain.
 - **Connect & continue** calls `configure_provider`. Empty key shows the catalog key hint;
   invalid endpoint/model/setup failures keep the user on the card with `ui.setup.error_connect`.
 - **Use local echo provider** calls `use_development_provider`. It is runtime-only, is marked
   `development only` in the card and top bar, and does not overwrite saved configuration.
 - Startup precedence stays: `SOMA_MODEL_ENDPOINT` environment first, then `provider.json`, then
   unconfigured setup. Environment without a usable key falls back to the development echo
-  provider (status `development`); a saved configuration whose key cannot be unlocked from the
-  keyring falls back to the unconfigured setup. Existing environment-based workflows keep
-  working.
+  provider (status `development`); a saved configuration whose credential is missing from
+  `credentials.json` falls back to the unconfigured setup. Legacy Keychain credentials are not
+  imported; the user re-enters the API key. Existing environment-based workflows keep working.
 - Changing the provider replaces the desktop runtime only when no turn is active.
 
 ### Inline approval
@@ -147,7 +147,7 @@ New or extended Tauri commands:
 | Command | Arguments | Result |
 | --- | --- | --- |
 | `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }` where `mode` is `configured`, `development`, or `unconfigured`, and `permission_mode` (`read_only`, `workspace_write`, or `full_access`). |
-| `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the keyring, non-secrets in `provider.json`, then replaces the runtime. |
+| `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
 | `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode, revokes approval sessions, and returns `Ok(())`; rejected while a turn is active. |
 | `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
@@ -196,9 +196,9 @@ installed.
   answer, denied receipt + Try again, offline error + retry, Stop, session chip + reuse +
   revoke, echo provider, Results shelf, and result preview. No console errors or horizontal
   overflow were reported.
-- Not yet verified on the real windowed host: OS confirmation and keychain prompts, real
-  provider calls, event ordering in the packaged app, and platform acceptance rows. Those
-  remain in `docs/desktop-acceptance.md` and #24/#30/#36.
+- Not yet verified on the real windowed host: OS presence prompts, real provider calls, event
+  ordering in the packaged app, and platform acceptance rows. Those remain in
+  `docs/desktop-acceptance.md` and #24/#30/#36.
 
 ## Related
 

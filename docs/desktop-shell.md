@@ -61,10 +61,10 @@ source in the script.
 
 The first-run card collects provider id (currently `deepseek`), HTTPS endpoint, model, and API
 key. `configure_provider` validates the input, assembles the new host runtime, stores the key
-through the M1 credential boundary in the system keyring (macOS Keychain / Windows Credential
-Manager), writes only non-secret fields atomically to `provider.json` in the app-data
-directory, and replaces the runtime when no turn is active. A key is never written to
-`provider.json`, chat, Results, logs, or audit. The local echo provider is development-only,
+through the M1 credential boundary in `credentials.json` in the app-data directory (0600
+permissions on Unix), writes only non-secret fields atomically to `provider.json`, and replaces
+the runtime when no turn is active. A key is never written to `provider.json`, chat, Results,
+logs, or audit. Soma does not use the OS keychain. The local echo provider is development-only,
 does not write `provider.json`, and is marked as such in the UI.
 
 Startup precedence:
@@ -73,16 +73,17 @@ Startup precedence:
    `SOMA_MODEL_API_KEY`) keeps the previous environment-driven workflow. If the endpoint is
    set but no usable key is available, the process uses the development echo provider and
    logs a warning; the UI status is `development`.
-2. Otherwise a valid `provider.json` is loaded and its key is read from the keyring. If the key
-   cannot be unlocked, the host falls back to the development echo provider but reports
-   `unconfigured`, so the UI opens first-run setup.
+2. Otherwise a valid `provider.json` is loaded and its credential is read from
+   `credentials.json`. If the local credential entry is missing, the host falls back to the
+   development echo provider but reports `unconfigured`, so the UI opens first-run setup.
 3. With neither source, the host is ready but reports `unconfigured`; the UI opens first-run
    setup and `send_message` refuses with `setup_required` until a provider is configured or
    the echo provider is explicitly chosen.
 
 The catalog of credential scopes is reconstructed in memory at startup from the configured
-provider and endpoint. A changed provider/endpoint derives a new keyring entry; the old entry
-is not deleted automatically.
+provider and endpoint. A changed provider/endpoint derives a new local credential entry; the
+old entry is not deleted automatically. Legacy OS keychain entries are not read or migrated;
+an existing provider without a local credential requires the API key to be entered again.
 
 ## Approval
 

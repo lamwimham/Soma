@@ -27,8 +27,8 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   **Workspace Write**, and **Full Access**. The mode is stored in `settings.json` as
   `permission_mode`; **Full Access** removes approval prompts.
 - Use a throwaway app-data directory when possible, or back up/remove `provider.json`,
-  `settings.json`, and the keyring entry before testing first run. Record the platform, app
-  version, and permission mode.
+  `credentials.json`, `approval-signing-key`, and `settings.json` before testing first run.
+  Record the platform, app version, and permission mode.
 
 If `SOMA_MODEL_ENDPOINT` is set, the first-run card is skipped and the environment path is
 used. To exercise the setup card, launch without the `SOMA_MODEL_*` environment variables and
@@ -111,6 +111,32 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
   conversation rows 45-47, and the audit records above. No API key is recorded.
 - This does not close #36; packaging, the remaining runnable rows, signed M1 evidence, and the
   deferred UI slices remain open.
+
+## macOS local-secret and permission-mode probe - 2026-12-26 (partial)
+
+This was a follow-up probe after removing OS Keychain access.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: local debug `soma-desktop` from the local-secret-storage iteration; workspace version `0.1.0`.
+- Provider: local echo provider (`SOMA_MODEL_ENDPOINT` without an API key) for the mode and restart
+  checks; a temporary clean app-data profile for the first-run checks.
+- Results:
+  - **A0 partial pass** - a clean-profile launch opened first-run setup with no Keychain prompt;
+    submitting an empty key showed the catalog key hint. A key submission completed setup, showed
+    `deepseek-chat · ready`, wrote `credentials.json` (0600) with no secret in `provider.json`, and
+    the setup note now says the key is stored locally in a restricted file. The temporary profile was
+    deleted after the probe; log scanning and a real-provider connection test remain open.
+  - **A5 partial pass** - the Permissions selector switched among **Read Only**, **Workspace Write**,
+    and **Full Access**; the hint updated. The selection survived a restart in `settings.json` as
+    `permission_mode`; a prompt sent under **Read Only** received the echo reply. **Read Only**'s
+    workspace-write refusal and **Full Access**'s no-card path remain covered by tests rather than
+    this windowed probe. No Keychain prompt appeared.
+  - **Not run:** A2 (invalid endpoint/offline retry), A3 (Stop/cancel) in the window, A5's
+    file/approval subchecks, and a real provider call after local-secret migration.
+- Evidence captured locally: screenshots of the setup card and empty-key validation, permission
+  mode selection and restart, and the mode hints; `settings.json`, `provider.json` (no key), and
+  `credentials.json` (0600) excerpts without secrets.
+- This does not close #36.
 
 ## Out of scope for this run
 

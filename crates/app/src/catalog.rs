@@ -394,7 +394,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.setup.key_placeholder", "sk-…"),
     (
         "ui.setup.note",
-        "Your key is stored in the system keychain. It never appears in chat, results, or audit.",
+        "Your key is stored locally in a restricted file. It never appears in chat, results, or audit.",
     ),
     ("ui.setup.connect", "Connect & continue"),
     ("ui.setup.connecting", "Connecting…"),

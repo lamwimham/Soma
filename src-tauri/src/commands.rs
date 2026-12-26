@@ -420,7 +420,7 @@ pub fn translate(
     state.translator.translate(&key, &arguments)
 }
 
-/// 首启配置：验证模型配置、写入钥匙串/非秘密配置并替换运行时。
+/// 首启配置：验证模型配置、写入本地凭据/非秘密配置并替换运行时。
 #[tauri::command(rename_all = "snake_case")]
 pub async fn configure_provider(
     state: State<'_, AppState>,

@@ -17,11 +17,11 @@ remaining gaps before it can be declared complete.
   change, `mcp_capability` audit reference events carrying server origin/version without URLs,
   headers or content.
 - Desktop approval for approval-gated L2 actions: platform confirmation on macOS with
-  keychain-backed HMAC challenge signing; other platforms fail closed until a native adapter
-  exists. The app-bar **Permissions** mode modeled on DeepSeek Harness controls the remaining
-  L2 actions: **Read Only** and **Workspace Write** prompt, while **Full Access** auto-approves
-  without a card or OS presence; user-initiated model sends are always auto-approved. Evidence
-  for signing/platform checks is tracked with #24/#30/#36.
+  local 0600 file-backed HMAC challenge signing; other platforms fail closed until a native
+  adapter exists. The app-bar **Permissions** mode modeled on DeepSeek Harness controls the
+  remaining L2 actions: **Read Only** and **Workspace Write** prompt, while **Full Access**
+  auto-approves without a card or OS presence; user-initiated model sends are always
+  auto-approved. Evidence for signing/platform checks is tracked with #24/#30/#36.
 
 ## Acceptance evidence
 

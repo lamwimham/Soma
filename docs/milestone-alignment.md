@@ -38,7 +38,7 @@ MVP**; M4+ is out of scope until M3 exit criteria are met.
 | Desktop MVP requirement (`desktop-mvp.md`) | Issues | State |
 | --- | --- | --- |
 | M1: exact-action policy, approval, grants, credentials out of UI/logs/audit | #27–#30 (closed code work), #24/#30 evidence | Code verified by tests; platform evidence pending |
-| M2: configure provider, conversation persists/restores, provider unavailable keeps input for retry | #36, #115 | First-run provider setup (keyring + `provider.json`), chat thread, error/retry, and Stop are implemented in `ui/` + `src-tauri`; environment path preserved. Windowed acceptance pending |
+| M2: configure provider, conversation persists/restores, provider unavailable keeps input for retry | #36, #115 | First-run provider setup (local 0600 credential file + `provider.json`), chat thread, error/retry, and Stop are implemented in `ui/` + `src-tauri`; environment path preserved. Windowed acceptance pending |
 | M2: confirmed memory retained, scoped, inspect/delete, cross-agent isolation | #36, #115 | Host/infra tests exist; memory management UI is deferred from the Chat first slice (backend `memory_*` commands remain) |
 | M2: Skill summaries, on-demand `load_skill`, path containment, unrelated task does not load body | #36, #115 | Host/app tests exist; Skill management UI is deferred; tool outcomes from the loop appear in the conversation/Results shelf. Remote MCP Skills are source-labelled content (host API, not a model tool) |
 | M2: built-in tool loop, unknown/malformed/over-budget fail closed, cancellation bounded | #36, #41 | Test-verified (app/host/infra); Stop/cancel is wired in the UI |
@@ -78,8 +78,8 @@ MVP**; M4+ is out of scope until M3 exit criteria are met.
   daemon or listening socket ships with the desktop MVP. Pulling it forward requires a new ADR
   under ADR-0001's revisit rule.
 - OAuth connector flows and connector marketplace: current MCP authentication is an explicit
-  credential reference (platform keyring + bearer header, 401/403 → `needs_auth`); OAuth is not
-  part of M3 acceptance.
+  credential reference (host credential store + bearer header, 401/403 → `needs_auth`); OAuth
+  is not part of M3 acceptance.
 - Remote MCP Skills as an executable tool: they remain source-labelled content read through
   `mcp.read`; they do not gain tool authority or enter `ToolRegistry`.
 
