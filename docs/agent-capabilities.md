@@ -37,7 +37,7 @@ Model provider -- final text --> conversation response
                                          +--> continue bounded model loop
 ```
 
-`agent-core` owns portable memory, Skill reference, and tool-call types with the ports required by use cases. `agent-app` owns the built-in capability catalog, `ContextManager`, and the bounded provider/tool/result loop. `ContextManager` composes each request's system prompt from host instructions, the effective tool list, and optional Skill summaries, and applies the history and byte budgets without granting authority. `agent-infra` implements SQLite, search, model protocols, MCP connections and runtime adapters. Tauri owns the platform UI and composition root. The plugin SDK describes installable extension manifests. It does not define Skill semantics or the model's generic tool-call format. [Workspace architecture](architecture.md)
+`agent-core` owns portable memory, Skill reference, and tool-call types with the ports required by use cases. `agent-app` owns the built-in capability catalog, `ContextManager`, and the bounded provider/tool/result loop. `ContextManager` composes each request's system prompt from host instructions, a short tool-use policy, and optional Skill summaries; the effective tool schemas travel in `ModelRequest.tools`. It applies the history and byte budgets without granting authority. `agent-infra` implements SQLite, search, model protocols, MCP connections and runtime adapters. Tauri owns the platform UI and composition root. The plugin SDK describes installable extension manifests. It does not define Skill semantics or the model's generic tool-call format. [Workspace architecture](architecture.md)
 
 ## Memory
 

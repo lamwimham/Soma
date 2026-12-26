@@ -1800,7 +1800,8 @@ async fn write_file_creates_a_file_inside_the_configured_workspace() {
         .any(|tool| tool.name == "write_file"));
     let system = &requests.requests()[0].messages[0];
     assert_eq!(system.role, ModelRole::System);
-    assert!(system.text.contains("- write_file:"));
+    assert!(system.text.contains("define your current capabilities"));
+    assert!(!system.text.contains("- write_file:"));
     let record = outcome
         .tool_calls
         .iter()

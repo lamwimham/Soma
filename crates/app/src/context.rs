@@ -1,4 +1,4 @@
-//! 上下文管理：统一组装 system prompt、对话历史与工具清单，并按确定性预算裁剪。
+//! 上下文管理：统一组装 system prompt、对话历史与工具定义，并按确定性预算裁剪。
 //!
 //! 上下文只决定模型看到什么，不承担授权。工具调用是否允许仍由宿主策略、审批和审计决定。
 
@@ -128,7 +128,11 @@ fn build_plan(
             messages: expand_message(message),
         })
         .collect::<Vec<_>>();
-    let capability_block = capability_block(&tools);
+    let tool_policy = if tools.is_empty() {
+        ""
+    } else {
+        TOOL_USE_POLICY
+    };
     let skill_block = skill_summary_block(skills);
     let mut include_skills = true;
     let mut dropped = 0u32;
@@ -136,7 +140,7 @@ fn build_plan(
     loop {
         let request = assemble_request(
             instructions,
-            &capability_block,
+            tool_policy,
             include_skills.then_some(skill_block.as_str()),
             &groups,
             &tools,
@@ -175,12 +179,12 @@ fn removable_group_index(groups: &[Group], input_message_id: i64) -> Option<usiz
 
 fn assemble_request(
     instructions: &str,
-    capability_block: &str,
+    tool_policy: &str,
     skill_block: Option<&str>,
     groups: &[Group],
     tools: &[ModelToolDefinition],
 ) -> ModelRequest {
-    let system = system_prompt(instructions, capability_block, skill_block);
+    let system = system_prompt(instructions, tool_policy, skill_block);
     let mut messages = Vec::new();
     if !system.is_empty() {
         messages.push(text_message(ModelRole::System, system));
@@ -194,17 +198,16 @@ fn assemble_request(
     }
 }
 
-/// system prompt 按固定顺序拼接：宿主 instructions、当前工具清单、Skill 摘要。
+/// system prompt 按固定顺序拼接：宿主 instructions、通用工具使用策略、Skill 摘要。
 ///
-/// 工具清单从本轮实际发送的 `ModelRequest.tools` 派生，避免模型仅凭历史对话判断自身能力。
-/// 这里只列名称和描述；完整 schema 仍以 `tools` 字段为准。
-fn system_prompt(instructions: &str, capability_block: &str, skill_block: Option<&str>) -> String {
+/// 具体工具声明只通过 `ModelRequest.tools` 发送；这里不重复工具名称、描述或 schema。
+fn system_prompt(instructions: &str, tool_policy: &str, skill_block: Option<&str>) -> String {
     let mut sections = Vec::new();
     if !instructions.trim().is_empty() {
         sections.push(instructions);
     }
-    if !capability_block.is_empty() {
-        sections.push(capability_block);
+    if !tool_policy.is_empty() {
+        sections.push(tool_policy);
     }
     if let Some(block) = skill_block.filter(|block| !block.is_empty()) {
         sections.push(block);
@@ -212,20 +215,12 @@ fn system_prompt(instructions: &str, capability_block: &str, skill_block: Option
     sections.join("\n\n")
 }
 
-/// 当前可用工具清单。Skill 摘要可被预算裁掉，但权威工具清单不随历史裁剪消失。
-fn capability_block(tools: &[ModelToolDefinition]) -> String {
-    if tools.is_empty() {
-        return String::new();
-    }
-    let mut block = String::from("Available tools for this turn:\n");
-    for tool in tools {
-        block.push_str(&format!("- {}: {}\n", tool.name, tool.description.trim()));
-    }
-    block.push_str(
-        "This tool list is authoritative for this turn; do not claim capabilities outside it.",
-    );
-    block
-}
+/// 当前请求提供工具时加入的简短行为规范。
+///
+/// 工具清单本身是接口字段 `tools`，这里只说明应以本轮工具为准，不重复具体能力列表。
+const TOOL_USE_POLICY: &str = "Use the tools supplied in this request for actions they support. \
+The tools available in this request define your current capabilities; do not infer them from \
+earlier messages.";
 
 /// 历史中的一轮展开为可校验的原子组：assistant 调用后紧跟配对结果。
 fn expand_message(message: &ConversationMessage) -> Vec<ModelMessage> {
@@ -357,7 +352,8 @@ mod tests {
         assert!(plan.dropped_segments >= 1);
         assert_eq!(plan.request.messages[0].role, ModelRole::System);
         assert!(plan.request.messages[0].text.contains(instructions));
-        assert!(plan.request.messages[0].text.contains("memory_search"));
+        assert!(plan.request.messages[0].text.contains(TOOL_USE_POLICY));
+        assert!(!plan.request.messages[0].text.contains("memory_search"));
         assert!(plan
             .request
             .messages
@@ -423,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_lists_tools_without_duplicating_schemas() {
+    fn system_prompt_states_tool_policy_without_duplicating_tool_definitions() {
         let tools = vec![ModelToolDefinition {
             name: "write_file".to_owned(),
             description: "Create or replace a UTF-8 text file inside the workspace.".to_owned(),
@@ -437,16 +433,17 @@ mod tests {
         let system = &plan.request.messages[0].text;
 
         assert!(system.contains("Be helpful."));
-        assert!(system.contains("Available tools for this turn:"));
-        assert!(system
-            .contains("- write_file: Create or replace a UTF-8 text file inside the workspace."));
-        assert!(system.contains("This tool list is authoritative for this turn"));
-        // 完整 schema 仍只在 tools 字段里，不重复塞进 system prompt。
+        assert!(system.contains(TOOL_USE_POLICY));
+        // 工具名称、描述和 schema 只存在于 tools 字段，不重复写入 system prompt。
+        assert!(!system.contains("write_file"));
+        assert!(!system.contains("Create or replace"));
         assert!(!system.contains("\"properties\""));
+        assert_eq!(plan.request.tools.len(), 1);
+        assert_eq!(plan.request.tools[0].name, "write_file");
     }
 
     #[test]
-    fn system_prompt_omits_capability_block_when_tools_are_unavailable() {
+    fn system_prompt_omits_tool_policy_when_tools_are_unavailable() {
         let history = vec![user(1, "hi")];
         let plan = build_plan(&history, 1, "Be helpful.", &[], Vec::new(), usize::MAX).unwrap();
         let system = &plan.request.messages[0].text;
