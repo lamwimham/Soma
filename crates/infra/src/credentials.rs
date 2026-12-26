@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agent_core::credentials::{
     CredentialCatalog, CredentialError, CredentialProxy, CredentialReference, CredentialResponse,
@@ -6,7 +6,7 @@ use agent_core::credentials::{
 };
 use agent_core::security::grants::{GrantAccess, GrantError, GrantId, GrantStore};
 use agent_core::security::policy::PolicyEvaluation;
-use agent_core::security::{ActionDestination, PreparedAction};
+use agent_core::security::{ActionDestination, HttpsEndpoint, PreparedAction};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use zeroize::Zeroizing;
@@ -55,6 +55,24 @@ pub trait CredentialTransport: Send + Sync {
         body: &[u8],
         authorization: &[u8],
     ) -> Result<CredentialTransportResponse, ()>;
+
+    /// 流式发送；仅成功响应通过回调交付原始字节，返回最终 HTTP 状态码。
+    ///
+    /// 默认实现退化为一次完整响应；适配器可在成功响应上逐块交付。回调只应收到
+    /// 已由凭据边界脱敏后的数据。
+    async fn send_stream(
+        &self,
+        destination: &HttpsEndpoint,
+        body: &[u8],
+        authorization: &[u8],
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+    ) -> Result<u16, ()> {
+        let response = self.send_once(destination, body, authorization).await?;
+        if (200..=299).contains(&response.status) {
+            on_chunk(&response.body);
+        }
+        Ok(response.status)
+    }
 }
 
 // M2 会在宿主组合根注入系统密钥库和真实传输，M1 不向工作流公开秘密读取适配器。
@@ -82,16 +100,22 @@ impl HostCredentialBoundary {
     }
 }
 
-#[async_trait]
-impl CredentialProxy for HostCredentialBoundary {
-    async fn execute_authorized(
+struct PreparedOutbound {
+    body: Vec<u8>,
+    destination: HttpsEndpoint,
+    secret: Zeroizing<Vec<u8>>,
+    authorization: Zeroizing<Vec<u8>>,
+}
+
+impl HostCredentialBoundary {
+    async fn prepare_authorized(
         &self,
         grants: &dyn GrantStore,
         grant: GrantId,
         action: &PreparedAction,
         policy: &PolicyEvaluation,
         credential: &CredentialReference,
-    ) -> Result<CredentialResponse, CredentialError> {
+    ) -> Result<PreparedOutbound, CredentialError> {
         let now = (self.clock)().ok_or(CredentialError::ClockUnavailable)?;
         let scope = credential.scope();
         if !scope.matches_action(action) {
@@ -102,7 +126,7 @@ impl CredentialProxy for HostCredentialBoundary {
         }
         let body = action_payload(action, credential.id())?;
         let destination = match &action.facts().target.destination {
-            ActionDestination::Https(destination) => destination,
+            ActionDestination::Https(destination) => destination.clone(),
             ActionDestination::Local => return Err(CredentialError::ScopeMismatch),
         };
 
@@ -119,9 +143,35 @@ impl CredentialProxy for HostCredentialBoundary {
         self.catalog.validate_reference(credential, scope)?;
         let mut authorization = Zeroizing::new(b"Bearer ".to_vec());
         authorization.extend_from_slice(secret.as_slice());
+        Ok(PreparedOutbound {
+            body,
+            destination,
+            secret,
+            authorization,
+        })
+    }
+}
+
+#[async_trait]
+impl CredentialProxy for HostCredentialBoundary {
+    async fn execute_authorized(
+        &self,
+        grants: &dyn GrantStore,
+        grant: GrantId,
+        action: &PreparedAction,
+        policy: &PolicyEvaluation,
+        credential: &CredentialReference,
+    ) -> Result<CredentialResponse, CredentialError> {
+        let outbound = self
+            .prepare_authorized(grants, grant, action, policy, credential)
+            .await?;
         let response = self
             .transport
-            .send_once(destination, &body, authorization.as_slice())
+            .send_once(
+                &outbound.destination,
+                &outbound.body,
+                outbound.authorization.as_slice(),
+            )
             .await
             .map_err(|_| CredentialError::OutboundUnavailable)?;
         if (300..400).contains(&response.status) {
@@ -129,12 +179,99 @@ impl CredentialProxy for HostCredentialBoundary {
         }
 
         let mut response_body = response.body;
-        redact(&mut response_body, secret.as_slice());
-        redact(&mut response_body, authorization.as_slice());
+        redact(&mut response_body, outbound.secret.as_slice());
+        redact(&mut response_body, outbound.authorization.as_slice());
         Ok(CredentialResponse::from_outbound(
             response.status,
             response_body,
         ))
+    }
+
+    async fn execute_authorized_stream(
+        &self,
+        grants: &dyn GrantStore,
+        grant: GrantId,
+        action: &PreparedAction,
+        policy: &PolicyEvaluation,
+        credential: &CredentialReference,
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+    ) -> Result<u16, CredentialError> {
+        let outbound = self
+            .prepare_authorized(grants, grant, action, policy, credential)
+            .await?;
+        let redactor = Mutex::new(StreamRedactor::new(&outbound.secret));
+        let status = self
+            .transport
+            .send_stream(
+                &outbound.destination,
+                &outbound.body,
+                outbound.authorization.as_slice(),
+                &|chunk| {
+                    let mut redactor = redactor
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    redactor.push(chunk, on_chunk);
+                },
+            )
+            .await
+            .map_err(|_| CredentialError::OutboundUnavailable)?;
+        if (300..400).contains(&status) {
+            return Err(CredentialError::RedirectDenied);
+        }
+        if (200..=299).contains(&status) {
+            redactor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .finish(on_chunk);
+        }
+        Ok(status)
+    }
+}
+
+/// 按字节流脱敏密钥，并保留一个短尾以识别跨网络分片出现的密钥。
+struct StreamRedactor {
+    pending: Vec<u8>,
+    pattern: Zeroizing<Vec<u8>>,
+}
+
+impl StreamRedactor {
+    fn new(pattern: &[u8]) -> Self {
+        Self {
+            pending: Vec::new(),
+            pattern: Zeroizing::new(pattern.to_vec()),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8], on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync)) {
+        if self.pattern.is_empty() {
+            on_chunk(chunk);
+            return;
+        }
+        self.pending.extend_from_slice(chunk);
+        while let Some(offset) = self
+            .pending
+            .windows(self.pattern.len())
+            .position(|candidate| candidate == self.pattern.as_slice())
+        {
+            if offset > 0 {
+                on_chunk(&self.pending[..offset]);
+            }
+            on_chunk(b"[REDACTED]");
+            self.pending.drain(..offset + self.pattern.len());
+        }
+        let keep = self.pattern.len().saturating_sub(1);
+        if self.pending.len() > keep {
+            let emit_len = self.pending.len() - keep;
+            on_chunk(&self.pending[..emit_len]);
+            self.pending.drain(..emit_len);
+        }
+    }
+
+    fn finish(&mut self, on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync)) {
+        if !self.pending.is_empty() {
+            on_chunk(&self.pending);
+            self.pending.clear();
+        }
     }
 }
 
@@ -417,6 +554,7 @@ mod tests {
         requests: Mutex<Vec<RecordedRequest>>,
         response_status: Mutex<u16>,
         response_body: Mutex<Vec<u8>>,
+        stream_chunks: Mutex<Option<Vec<Vec<u8>>>>,
     }
 
     struct RecordedRequest {
@@ -432,12 +570,18 @@ mod tests {
                 requests: Mutex::new(Vec::new()),
                 response_status: Mutex::new(200),
                 response_body: Mutex::new(b"ok".to_vec()),
+                stream_chunks: Mutex::new(None),
             }))
         }
 
         fn set_response(&self, status: u16, body: Vec<u8>) {
             *self.0.response_status.lock().unwrap() = status;
             *self.0.response_body.lock().unwrap() = body;
+            *self.0.stream_chunks.lock().unwrap() = None;
+        }
+
+        fn set_stream_chunks(&self, chunks: Vec<Vec<u8>>) {
+            *self.0.stream_chunks.lock().unwrap() = Some(chunks);
         }
 
         fn calls(&self) -> usize {
@@ -463,6 +607,37 @@ mod tests {
                 status: *self.0.response_status.lock().unwrap(),
                 body: self.0.response_body.lock().unwrap().clone(),
             })
+        }
+
+        async fn send_stream(
+            &self,
+            destination: &HttpsEndpoint,
+            body: &[u8],
+            authorization: &[u8],
+            on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        ) -> Result<u16, ()> {
+            self.0.calls.fetch_add(1, Ordering::Relaxed);
+            self.0.requests.lock().unwrap().push(RecordedRequest {
+                destination: destination.as_str().to_owned(),
+                body: body.to_vec(),
+                authorization: authorization.to_vec(),
+            });
+            let status = *self.0.response_status.lock().unwrap();
+            if (200..=299).contains(&status) {
+                let chunks = self.0.stream_chunks.lock().unwrap().clone();
+                match chunks {
+                    Some(chunks) => {
+                        for chunk in chunks {
+                            on_chunk(&chunk);
+                        }
+                    }
+                    None => {
+                        let body = self.0.response_body.lock().unwrap().clone();
+                        on_chunk(&body);
+                    }
+                }
+            }
+            Ok(status)
         }
     }
 
@@ -671,6 +846,51 @@ mod tests {
             !format!("{:?}", CredentialSecret::new(SENTINEL.to_vec()).unwrap())
                 .contains(std::str::from_utf8(SENTINEL).unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn streams_authorized_bytes_and_redacts_secrets_split_across_chunks() {
+        let system = TestSystem::new();
+        let destination = "https://api.example.test/v1/generate";
+        let reference = system.store_credential(system.scope(destination));
+        let action = system.action(&reference, destination, &agent_did());
+        let policy = system.policy(&action, false);
+        let grant = system.issue_grant(&action, &policy).await;
+        let mut first = b"before ".to_vec();
+        first.extend_from_slice(&SENTINEL[..4]);
+        let mut second = SENTINEL[4..].to_vec();
+        second.extend_from_slice(b" after");
+        system.transport.set_response(200, Vec::new());
+        system.transport.set_stream_chunks(vec![first, second]);
+        let chunks = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&chunks);
+
+        let status = system
+            .boundary
+            .execute_authorized_stream(
+                &system.grants,
+                grant,
+                &action,
+                &policy,
+                &reference,
+                &|chunk| sink.lock().unwrap().push(chunk.to_vec()),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(status, 200);
+        let body = chunks.lock().unwrap().concat();
+        assert_eq!(body, b"before [REDACTED] after");
+        assert!(!body
+            .windows(SENTINEL.len())
+            .any(|candidate| candidate == SENTINEL));
+        assert_eq!(system.vault.resolution_count(), 1);
+        let requests = system.transport.0.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0]
+            .body
+            .windows(SENTINEL.len())
+            .any(|candidate| candidate == SENTINEL));
     }
 
     #[tokio::test]
@@ -1122,6 +1342,34 @@ impl CredentialTransport for ReqwestCredentialTransport {
         let status = response.status().as_u16();
         let body = response.bytes().await.map_err(|_| ())?.to_vec();
         Ok(CredentialTransportResponse::new(status, body))
+    }
+
+    async fn send_stream(
+        &self,
+        destination: &HttpsEndpoint,
+        body: &[u8],
+        authorization: &[u8],
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+    ) -> Result<u16, ()> {
+        let authorization = std::str::from_utf8(authorization).map_err(|_| ())?;
+        let mut response = self
+            .client
+            .post(destination.as_str())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header(reqwest::header::AUTHORIZATION, authorization)
+            .body(body.to_vec())
+            .send()
+            .await
+            .map_err(|_| ())?;
+        let status = response.status().as_u16();
+        if !(200..=299).contains(&status) {
+            return Ok(status);
+        }
+        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+            on_chunk(&chunk);
+        }
+        Ok(status)
     }
 }
 

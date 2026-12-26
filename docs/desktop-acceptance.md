@@ -285,6 +285,34 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   no ticket. Notarization credentials (`APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID` or an App Store
   Connect API key) are not configured, so the notarization and stapling step remains open.
 
+## macOS streaming output probe - 2026-12-27
+
+The configured-provider probes above were recorded on the earlier `9a0ae41` signed build. This
+probe rechecked the new streaming event path with the same real provider in temporary clean
+profiles; the key is not recorded in the repository, logs, or screenshots, and the temporary
+profiles were deleted afterwards.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Builds: a local debug `soma-desktop` from the streaming feature branch and a rebuilt
+  Developer ID-signed `.app` with the same signing configuration. The rebuilt app's timestamp is
+  2026-12-27 00:01:59; `codesign --verify --deep --strict` reports it valid and satisfying its
+  Designated Requirement, `hdiutil verify` passes, and the DMG SHA-256 is
+  `d4adaced4858690872300e6b955453052d1081963c33182a3ffe2d5e6da51ad6`. Notarization/stapling
+  remain open.
+- **Streaming text pass** - at roughly 0.6 seconds after sending a prompt for a multi-paragraph
+  Chinese answer, the window showed a partial assistant draft with a caret while the working row
+  still offered **Stop**. By roughly 2.1 seconds the committed turn replaced the draft, with no
+  duplicated message. The rebuilt signed app repeated the partial-then-committed behavior for a
+  short explanation prompt.
+- **Streaming with a tool round pass** - a prompt that explicitly invoked `memory_search`
+  completed the tool round and streamed the final assistant round. The final thread showed one
+  tool line (`0 memory matches memory_search`) and Results counted 1. The conversation store
+  contained one user message, one assistant tool-call message, and one final assistant message
+  for that turn.
+- Streaming text is display-only until the turn commits; tool execution and approval events are
+  not yet streamed. The A2/A3/A5/C1 probes above were recorded before streaming was added; host
+  tests cover the shared failure, stop, permission, and Skill loop contracts.
+
 ## Out of scope for this run
 
 - Production notarized packaging (M2) and the M1 locally signed platform checks (#24).

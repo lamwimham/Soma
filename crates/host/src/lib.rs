@@ -41,7 +41,7 @@ use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, Task
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
 };
-use agent_core::model::{ModelProvider, ModelRequest, ModelToolDefinition};
+use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
 use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
@@ -436,6 +436,31 @@ impl DesktopHost {
         input: TurnInput,
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome, HostError> {
+        self.run_turn_inner(scope, request_id, input, cancellation, None)
+            .await
+    }
+
+    /// 运行一个回合，并把模型读取路径中的临时文本增量转发给观察者。
+    pub async fn run_turn_streaming(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        cancellation: &Cancellation,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<TurnOutcome, HostError> {
+        self.run_turn_inner(scope, request_id, input, cancellation, Some(observer))
+            .await
+    }
+
+    async fn run_turn_inner(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        cancellation: &Cancellation,
+        observer: Option<&dyn ModelStreamObserver>,
+    ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
         // 在一回合开始时固定技能目录快照，避免刷新与回合内加载交错。
         let skills = self
@@ -485,6 +510,10 @@ impl DesktopHost {
             tools,
             Some(&self.store),
         );
+        let agent_loop = match observer {
+            Some(observer) => agent_loop.with_model_stream(observer),
+            None => agent_loop,
+        };
         Ok(agent_loop
             .run_turn(
                 TurnRequest {
@@ -1289,9 +1318,11 @@ struct HostModelTransport {
     reference: CredentialReference,
 }
 
-#[async_trait]
-impl ModelTransport for HostModelTransport {
-    async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError> {
+impl HostModelTransport {
+    async fn prepare_authorized(
+        &self,
+        body: Vec<u8>,
+    ) -> Result<(PreparedAction, PolicyEvaluation, GrantId), ModelTransportError> {
         let payload: serde_json::Value =
             serde_json::from_slice(&body).map_err(|_| ModelTransportError::Unavailable)?;
         let scope = self.reference.scope();
@@ -1347,6 +1378,14 @@ impl ModelTransport for HostModelTransport {
         else {
             return Err(ModelTransportError::Unavailable);
         };
+        Ok((action, evaluation, grant))
+    }
+}
+
+#[async_trait]
+impl ModelTransport for HostModelTransport {
+    async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError> {
+        let (action, evaluation, grant) = self.prepare_authorized(body).await?;
         let events = AuditEvents {
             sink: self.audit.as_ref(),
         };
@@ -1370,6 +1409,49 @@ impl ModelTransport for HostModelTransport {
             .map_err(|_| ModelTransportError::Unavailable)?;
         let result = match response.status() {
             200..=299 => Ok(response.body().to_vec()),
+            401 | 403 => Err(ModelTransportError::CredentialUnavailable),
+            _ => Err(ModelTransportError::Unavailable),
+        };
+        let code = if result.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        };
+        events
+            .outcome(&action, code)
+            .map_err(|_| ModelTransportError::Unavailable)?;
+        result
+    }
+
+    async fn send_stream(
+        &self,
+        body: Vec<u8>,
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+    ) -> Result<(), ModelTransportError> {
+        let (action, evaluation, grant) = self.prepare_authorized(body).await?;
+        let events = AuditEvents {
+            sink: self.audit.as_ref(),
+        };
+        let status = self
+            .proxy
+            .execute_authorized_stream(
+                self.grants.as_ref(),
+                grant,
+                &action,
+                &evaluation,
+                &self.reference,
+                on_chunk,
+            )
+            .await
+            .map_err(|error| {
+                let _ = events.outcome(&action, "failed");
+                map_credential_error(error)
+            })?;
+        events
+            .grant_used(&action, grant)
+            .map_err(|_| ModelTransportError::Unavailable)?;
+        let result = match status {
+            200..=299 => Ok(()),
             401 | 403 => Err(ModelTransportError::CredentialUnavailable),
             _ => Err(ModelTransportError::Unavailable),
         };

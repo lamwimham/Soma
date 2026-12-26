@@ -13,7 +13,7 @@ use agent_core::credentials::{
 use agent_core::identity::{AgentDid, UserId};
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
-    ModelStopReason, ModelToolCall,
+    ModelStopReason, ModelStreamObserver, ModelToolCall,
 };
 use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_infra::credentials::{
@@ -258,6 +258,27 @@ impl ModelProvider for DevelopmentProvider {
         })
     }
 
+    async fn generate_stream(
+        &self,
+        context: &ModelContext,
+        request: &ModelRequest,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        let response = self.generate(context, request).await?;
+        let mut chunk = String::new();
+        for character in response.text.chars() {
+            chunk.push(character);
+            if chunk.chars().count() >= 12 {
+                observer.on_text_delta(&chunk);
+                chunk.clear();
+            }
+        }
+        if !chunk.is_empty() {
+            observer.on_text_delta(&chunk);
+        }
+        Ok(response)
+    }
+
     fn supports_tool_calls(&self) -> bool {
         true
     }
@@ -265,10 +286,23 @@ impl ModelProvider for DevelopmentProvider {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use agent_core::identity::{DeviceId, TaskId};
     use agent_core::model::{ModelMessage, ModelToolDefinition};
     use serde_json::json;
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        deltas: Mutex<Vec<String>>,
+    }
+
+    impl ModelStreamObserver for RecordingObserver {
+        fn on_text_delta(&self, delta: &str) {
+            self.deltas.lock().unwrap().push(delta.to_owned());
+        }
+    }
 
     fn context() -> ModelContext {
         ModelContext {
@@ -334,6 +368,22 @@ mod tests {
         assert_eq!(response.stop_reason, ModelStopReason::EndTurn);
         assert!(response.tool_calls.is_empty());
         assert_eq!(response.text, "Development provider reply: hello");
+    }
+
+    #[tokio::test]
+    async fn development_provider_streams_multiple_text_deltas() {
+        let provider = DevelopmentProvider::new(None, false, false, None);
+        let request = user_request(false);
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(&context(), &request, &observer)
+            .await
+            .unwrap();
+        let deltas = observer.deltas.lock().unwrap().clone();
+
+        assert_eq!(response.text, "Development provider reply: hello");
+        assert!(deltas.len() > 1);
+        assert_eq!(deltas.concat(), response.text);
     }
 
     #[tokio::test]

@@ -175,6 +175,18 @@ pub enum ModelProviderError {
     UnsupportedCapability,
 }
 
+/// 接收模型文本增量的观察者。
+///
+/// 回调在模型请求的异步读取路径中触发，实现必须快速返回且不得阻塞网络读取。
+/// 文本增量只是展示用的临时草稿；最终消息仍由 `ModelResponse` 提交。
+pub trait ModelStreamObserver: Send + Sync {
+    /// 每一次新的模型调用开始前调用，用于清理上一轮未提交的临时文本。
+    fn on_round_started(&self) {}
+
+    /// 追加一段已经确认属于 assistant 的文本增量。
+    fn on_text_delta(&self, delta: &str);
+}
+
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
     async fn generate(
@@ -182,6 +194,20 @@ pub trait ModelProvider: Send + Sync {
         context: &ModelContext,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ModelProviderError>;
+
+    /// 可选的流式生成。默认实现只在完整响应返回后交付一次文本，保持旧适配器兼容。
+    async fn generate_stream(
+        &self,
+        context: &ModelContext,
+        request: &ModelRequest,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        let response = self.generate(context, request).await?;
+        if !response.text.is_empty() {
+            observer.on_text_delta(&response.text);
+        }
+        Ok(response)
+    }
 
     /// 默认不支持工具调用；纯文本适配器无需实现此方法。
     fn supports_tool_calls(&self) -> bool {

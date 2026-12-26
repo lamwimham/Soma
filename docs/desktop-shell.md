@@ -157,8 +157,10 @@ Non-macOS builds fail closed on interactive approval until a native adapter exis
 - Policy denial of a `model.invoke` request surfaces to the model transport as an
   authorization failure, which the host maps to `provider_unavailable`; auto-approved model
   sends produce no approval receipt. A finer error mapping remains a follow-up.
-- There is no streaming/progress event for model or tool execution; the UI shows a working
-  row and then the committed turn. Approval waiting has no visible countdown.
+- Assistant text streams through `model-stream` events while a turn is active, but there are
+  no streaming progress events for tool execution; the UI still shows a working row and then
+  the committed turn. Each model round resets the transient text. Approval waiting has no
+  visible countdown.
 - `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.
 
 ## Related

@@ -35,6 +35,8 @@
     busy: false,
     cancelRequested: false,
     workingEl: null,
+    streamEl: null,
+    streamText: '',
     pendingApproval: null,
     approvalOutcome: null,
     resultsOpen: false,
@@ -325,6 +327,41 @@
     if (state.workingEl && state.workingEl.isConnected) state.workingEl.remove();
     state.workingEl = null;
     updateEmptyState();
+  }
+
+  function removeStreamingDraft() {
+    if (state.streamEl && state.streamEl.isConnected) state.streamEl.remove();
+    state.streamEl = null;
+    state.streamText = '';
+    updateEmptyState();
+  }
+
+  function ensureStreamingDraft() {
+    if (state.streamEl && state.streamEl.isConnected) return state.streamEl;
+    const row = create('div', 'msg assistant streaming');
+    row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
+    row.append(create('p', 'answer-text', ''));
+    $('thread').append(row);
+    state.streamEl = row;
+    state.streamText = '';
+    updateEmptyState();
+    return row;
+  }
+
+  function handleModelStream(event) {
+    if (!state.busy || state.cancelRequested) return;
+    const payload = event && event.payload ? event.payload : null;
+    if (!payload) return;
+    if (payload.kind === 'reset') {
+      removeStreamingDraft();
+      return;
+    }
+    if (payload.kind !== 'delta' || typeof payload.text !== 'string' || !payload.text) return;
+    const row = ensureStreamingDraft();
+    state.streamText += payload.text;
+    const body = row.querySelector('.answer-text');
+    if (body) body.textContent = state.streamText;
+    scrollThread();
   }
 
   function appendNote(value) {
@@ -1098,6 +1135,7 @@
       await dismissApprovalRequest(view.request_id);
       return;
     }
+    removeStreamingDraft();
     removeWorking();
     const card = await buildApprovalCard(view);
     if (state.cancelRequested || !state.busy) {
@@ -1224,6 +1262,7 @@
     if (mode === 'send' && !outgoing) return;
     state.approvalOutcome = null;
     state.cancelRequested = false;
+    removeStreamingDraft();
     disableRetryButtons();
     // 旧回执上的 Try again 只对最近一次执行有效；开始新一轮后移除，避免重试到过期执行。
     document.querySelectorAll('.approval .try-again-btn').forEach((button) => button.remove());
@@ -1263,6 +1302,7 @@
         }
       });
     }
+    removeStreamingDraft();
     removeWorking();
     const messages = turn && Array.isArray(turn.messages) ? turn.messages : state.serverMessages;
     const start = state.renderedCount + (optimisticUser ? 1 : 0);
@@ -1345,6 +1385,8 @@
     state.serverMessages = [];
     state.renderedCount = 0;
     state.workingEl = null;
+    state.streamEl = null;
+    state.streamText = '';
     state.pendingApproval = null;
     state.approvalOutcome = null;
     state.cancelRequested = false;
@@ -1459,6 +1501,7 @@
       await Promise.all([
         listen('approval-requested', handleApprovalRequested),
         listen('approval-resolved', handleApprovalResolved),
+        listen('model-stream', handleModelStream),
       ]);
       const bootstrap = await invoke('bootstrap');
       applyBootstrap(bootstrap);

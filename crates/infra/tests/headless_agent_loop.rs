@@ -24,7 +24,7 @@ use agent_core::memory::{
 };
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
-    ModelStopReason, ModelToolCall, ModelToolDefinition,
+    ModelStopReason, ModelStreamObserver, ModelToolCall, ModelToolDefinition,
 };
 use agent_core::security::policy::{LocalPolicy, SubjectTrust};
 use agent_core::security::{
@@ -212,6 +212,69 @@ impl ModelProvider for ScriptedProvider {
 
     fn supports_tool_calls(&self) -> bool {
         true
+    }
+}
+
+struct StreamingScriptedProvider {
+    responses: Mutex<VecDeque<ModelResponse>>,
+}
+
+impl StreamingScriptedProvider {
+    fn new(responses: Vec<ModelResponse>) -> Self {
+        Self {
+            responses: Mutex::new(responses.into()),
+        }
+    }
+
+    fn next(&self) -> ModelResponse {
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("scripted response must exist")
+    }
+}
+
+#[async_trait]
+impl ModelProvider for StreamingScriptedProvider {
+    async fn generate(
+        &self,
+        _context: &ModelContext,
+        _request: &ModelRequest,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        Ok(self.next())
+    }
+
+    async fn generate_stream(
+        &self,
+        _context: &ModelContext,
+        _request: &ModelRequest,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        let response = self.next();
+        if !response.text.is_empty() {
+            observer.on_text_delta(&response.text);
+        }
+        Ok(response)
+    }
+
+    fn supports_tool_calls(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Default)]
+struct RecordingStreamObserver {
+    events: Mutex<Vec<String>>,
+}
+
+impl ModelStreamObserver for RecordingStreamObserver {
+    fn on_round_started(&self) {
+        self.events.lock().unwrap().push("round".to_owned());
+    }
+
+    fn on_text_delta(&self, delta: &str) {
+        self.events.lock().unwrap().push(format!("delta:{delta}"));
     }
 }
 
@@ -638,6 +701,56 @@ async fn memory_search_commits_the_correlated_result_before_the_final_reply() {
             tool_calls
         } if reply == "You prefer tea." && tool_calls.is_empty()
     ));
+}
+
+#[tokio::test]
+async fn streaming_observer_sees_a_reset_for_each_model_round() {
+    let db = Database::new();
+    let store = db.open();
+    let _ = seed_memory(&store, &agent_did(), "Tea is preferred.").await;
+
+    let provider = StreamingScriptedProvider::new(vec![
+        ModelResponse {
+            text: "Checking. ".to_owned(),
+            tool_calls: vec![memory_search_call("call_1", "tea")],
+            stop_reason: ModelStopReason::ToolCalls,
+        },
+        text_response("You prefer tea."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let observer = RecordingStreamObserver::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_model_stream(&observer);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("What do I like?".into()),
+        "Be concise.",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(outcome.reply.as_deref(), Some("You prefer tea."));
+    assert_eq!(
+        observer.events.lock().unwrap().clone(),
+        vec![
+            "round".to_owned(),
+            "delta:Checking. ".to_owned(),
+            "round".to_owned(),
+            "delta:You prefer tea.".to_owned(),
+        ]
+    );
 }
 
 #[tokio::test]

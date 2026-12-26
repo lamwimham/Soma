@@ -287,6 +287,10 @@ impl AppState {
             .clone()
     }
 
+    pub fn app_handle(&self) -> AppHandle {
+        self.seed.app.clone()
+    }
+
     pub fn provider(&self) -> ProviderStatus {
         self.runtime
             .read()
