@@ -16,7 +16,8 @@ use agent_core::conversation::{
 use agent_core::identity::DeviceId;
 use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
 use agent_core::model::{
-    ModelContext, ModelProvider, ModelProviderError, ModelResponse, ModelToolCall,
+    ModelContext, ModelProvider, ModelProviderError, ModelResponse, ModelStreamObserver,
+    ModelToolCall,
 };
 use agent_core::security::DataScope;
 use agent_core::skill::SkillMetadata;
@@ -29,7 +30,7 @@ use crate::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
 use crate::context::{ContextConfig, ContextError, ContextManager, ContextPlan};
-use crate::model::generate_reply;
+use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
 use crate::tools::{self, Invocation, ToolContext, ToolEffect, ToolRegistry};
 
@@ -178,6 +179,7 @@ pub struct AgentLoop<'a> {
     config: AgentLoopConfig,
     tools: ToolRegistry,
     journal: Option<&'a dyn DispatchJournal>,
+    model_stream: Option<&'a dyn ModelStreamObserver>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -229,7 +231,14 @@ impl<'a> AgentLoop<'a> {
             config,
             tools,
             journal,
+            model_stream: None,
         }
+    }
+
+    /// 注入文本增量观察者；宿主用它把模型读取路径中的增量转发给界面。
+    pub fn with_model_stream(mut self, observer: &'a dyn ModelStreamObserver) -> Self {
+        self.model_stream = Some(observer);
+        self
     }
 
     pub async fn run_turn(
@@ -328,12 +337,27 @@ impl<'a> AgentLoop<'a> {
             }
 
             // 5. 模型调用：取消与超时都在等待时生效。
+            let model_stream = self.model_stream;
             let call = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => None,
                 result = tokio::time::timeout(
                     self.config.model_call_timeout,
-                    generate_reply(self.provider, &context, &plan.request),
+                    async {
+                        match model_stream {
+                            Some(observer) => {
+                                observer.on_round_started();
+                                generate_reply_streaming(
+                                    self.provider,
+                                    &context,
+                                    &plan.request,
+                                    observer,
+                                )
+                                .await
+                            }
+                            None => generate_reply(self.provider, &context, &plan.request).await,
+                        }
+                    },
                 ) => Some(result),
             };
             let response = match call {

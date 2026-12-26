@@ -12,12 +12,12 @@ use agent_core::conversation::{
 };
 use agent_core::identity::ExecutionId;
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
-use agent_core::model::ModelProviderError;
+use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{DesktopHost, HostError};
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 use crate::approval::ApprovalChoice;
@@ -338,6 +338,42 @@ pub fn cancel_turn(state: State<'_, AppState>) {
     }
 }
 
+/// 把模型读取路径中的文本增量转发给当前窗口；这里的文本只用于临时展示。
+#[derive(Clone, Serialize)]
+struct ModelStreamEvent {
+    kind: &'static str,
+    text: String,
+}
+
+struct TauriModelStream {
+    app: AppHandle,
+}
+
+impl ModelStreamObserver for TauriModelStream {
+    fn on_round_started(&self) {
+        let _ = self.app.emit(
+            "model-stream",
+            ModelStreamEvent {
+                kind: "reset",
+                text: String::new(),
+            },
+        );
+    }
+
+    fn on_text_delta(&self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        let _ = self.app.emit(
+            "model-stream",
+            ModelStreamEvent {
+                kind: "delta",
+                text: delta.to_owned(),
+            },
+        );
+    }
+}
+
 async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnView, UiError> {
     if !state.provider().is_ready() {
         return Err(UiError {
@@ -350,8 +386,17 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
         *active = Some(cancellation.clone());
     }
     let host = state.host();
+    let stream = TauriModelStream {
+        app: state.app_handle(),
+    };
     let outcome = host
-        .run_turn(&state.scope(), Uuid::now_v7(), input, &cancellation)
+        .run_turn_streaming(
+            &state.scope(),
+            Uuid::now_v7(),
+            input,
+            &cancellation,
+            &stream,
+        )
         .await;
     if let Ok(mut active) = state.active.lock() {
         *active = None;

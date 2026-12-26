@@ -277,6 +277,16 @@ body.has-messages .thread-wrap { display: block; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.msg.streaming .answer-text::after {
+  content: "";
+  display: inline-block;
+  width: 0.42em;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.14em;
+  background: var(--green);
+  animation: caretBlink 1s steps(2, start) infinite;
+}
 .tool-lines { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
 .tool-line {
   display: inline-flex;
@@ -891,6 +901,7 @@ body.has-messages .thread-wrap { display: block; }
 .setup-echo i { font-style: normal; margin-left: 4px; font-size: 10px; color: #7a7160; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes caretBlink { 50% { opacity: 0; } }
 @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes breathe { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 

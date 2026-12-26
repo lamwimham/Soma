@@ -3,9 +3,13 @@
 //! 这里是唯一允许出现供应商私有结构的位置；输出必须是 `agent_core::model` 的中性契约。
 //! 归一化是纯函数：不发起网络请求、不读取凭证，解析失败只返回结构化错误码。
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelRequestIssue,
-    ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason, ModelToolCall,
+    ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason, ModelStreamObserver,
+    ModelToolCall,
 };
 use serde::Deserialize;
 
@@ -38,8 +42,59 @@ struct FunctionCall {
     arguments: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct StreamChunk {
+    #[serde(default)]
+    choices: Vec<StreamChoice>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct StreamChoice {
+    delta: Option<StreamDelta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StreamDelta {
+    content: Option<String>,
+    tool_calls: Option<Vec<StreamToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct StreamToolCall {
+    index: Option<usize>,
+    id: Option<String>,
+    function: Option<StreamFunctionCall>,
+}
+
+#[derive(Deserialize)]
+struct StreamFunctionCall {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct PartialToolCall {
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+}
+
 fn invalid_response(issue: ModelResponseIssue) -> ModelProviderError {
     ModelProviderError::InvalidResponse(issue)
+}
+
+fn map_finish_reason(reason: Option<&str>) -> Result<ModelStopReason, ModelProviderError> {
+    match reason {
+        // 旧供应商可能省略 finish_reason；缺少时按正常结束处理以保持兼容。
+        None | Some("stop") => Ok(ModelStopReason::EndTurn),
+        Some("tool_calls") => Ok(ModelStopReason::ToolCalls),
+        Some("length") => Ok(ModelStopReason::MaxTokens),
+        Some("content_filter") => Ok(ModelStopReason::ContentFilter),
+        Some(_) => Err(invalid_response(ModelResponseIssue::UnsupportedStopReason)),
+    }
 }
 
 /// 将 chat-completions 风格响应体归一化为中性 `ModelResponse`。
@@ -54,14 +109,7 @@ pub fn normalize_chat_completion(body: &str) -> Result<ModelResponse, ModelProvi
         .next()
         .ok_or_else(|| invalid_response(ModelResponseIssue::MalformedProtocol))?;
 
-    let stop_reason = match choice.finish_reason.as_deref() {
-        // 旧供应商可能省略 finish_reason；缺少时按正常结束处理以保持兼容。
-        None | Some("stop") => ModelStopReason::EndTurn,
-        Some("tool_calls") => ModelStopReason::ToolCalls,
-        Some("length") => ModelStopReason::MaxTokens,
-        Some("content_filter") => ModelStopReason::ContentFilter,
-        Some(_) => return Err(invalid_response(ModelResponseIssue::UnsupportedStopReason)),
-    };
+    let stop_reason = map_finish_reason(choice.finish_reason.as_deref())?;
 
     let text = choice.message.content.unwrap_or_default();
     let raw_calls = choice.message.tool_calls.unwrap_or_default();
@@ -109,6 +157,218 @@ pub fn normalize_chat_completion(body: &str) -> Result<ModelResponse, ModelProvi
     })
 }
 
+/// 逐个解析 SSE 事件并累积最终的中性响应。
+///
+/// 供应商的流式响应可能把 JSON、工具调用参数和 UTF-8 字符切在任意网络分片边界；
+/// 解析器按行缓冲，只在收到完整事件后触发文本增量。
+struct StreamAccumulator {
+    line_buffer: Vec<u8>,
+    data_lines: Vec<String>,
+    raw: Vec<u8>,
+    text: String,
+    tool_calls: BTreeMap<usize, PartialToolCall>,
+    finish_reason: Option<String>,
+    saw_event: bool,
+    done: bool,
+    failure: Option<ModelProviderError>,
+}
+
+impl StreamAccumulator {
+    fn new() -> Self {
+        Self {
+            line_buffer: Vec::new(),
+            data_lines: Vec::new(),
+            raw: Vec::new(),
+            text: String::new(),
+            tool_calls: BTreeMap::new(),
+            finish_reason: None,
+            saw_event: false,
+            done: false,
+            failure: None,
+        }
+    }
+
+    fn fail(&mut self, issue: ModelResponseIssue) {
+        if self.failure.is_none() {
+            self.failure = Some(invalid_response(issue));
+        }
+    }
+
+    fn append(&mut self, chunk: &[u8], observer: &dyn ModelStreamObserver) {
+        if self.done || self.failure.is_some() {
+            return;
+        }
+        self.raw.extend_from_slice(chunk);
+        self.line_buffer.extend_from_slice(chunk);
+        while let Some(position) = self.line_buffer.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = self.line_buffer.drain(..=position).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            self.process_line(&line, observer);
+            if self.done || self.failure.is_some() {
+                break;
+            }
+        }
+    }
+
+    fn finish(
+        mut self,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        if !self.done && self.failure.is_none() {
+            if !self.line_buffer.is_empty() {
+                let mut line = std::mem::take(&mut self.line_buffer);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                self.process_line(&line, observer);
+            }
+            if !self.done && self.failure.is_none() && !self.data_lines.is_empty() {
+                self.dispatch_event(observer);
+            }
+        }
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        if !self.saw_event {
+            let raw = String::from_utf8(self.raw)
+                .map_err(|_| invalid_response(ModelResponseIssue::MalformedProtocol))?;
+            let response = normalize_chat_completion(&raw)?;
+            if !response.text.is_empty() {
+                observer.on_text_delta(&response.text);
+            }
+            return Ok(response);
+        }
+
+        let stop_reason = map_finish_reason(self.finish_reason.as_deref())?;
+        let mut tool_calls = Vec::with_capacity(self.tool_calls.len());
+        for (index, (_, partial)) in self.tool_calls.into_iter().enumerate() {
+            let call_id = partial.id.unwrap_or_default();
+            if call_id.trim().is_empty() {
+                return Err(invalid_response(ModelResponseIssue::EmptyCallId { index }));
+            }
+            let name = partial.name.unwrap_or_default();
+            if name.trim().is_empty() {
+                return Err(invalid_response(ModelResponseIssue::EmptyToolName {
+                    index,
+                }));
+            }
+            let arguments = if partial.arguments.trim().is_empty() {
+                serde_json::json!({})
+            } else {
+                let value: serde_json::Value =
+                    serde_json::from_str(&partial.arguments).map_err(|_| {
+                        invalid_response(ModelResponseIssue::MalformedArguments { index })
+                    })?;
+                if !value.is_object() {
+                    return Err(invalid_response(ModelResponseIssue::MalformedArguments {
+                        index,
+                    }));
+                }
+                value
+            };
+            tool_calls.push(ModelToolCall {
+                call_id,
+                name,
+                arguments,
+            });
+        }
+        Ok(ModelResponse {
+            text: self.text,
+            tool_calls,
+            stop_reason,
+        })
+    }
+
+    fn process_line(&mut self, line: &[u8], observer: &dyn ModelStreamObserver) {
+        if line.is_empty() {
+            self.dispatch_event(observer);
+            return;
+        }
+        if line.starts_with(b":") {
+            return;
+        }
+        let line = match std::str::from_utf8(line) {
+            Ok(line) => line,
+            Err(_) => {
+                self.fail(ModelResponseIssue::MalformedProtocol);
+                return;
+            }
+        };
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        if field == "data" {
+            self.saw_event = true;
+            self.data_lines.push(value.to_owned());
+        }
+    }
+
+    fn dispatch_event(&mut self, observer: &dyn ModelStreamObserver) {
+        if self.data_lines.is_empty() {
+            return;
+        }
+        let data = self.data_lines.join("\n");
+        self.data_lines.clear();
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            return;
+        }
+        let chunk: StreamChunk = match serde_json::from_str(&data) {
+            Ok(chunk) => chunk,
+            Err(_) => {
+                self.fail(ModelResponseIssue::MalformedProtocol);
+                return;
+            }
+        };
+        self.process_chunk(chunk, observer);
+    }
+
+    fn process_chunk(&mut self, chunk: StreamChunk, observer: &dyn ModelStreamObserver) {
+        if chunk.error.is_some() {
+            self.fail(ModelResponseIssue::MalformedProtocol);
+            return;
+        }
+        for choice in chunk.choices {
+            if let Some(reason) = choice.finish_reason {
+                self.finish_reason = Some(reason);
+            }
+            let Some(delta) = choice.delta else {
+                continue;
+            };
+            if let Some(content) = delta.content {
+                if !content.is_empty() {
+                    self.text.push_str(&content);
+                    observer.on_text_delta(&content);
+                }
+            }
+            for (position, raw_call) in delta.tool_calls.unwrap_or_default().into_iter().enumerate()
+            {
+                let index = raw_call.index.unwrap_or(position);
+                let entry = self.tool_calls.entry(index).or_default();
+                if let Some(id) = raw_call.id.filter(|value| !value.trim().is_empty()) {
+                    if entry.id.is_none() {
+                        entry.id = Some(id);
+                    }
+                }
+                if let Some(function) = raw_call.function {
+                    if let Some(name) = function.name.filter(|value| !value.trim().is_empty()) {
+                        if entry.name.is_none() {
+                            entry.name = Some(name);
+                        }
+                    }
+                    if let Some(arguments) = function.arguments {
+                        entry.arguments.push_str(&arguments);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 供应商传输边界：负责把已编码的请求发到授权端点并返回响应正文。
 ///
 /// 传输实现必须走 M1 凭据代理：只连接已授权的端点、关闭自动重定向、不记录正文或凭证。
@@ -116,6 +376,24 @@ pub fn normalize_chat_completion(body: &str) -> Result<ModelResponse, ModelProvi
 #[async_trait::async_trait]
 pub trait ModelTransport: Send + Sync {
     async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError>;
+
+    /// 流式发送，成功响应通过回调交付原始响应字节。
+    async fn send_stream(
+        &self,
+        body: Vec<u8>,
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+    ) -> Result<(), ModelTransportError> {
+        let response = self.send(body).await?;
+        on_chunk(&response);
+        Ok(())
+    }
+}
+
+fn map_transport_error(error: ModelTransportError) -> ModelProviderError {
+    match error {
+        ModelTransportError::Unavailable => ModelProviderError::ProviderUnavailable,
+        ModelTransportError::CredentialUnavailable => ModelProviderError::CredentialUnavailable,
+    }
 }
 
 /// 传输层只暴露可映射为中性错误码的失败原因，不携带供应商正文。
@@ -146,6 +424,14 @@ impl<T> ChatCompletionsProvider<T> {
 pub fn encode_chat_completion(
     model: &str,
     request: &ModelRequest,
+) -> Result<Vec<u8>, ModelProviderError> {
+    encode_chat_completion_body(model, request, false)
+}
+
+fn encode_chat_completion_body(
+    model: &str,
+    request: &ModelRequest,
+    stream: bool,
 ) -> Result<Vec<u8>, ModelProviderError> {
     if request.messages.is_empty() {
         return Err(ModelProviderError::InvalidRequest(
@@ -240,6 +526,9 @@ pub fn encode_chat_completion(
         "model": model,
         "messages": messages,
     });
+    if stream {
+        body["stream"] = serde_json::Value::Bool(true);
+    }
     if !request.tools.is_empty() {
         body["tools"] = request
             .tools
@@ -310,16 +599,34 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
             .transport
             .send(body)
             .await
-            .map_err(|error| match error {
-                ModelTransportError::Unavailable => ModelProviderError::ProviderUnavailable,
-                ModelTransportError::CredentialUnavailable => {
-                    ModelProviderError::CredentialUnavailable
-                }
-            })?;
+            .map_err(map_transport_error)?;
         let response = String::from_utf8(response).map_err(|_| {
             ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
         })?;
         normalize_chat_completion(&response)
+    }
+
+    async fn generate_stream(
+        &self,
+        _context: &ModelContext,
+        request: &ModelRequest,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        let body = encode_chat_completion_body(&self.model, request, true)?;
+        let accumulator = Mutex::new(StreamAccumulator::new());
+        self.transport
+            .send_stream(body, &|chunk| {
+                let mut accumulator = accumulator
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                accumulator.append(chunk, observer);
+            })
+            .await
+            .map_err(map_transport_error)?;
+        let mut accumulator = accumulator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::replace(&mut *accumulator, StreamAccumulator::new()).finish(observer)
     }
 
     fn supports_tool_calls(&self) -> bool {
@@ -332,6 +639,7 @@ mod provider_tests {
     use std::sync::{Arc, Mutex};
 
     use agent_core::identity::{AgentDid, DeviceId, TaskId};
+    use agent_core::model::ModelStreamObserver;
     use serde_json::{json, Value};
 
     use super::*;
@@ -376,6 +684,70 @@ mod provider_tests {
                 .unwrap()
                 .take()
                 .unwrap_or(Err(ModelTransportError::Unavailable))
+        }
+    }
+
+    #[derive(Clone)]
+    struct ChunkedTransport {
+        chunks: Arc<Vec<Vec<u8>>>,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl ChunkedTransport {
+        fn new(body: &str, width: usize) -> Self {
+            Self {
+                chunks: Arc::new(
+                    body.as_bytes()
+                        .chunks(width)
+                        .map(|chunk| chunk.to_vec())
+                        .collect(),
+                ),
+                sent: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn sent(&self) -> Vec<Vec<u8>> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ModelTransport for ChunkedTransport {
+        async fn send(&self, _body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError> {
+            Err(ModelTransportError::Unavailable)
+        }
+
+        async fn send_stream(
+            &self,
+            body: Vec<u8>,
+            on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        ) -> Result<(), ModelTransportError> {
+            self.sent.lock().unwrap().push(body);
+            for chunk in self.chunks.iter() {
+                on_chunk(chunk);
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        deltas: Mutex<Vec<String>>,
+    }
+
+    impl RecordingObserver {
+        fn deltas(&self) -> Vec<String> {
+            self.deltas.lock().unwrap().clone()
+        }
+
+        fn text(&self) -> String {
+            self.deltas.lock().unwrap().concat()
+        }
+    }
+
+    impl ModelStreamObserver for RecordingObserver {
+        fn on_text_delta(&self, delta: &str) {
+            self.deltas.lock().unwrap().push(delta.to_owned());
         }
     }
 
@@ -639,6 +1011,147 @@ mod provider_tests {
                 )
                 .await
                 .unwrap_err(),
+            ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
+        );
+    }
+
+    #[tokio::test]
+    async fn streams_text_deltas_across_arbitrary_byte_boundaries() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo 你好\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let transport = ChunkedTransport::new(body, 7);
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hello")],
+                    tools: Vec::new(),
+                },
+                &observer,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.text, "Hello 你好");
+        assert_eq!(
+            observer.deltas(),
+            vec!["Hel".to_owned(), "lo 你好".to_owned()]
+        );
+        let sent = transport.sent();
+        assert_eq!(sent.len(), 1);
+        let sent_body: Value = serde_json::from_slice(&sent[0]).unwrap();
+        assert_eq!(sent_body["stream"], true);
+    }
+
+    #[tokio::test]
+    async fn streams_and_assembles_fragmented_tool_calls() {
+        let events = [
+            json!({
+                "choices": [{
+                    "delta": {
+                        "content": "Checking ",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "function": {"name": "memory_search", "arguments": ""}
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "function": {"arguments": "{\"query\":\"tea\"}"}
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            }),
+            json!({
+                "choices": [{"delta": {}, "finish_reason": "tool_calls"}]
+            }),
+        ];
+        let mut body = String::new();
+        for event in events {
+            body.push_str(&format!("data: {event}\n\n"));
+        }
+        body.push_str("data: [DONE]\n\n");
+        let transport = ChunkedTransport::new(&body, 11);
+        let provider = ChatCompletionsProvider::new(transport, "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hi")],
+                    tools: Vec::new(),
+                },
+                &observer,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.stop_reason, ModelStopReason::ToolCalls);
+        assert_eq!(response.text, "Checking ");
+        assert_eq!(
+            response.tool_calls,
+            vec![ModelToolCall {
+                call_id: "call-1".to_owned(),
+                name: "memory_search".to_owned(),
+                arguments: json!({"query": "tea"}),
+            }]
+        );
+        assert_eq!(observer.text(), "Checking ");
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_whole_json_responses_from_non_streaming_providers() {
+        let transport = FakeTransport::responding(chat_response(Some("hi"), None, "stop"));
+        let provider = ChatCompletionsProvider::new(transport, "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hello")],
+                    tools: Vec::new(),
+                },
+                &observer,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.text, "hi");
+        assert_eq!(observer.deltas(), vec!["hi".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_malformed_stream_event() {
+        let transport = ChunkedTransport::new("data: not-json\n\n", 5);
+        let provider = ChatCompletionsProvider::new(transport, "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let error = provider
+            .generate_stream(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hello")],
+                    tools: Vec::new(),
+                },
+                &observer,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error,
             ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
         );
     }

@@ -29,13 +29,16 @@ The UI remains static HTML/CSS/JS under `ui/` (`src-tauri/tauri.conf.json` point
 `frontendDist` at `../ui`) with no Node build step. The CSP allows only self-hosted scripts
 and styles (`style-src` also allows inline styles for script-driven presentation).
 
-## Scope shipped in #115 (Chat first slice)
+## Scope shipped in the Chat first slice (#115 and follow-ups)
 
 ### Chat room
 
 - Empty state with the product promise and composer; thread restores from `history`.
 - User bubbles, assistant text, and one clickable line per tool call (outcome icon, summary,
   tool name). Clicking a line or a Results item opens a result preview.
+- Assistant text streams into a transient draft with a caret through `model-stream` events;
+  the draft is display-only and the committed turn replaces it. A new model round clears the
+  previous round's draft, while tool results still appear only in the committed turn.
 - Sending is explicit: Enter/submit sends, the composer is disabled while a turn or approval is
   active, and only one turn can be started from the UI at a time.
 - While a turn runs, a working row offers **Stop**; cancellation leaves a "Stopped. Nothing was

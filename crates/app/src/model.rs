@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelRequestIssue,
-    ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason,
+    ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason, ModelStreamObserver,
 };
 
 /// 在调用供应商前校验通用输入，并在返回后校验中性响应契约。
@@ -18,6 +18,22 @@ pub(crate) async fn generate_reply(
         return Err(ModelProviderError::UnsupportedCapability);
     }
     let response = provider.generate(context, request).await?;
+    validate_response(&response)?;
+    Ok(response)
+}
+
+/// 流式变体：请求和响应校验与 `generate_reply` 一致，文本增量只用于临时展示。
+pub(crate) async fn generate_reply_streaming(
+    provider: &dyn ModelProvider,
+    context: &ModelContext,
+    request: &ModelRequest,
+    observer: &dyn ModelStreamObserver,
+) -> Result<ModelResponse, ModelProviderError> {
+    validate_request(request)?;
+    if !request.tools.is_empty() && !provider.supports_tool_calls() {
+        return Err(ModelProviderError::UnsupportedCapability);
+    }
+    let response = provider.generate_stream(context, request, observer).await?;
     validate_response(&response)?;
     Ok(response)
 }
