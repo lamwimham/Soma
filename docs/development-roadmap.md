@@ -6,7 +6,7 @@ This roadmap orders delivery by dependency and defines how to verify each milest
 
 Build a local-first Personal Agent that understands user requests, recalls scoped local memory, loads task-specific Skills, uses approved model providers, and performs scoped actions through controlled tool calls. Distributed execution and settlement follow once the team has validated local security, device identity, and task recovery. See [Agent Memory, Skills, and Tool Integration](agent-capabilities.md).
 
-The macOS and Windows launch targets, packaging requirements, and desktop acceptance scenarios are recorded in the [desktop MVP scope](desktop-mvp.md). Current delivery status, open gaps, and the ordered critical path are tracked in [milestone alignment](milestone-alignment.md).
+The macOS and Windows launch targets, packaging requirements, and desktop acceptance scenarios are recorded in the [desktop MVP scope](desktop-mvp.md). Current delivery status, open gaps, and the ordered critical path are tracked in [milestone alignment](milestone-alignment.md). Delivery priority (2026-12-26): macOS 14+ Apple silicon is the first end-to-end target; Windows 11 x64 is the lowest-priority launch target and follows macOS.
 
 ## Milestones
 

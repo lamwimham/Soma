@@ -2,6 +2,9 @@
 
 - Aligned: 2026-12-24 against `main` including #109, #110, #111 and #116; #40 is closed and
   #109 is merged. Refreshed with the B · Rooms Chat first slice of #115.
+- Delivery priority (2026-12-26): macOS 14+ Apple silicon is the first end-to-end target. Windows
+  11 x64 remains a launch target but is the lowest-priority workstream and must not block macOS
+  progress.
 - Scope: align the milestone roadmap, open issues and implemented evidence with the business goal of
   the desktop MVP, and keep the next steps on a single converging critical path.
 - Sources: [development roadmap](development-roadmap.md), [desktop MVP scope](desktop-mvp.md),
@@ -13,17 +16,18 @@
 The first release is a local-first desktop Agent for **macOS 14+ Apple silicon and Windows 11 x64**
 (`docs/desktop-mvp.md`): conversations with a configured model provider, scoped local memory,
 first-class Skills loaded on demand, and controlled Wasm/MCP tool calls through one host
-authorization path. **M0 through M3 form the desktop MVP**; M4+ is out of scope until M3 exit
-criteria are met.
+authorization path. **macOS 14+ Apple silicon is the first platform to reach end-to-end
+acceptance; Windows 11 x64 is the lowest-priority follow-up.** **M0 through M3 form the desktop
+MVP**; M4+ is out of scope until M3 exit criteria are met.
 
 ## Milestone status
 
 | Milestone | Business outcome | Implementation state | Open issues / evidence | Exit decision |
 | --- | --- | --- | --- | --- |
 | M0 Foundations | Workspace contracts, CI baseline, English-first maintenance, architecture | Complete | 9/9 closed | Complete |
-| M1 Security kernel | One policy/approval/grant/credential/audit path, verified on platforms | Code and contract tests complete; platform approval evidence pending | #24 (approval on both launch platforms), #30 (M1 acceptance matrix); evidence in `docs/m1-acceptance.md`; decision in `docs/desktop-approval-decision.md` | Keep open until #24/#30 platform rows are recorded. M1 harness uses ad-hoc/local signing; production signing is M2 |
-| M2 Local desktop agent | Interactive desktop workflow: conversation, memory, Skills, provider, English UI, packaging | Runtime, host composition, Tauri commands and headless tests landed. The B · Rooms Chat first slice landed under `ui/` (#115): conversation, first-run provider setup, external-L2 approval (**Ask first** / **Trust all**), session chip, Results shelf, Stop/Retry, catalog-backed English. User-initiated model sends have no approval card or OS presence check. Memory/Skills management panels, a separate activity timeline, Windows build/CI, packaging and windowed acceptance remain open. Data localization/redaction is a separate follow-up in `docs/backlog/data-localization-and-redaction.md` | #36 (packaging/manual acceptance), #113 (Windows x64 build/CI), #115 (remaining UI slices); design/scope in `docs/desktop-ui-rooms.md` | Keep open until remaining UI, packaging, Windows and manual runbook evidence exist |
-| M3 Controlled tools | Wasm/MCP tools, sources and approvals through the shared gateway, recovery of unknown outcomes | Contract/host implementation landed (#98–#109): MCP lifecycle/transports/tools/resources/prompts/remote Skills, shared gateway, audit references, fail-closed tests, restart/dispatch recovery tests. The Chat UI now renders real tool outcomes and inline approval for external L2 actions; MCP configuration/status UI remains open | #40 closed; #41 (cross-layer acceptance), #112 (MCP configuration/status/capability IPC/UI), #113/#115 (desktop build/UI) | Keep open until #41 acceptance evidence exists |
+| M1 Security kernel | One policy/approval/grant/credential/audit path, verified on platforms | Code and contract tests complete; platform approval evidence pending | #24 (approval on both launch platforms), #30 (M1 acceptance matrix); evidence in `docs/m1-acceptance.md`; decision in `docs/desktop-approval-decision.md` | Keep open until #24/#30; macOS rows are the current priority and Windows rows are the lowest-priority follow-up. M1 harness uses ad-hoc/local signing; production signing is M2 |
+| M2 Local desktop agent | Interactive desktop workflow: conversation, memory, Skills, provider, English UI, packaging | Runtime, host composition, Tauri commands and headless tests landed. The B · Rooms Chat first slice landed under `ui/` (#115): conversation, first-run provider setup, external-L2 approval (**Ask first** / **Trust all**), session chip, Results shelf, Stop/Retry, catalog-backed English. User-initiated model sends have no approval card or OS presence check. Memory/Skills management panels, a separate activity timeline, Windows build/CI, packaging and windowed acceptance remain open. Data localization/redaction is a separate follow-up in `docs/backlog/data-localization-and-redaction.md` | #36 (packaging/manual acceptance), #113 (Windows x64 build/CI), #115 (remaining UI slices); design/scope in `docs/desktop-ui-rooms.md` | Keep open until remaining UI, manual runbook evidence and packaging exist; prioritize macOS packaging and acceptance and treat Windows x64 as lowest priority |
+| M3 Controlled tools | Wasm/MCP tools, sources and approvals through the shared gateway, recovery of unknown outcomes | Contract/host implementation landed (#98–#109): MCP lifecycle/transports/tools/resources/prompts/remote Skills, shared gateway, audit references, fail-closed tests, restart/dispatch recovery tests. The Chat UI now renders real tool outcomes and inline approval for external L2 actions; MCP configuration/status UI remains open | #40 closed; #41 (cross-layer acceptance), #112 (MCP configuration/status/capability IPC/UI), #113/#115 (desktop build/UI) | Keep open until #41 acceptance evidence exists; prioritize macOS acceptance and defer Windows parity to the lowest-priority follow-up |
 | M4 Identity & sync | Device pairing, E2E CRDT sync | Not started | #50 | Start only after #41 |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI captured as deferred | #51, #114 (ADR-0001 revisit) | Start only after #50; #114 not on the MVP path |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit after desktop MVP |
@@ -45,20 +49,25 @@ criteria are met.
 
 ## Critical path (ordered, single focus)
 
-1. **M1 platform evidence (#24/#30).** Run the locally signed M1 harness on macOS 14+ Apple silicon
-   and Windows 11 x64; record evidence, cancellation, locked-device behavior, and the decision
-   addendum. Production Developer ID/notarization/Authenticode belongs to M2 packaging.
-2. **Finish the desktop UI and MCP surface (#115, #112).** The B · Rooms Chat first slice is in
-   `ui/`: conversation, first-run provider setup, external-L2 approval (**Ask first** /
+1. **macOS M1 evidence (#24/#30 macOS rows).** Run the locally signed M1 harness on macOS 14+
+   Apple silicon; record evidence, cancellation, locked-device behavior, and the decision
+   addendum. Production Developer ID/notarization belongs to M2 packaging. Windows rows follow at
+   the lowest priority.
+2. **Finish the macOS desktop UI and MCP surface (#115, #112).** The B · Rooms Chat first slice is
+   in `ui/`: conversation, first-run provider setup, external-L2 approval (**Ask first** /
    **Trust all**) + session chip, Results shelf, Stop/Retry, and catalog-backed English. Next:
    memory/Skills management UI (inspect/delete,
    Skill browsing), MCP configuration/status/capability IPC/UI over the existing host methods,
    and any accepted gaps from the windowed acceptance run. Voice, deliverables, and
    router/worker sessions are recorded as post-MVP milestones and are not part of this work.
-3. **Windows build/CI (#113) and packaging (#36).** Add the Windows x64 job, produce installable
-   builds, then execute and record `docs/desktop-acceptance.md` on both platforms.
-4. **Close #41 (M3 acceptance) and the M1/M2/M3 milestones**, then start M4 (#50) and M5 (#51).
-   Do not start M4/M5, M6/M7, real OAuth connectors, or the headless CLI (#114) before #41.
+3. **macOS packaging and acceptance (#36).** Produce the macOS Apple silicon installable,
+   execute and record `docs/desktop-acceptance.md` on macOS 14+ Apple silicon, then close #41
+   (M3 acceptance) and record the macOS M1/M2/M3 milestone evidence.
+4. **Lowest priority: Windows x64 parity (#113, Windows rows of #24/#30/#36).** Add the Windows
+   job and evidence only after the macOS end-to-end path is recorded; do not let it block macOS
+   progress. Close M1/M2/M3 formally once the required Mac and Windows rows exist, then start M4
+   (#50) and M5 (#51). Do not start M4/M5, M6/M7, real OAuth connectors, or the headless CLI
+   (#114) before #41.
 
 ## Deferred / non-goals for the desktop MVP
 
@@ -100,7 +109,8 @@ build on it without redoing the shell. None of these is part of M2/M3 or the Cha
 - Run and record the manual acceptance sequence (`docs/desktop-acceptance.md`); the Chat first
   slice now provides the UI, but a configured provider and OS approval evidence for interactive
   external actions are still needed.
-- Provide access to a Windows 11 x64 environment/runner for #113/#24 evidence.
+- Provide access to a Windows 11 x64 environment/runner only after macOS acceptance; Windows is
+  the lowest-priority workstream for #113/#24 evidence.
 - Confirm when to pull the headless CLI (#114) forward; default is after the desktop MVP.
 - Real third-party MCP server validation for #41 (current MCP tests use scripted transports and a
   fake HTTP client) — choose a server/test endpoint when running the M3 acceptance sequence.

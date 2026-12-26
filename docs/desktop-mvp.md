@@ -11,6 +11,8 @@ The first release is a local-first desktop application. M0 establishes the contr
 
 Apple silicon covers the current development environment. Windows x64 retains the second desktop platform proposed in the architecture. Intel macOS, Windows on Arm, and Linux remain candidates after the first release. Check the platform floor again against the chosen Tauri and platform dependencies before distributing packages. Mobile pairing and first iOS or Android bridge validation enter in M4. [Architecture design, sections 10–11](新一代Personal_Agent架构设计方案.docx)
 
+**Delivery priority (2026-12-26):** macOS 14+ Apple silicon is the first target to complete implementation, packaging, and end-to-end acceptance. Windows 11 x64 remains in the MVP scope but is the lowest-priority workstream and follows after macOS.
+
 ## Acceptance scenarios
 
 | Milestone | Scenario | Expected result |
