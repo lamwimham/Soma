@@ -43,7 +43,7 @@ Soma is an early-stage, local-first Personal Agent. One agent works across deskt
 | Identity | Separate identities for the owner, the agent (DID), and each device |
 | Sync | End-to-end encrypted CRDT across devices (planned, M4) |
 | Interface language | English first; catalog-backed localization with locale fallback |
-| Status | Pre-alpha — M0 complete; M1–M3 implementation landed; desktop UI Chat first slice landed; desktop MVP pending remaining UI slices, packaging, and platform evidence ([alignment](docs/milestone-alignment.md)) |
+| Status | Pre-alpha — M0 complete; M1–M3 implementation landed; desktop UI Chat first slice and MCP status/connect drawer landed; desktop MVP pending remaining MCP/UI slices, packaging, and platform evidence ([alignment](docs/milestone-alignment.md)) |
 | License | Apache-2.0 |
 
 ## Design goals
@@ -75,7 +75,7 @@ The planned host evaluates policy, verifies approval, enforces scoped grants, is
 
 ## Project status
 
-The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, approvals, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI under `ui/` now ships the B · Rooms Chat first slice (conversation, first-run provider setup, streamed assistant text, inline approval, Results, Memory and Skills drawers, Stop/Retry; [desktop UI direction](docs/desktop-ui-rooms.md)). MCP configuration IPC/UI, the remaining windowed acceptance run, notarization, and platform evidence are still open, and the Voice room, deliverables, and router/worker sessions are recorded as later milestones — see [milestone alignment](docs/milestone-alignment.md). Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7.
+The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, approvals, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI under `ui/` now ships the B · Rooms Chat first slice (conversation, first-run provider setup, streamed assistant text, inline approval, Results, Memory, Skills, and MCP drawers, Stop/Retry; [desktop UI direction](docs/desktop-ui-rooms.md)). Remaining MCP capability-read/credential editing, the remaining windowed acceptance run, notarization, and platform evidence are still open, and the Voice room, deliverables, and router/worker sessions are recorded as later milestones — see [milestone alignment](docs/milestone-alignment.md). Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7.
 
 ## Roadmap
 

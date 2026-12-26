@@ -33,19 +33,22 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   turn is active. The app-bar selector reads the initial value from `bootstrap`.
 - `memory_search`, `memory_capture`, `memory_inspect`, and `memory_delete` back the **Memory**
   drawer (search, save, inspect, delete). `list_skills`, `refresh_skills`, and `skill_content`
-  back the **Skills** drawer (discovery, refresh, on-demand inspection). `dispatches` and
-  `resolve_dispatch` remain available for later UI slices. Tool outcomes from the built-in loop
-  (for example `memory_search` or `load_skill`) also appear in the thread and Results shelf.
+  back the **Skills** drawer (discovery, refresh, on-demand inspection). `mcp_servers`,
+  `mcp_connect`, `mcp_disconnect`, and `mcp_reconnect` back the **MCP** drawer over
+  `mcp.json`-configured servers; their policy rules and current limitations are described in
+  [MCP lifecycle](mcp-lifecycle.md). `dispatches` and `resolve_dispatch` remain available for
+  later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
+  `load_skill`, or an MCP tool) also appear in the thread and Results shelf.
 - `translate` renders a catalog key with named arguments for dynamic copy.
 
 ## UI direction
 
 The selected direction is **B · Rooms**: a calm, conversation-first shell with warm paper
-surfaces, serif headings, right-hand Results, Memory, and Skills drawers, editorial inline
+surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, editorial inline
 approval cards, and a split first-run setup card. The Chat room is the only room in this slice;
 the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
-router/worker sessions, a compact/separate window, and MCP configuration UI are deliberately out
-of this slice. See
+router/worker sessions, a compact/separate window, and the full MCP capability-read/credential
+editing UI are deliberately out of this slice. See
 [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules
@@ -161,6 +164,11 @@ Non-macOS builds fail closed on interactive approval until a native adapter exis
   no streaming progress events for tool execution; the UI still shows a working row and then
   the committed turn. Each model round resets the transient text. Approval waiting has no
   visible countdown.
+- MCP servers are configured only by editing `mcp.json` and rebuilding/restarting the runtime;
+  the drawer can connect, disconnect, and retry, but it cannot edit servers or credentials, and
+  it cannot read resources, prompts, or remote Skills yet. Per-server `env` and credential
+  references are not supported. The explicit server setup still flows through the shared
+  policy, approval, grant, and audit path.
 - `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.
 
 ## Related

@@ -71,6 +71,47 @@ current Agent (`agent_did`) and turns ready servers' catalogs into `ready_capabi
 snapshots on non-ready servers are ignored so stale entries cannot leak into the Agent view.
 `DesktopHost::mcp_context()` builds this view from the host's manager and configured Agent.
 
+## Desktop configuration and status (2026-12-27 slice)
+
+The desktop composition root reads `mcp.json` from the app-data directory
+(`~/Library/Application Support/com.soma.agent/mcp.json` on macOS) whenever it builds a runtime.
+A missing file means no configured servers. A malformed or unsafe entry disables MCP for that
+launch with a stderr diagnostic rather than opening a partial server.
+
+```json
+{
+  "servers": [
+    {
+      "id": "echo",
+      "enabled": true,
+      "connect_timeout_ms": 15000,
+      "request_timeout_ms": 30000,
+      "transport": {
+        "type": "stdio",
+        "program": "/usr/bin/python3",
+        "args": ["/path/to/echo-server.py"]
+      }
+    }
+  ]
+}
+```
+
+Supported transports are `stdio` (an absolute program plus args) and `http` (an HTTPS endpoint),
+with bounded timeouts and at most 32 unique server ids. Per-server `env` and credential
+references are not accepted yet; the file is configuration, not a credential store, and secrets
+must not be placed in program arguments.
+
+For every configured server the desktop appends one `mcp.invoke` rule to the host policy, scoped
+to resource `mcp/<server>` (and the HTTPS destination for HTTP). The shared policy, approval,
+grant, and audit path still evaluates each call: Full Access auto-approves, while Read Only and
+Workspace Write require the existing interactive approval. Servers do not auto-connect. The
+**MCP** drawer shows state plus catalog origin/version and capability kinds, and offers
+Connect, Disconnect, and Retry. Connect/reconnect refreshes the `mcp/<server>/<tool>` namespace
+in the model tool catalog; disconnect removes it.
+
+Remaining desktop gaps: editing servers and credentials in the UI, per-server environment and
+credential references, resource/prompt/remote-Skill reads, and event-driven catalog refresh.
+
 ## Tool calls (#39 slice)
 
 `McpManager::call_tool(server, tool, arguments)` only runs against a `Ready` server and a tool in
@@ -165,5 +206,7 @@ second skill load requires a fresh approval cycle (the earlier single-use approv
 
 ## Not yet implemented
 
-- Desktop MCP IPC/configuration UI; the developer shell still starts with no configured MCP
-  servers by default. M3 end-to-end verification is tracked by #41.
+- The desktop MCP drawer can list, connect, disconnect, and retry configured servers, but it
+  cannot edit `mcp.json`, manage credential references, or read resources/prompts/remote Skills
+  yet. M3 end-to-end verification is tracked by #41; see
+  [desktop acceptance](desktop-acceptance.md) for the first windowed stdio-server probe.

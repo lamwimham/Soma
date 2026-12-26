@@ -11,6 +11,7 @@ use agent_core::conversation::{
     MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
 };
 use agent_core::identity::ExecutionId;
+use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::security::PermissionMode;
@@ -77,6 +78,31 @@ const UI_KEYS: &[&str] = &[
     "ui.skills.scope",
     "ui.skills.digest",
     "ui.skills.body",
+    "ui.mcp.title",
+    "ui.mcp.eyebrow",
+    "ui.mcp.subtitle",
+    "ui.mcp.config_hint",
+    "ui.mcp.refresh",
+    "ui.mcp.empty",
+    "ui.mcp.connect",
+    "ui.mcp.disconnect",
+    "ui.mcp.retry",
+    "ui.mcp.error",
+    "ui.mcp.server",
+    "ui.mcp.version",
+    "ui.mcp.transport",
+    "ui.mcp.capabilities",
+    "ui.mcp.no_capabilities",
+    "ui.mcp.state.configured",
+    "ui.mcp.state.connecting",
+    "ui.mcp.state.ready",
+    "ui.mcp.state.needs_auth",
+    "ui.mcp.state.failed",
+    "ui.mcp.state.disabled",
+    "ui.mcp.kind.tool",
+    "ui.mcp.kind.resource",
+    "ui.mcp.kind.prompt",
+    "ui.mcp.kind.skill",
     "ui.memory_saved_hint",
     "ui.retry_hint",
     "error.provider_unavailable",
@@ -198,6 +224,8 @@ const UI_KEYS: &[&str] = &[
     "a11y.memory_list",
     "a11y.skills",
     "a11y.skill_list",
+    "a11y.mcp",
+    "a11y.mcp_list",
     "ui.permissions.label",
     "ui.permissions.read_only",
     "ui.permissions.workspace_write",
@@ -235,6 +263,28 @@ pub struct SkillContentView {
     pub scope: String,
     pub content_digest: String,
     pub content: String,
+}
+
+#[derive(Serialize)]
+pub struct McpCapabilityView {
+    pub kind: String,
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Serialize)]
+pub struct McpCatalogView {
+    pub server_name: String,
+    pub server_version: String,
+    pub transport: String,
+    pub capabilities: Vec<McpCapabilityView>,
+}
+
+#[derive(Serialize)]
+pub struct McpServerView {
+    pub id: String,
+    pub state: String,
+    pub catalog: Option<McpCatalogView>,
 }
 
 #[derive(Serialize)]
@@ -502,6 +552,51 @@ pub fn refresh_skills(state: State<'_, AppState>) -> Result<Vec<SkillView>, UiEr
     Ok(skill_views(&state))
 }
 
+/// 列出已配置的 MCP 服务器状态与就绪目录。
+#[tauri::command]
+pub fn mcp_servers(state: State<'_, AppState>) -> Vec<McpServerView> {
+    mcp_views(&state.host())
+}
+
+#[tauri::command]
+pub async fn mcp_connect(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpServerView>, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let host = state.host();
+    host.mcp_connect(&id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_views(&host))
+}
+
+#[tauri::command]
+pub async fn mcp_disconnect(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpServerView>, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let host = state.host();
+    host.mcp_disconnect(&id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_views(&host))
+}
+
+#[tauri::command]
+pub async fn mcp_reconnect(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpServerView>, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    let host = state.host();
+    host.mcp_reconnect(&id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_views(&host))
+}
+
 /// 仅按调用者指定技能读取正文；目录中的来源校验与摘要比对由宿主完成。
 #[tauri::command]
 pub async fn skill_content(
@@ -644,6 +739,53 @@ fn skill_views(state: &AppState) -> Vec<SkillView> {
             content_digest: skill.content_digest.clone(),
         })
         .collect()
+}
+
+fn mcp_state_label(state: McpConnectionState) -> &'static str {
+    match state {
+        McpConnectionState::Configured => "configured",
+        McpConnectionState::Connecting => "connecting",
+        McpConnectionState::Ready => "ready",
+        McpConnectionState::NeedsAuth => "needs_auth",
+        McpConnectionState::Failed => "failed",
+        McpConnectionState::Disabled => "disabled",
+    }
+}
+
+fn mcp_catalog_view(catalog: &McpServerCatalog) -> McpCatalogView {
+    McpCatalogView {
+        server_name: catalog.server_name.clone(),
+        server_version: catalog.server_version.clone(),
+        transport: catalog.transport.to_owned(),
+        capabilities: catalog
+            .capabilities
+            .iter()
+            .map(|capability| McpCapabilityView {
+                kind: capability.kind.as_str().to_owned(),
+                name: capability.name.clone(),
+                description: capability.description.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn mcp_views(host: &DesktopHost) -> Vec<McpServerView> {
+    host.mcp_context()
+        .servers
+        .into_iter()
+        .map(|server| McpServerView {
+            id: server.server_id.to_string(),
+            state: mcp_state_label(server.state).to_owned(),
+            catalog: server.catalog.as_ref().map(mcp_catalog_view),
+        })
+        .collect()
+}
+
+fn mcp_server_id(state: &AppState, value: &str) -> Result<McpServerId, UiError> {
+    McpServerId::try_from(value).map_err(|_| UiError {
+        code: "mcp_error".to_owned(),
+        message: state.translator.translate("ui.mcp.error", &[]),
+    })
 }
 
 fn memory_view(item: MemoryItem) -> MemoryView {
@@ -814,6 +956,7 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         }
         HostError::Loop(AgentLoopError::ModelDenied(_)) => ("model_denied", "error.model_denied"),
         HostError::Audit(_) => ("audit_unavailable", "error.audit_unavailable"),
+        HostError::Mcp(_) => ("mcp_error", "ui.mcp.error"),
         _ => ("generic", "error.generic"),
     };
     UiError {
