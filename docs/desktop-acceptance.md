@@ -151,6 +151,24 @@ This was a follow-up probe after removing OS Keychain access.
   `credentials.json` (0600) excerpts without secrets.
 - This does not close #36.
 
+## macOS first-run setup probe - 2026-12-26 (A0 pass)
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: local debug `soma-desktop` with local credential storage; temporary clean app-data
+  profile; launched with no `SOMA_MODEL_*` environment variables and no saved provider.
+- **A0 pass**:
+  - The clean-profile launch opened the first-run setup card with no Keychain prompt. Empty-key
+    validation had already been captured in the local-secret probe on the same setup flow.
+  - Entering the endpoint/model and the test string `sk-test-acceptance-only`, then pressing
+    **Connect & continue**, opened Chat with `deepseek-chat · ready`. `provider.json` contained
+    no key; `credentials.json` existed with mode `0600`; a log scan found no copy of the test
+    string.
+  - Quitting and relaunching with the same profile loaded provider mode `configured` without
+    model environment variables or a Keychain prompt, and the top bar still showed
+    `deepseek-chat · ready`.
+  - No provider request was sent, so the test string was not validated against DeepSeek.
+- The temporary profile was deleted after the probe.
+
 ## macOS development-provider acceptance probe - 2026-12-26 (partial)
 
 This probe used the development echo provider with the new test controls; it did not call a
