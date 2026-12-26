@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::Translator;
+use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
     ConversationMessage, ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop,
     MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
@@ -13,7 +14,7 @@ use agent_core::identity::ExecutionId;
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::ModelProviderError;
 use agent_core::security::PermissionMode;
-use agent_core::skill::SkillScope;
+use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{DesktopHost, HostError};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -31,8 +32,9 @@ const UI_KEYS: &[&str] = &[
     "action.save",
     "action.inspect",
     "action.delete",
+    "action.hide",
     "conversation.empty",
-    "conversation.restored",
+    "conversation.restarted",
     "conversation.restore_failed",
     "timeline.model_response",
     "timeline.status.completed",
@@ -64,6 +66,17 @@ const UI_KEYS: &[&str] = &[
     "ui.memory.source",
     "ui.memory.id",
     "ui.skill_empty",
+    "ui.skills.title",
+    "ui.skills.eyebrow",
+    "ui.skills.subtitle",
+    "ui.skills.refresh",
+    "ui.skills.refreshed",
+    "ui.skills.refresh_failed",
+    "ui.skills.load_failed",
+    "ui.skills.version",
+    "ui.skills.scope",
+    "ui.skills.digest",
+    "ui.skills.body",
     "ui.memory_saved_hint",
     "ui.retry_hint",
     "error.provider_unavailable",
@@ -172,6 +185,7 @@ const UI_KEYS: &[&str] = &[
     "ui.approval.session_revoke",
     "a11y.message_input",
     "a11y.message_list",
+    "a11y.send",
     "a11y.working",
     "a11y.results",
     "a11y.provider",
@@ -182,6 +196,8 @@ const UI_KEYS: &[&str] = &[
     "a11y.stop",
     "a11y.memory",
     "a11y.memory_list",
+    "a11y.skills",
+    "a11y.skill_list",
     "ui.permissions.label",
     "ui.permissions.read_only",
     "ui.permissions.workspace_write",
@@ -208,6 +224,17 @@ pub struct SkillView {
     pub version: Option<String>,
     pub scope: String,
     pub content_digest: String,
+}
+
+#[derive(Serialize)]
+pub struct SkillContentView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: Option<String>,
+    pub scope: String,
+    pub content_digest: String,
+    pub content: String,
 }
 
 #[derive(Serialize)]
@@ -422,6 +449,50 @@ pub fn list_skills(state: State<'_, AppState>) -> Vec<SkillView> {
 }
 
 #[tauri::command]
+pub fn refresh_skills(state: State<'_, AppState>) -> Result<Vec<SkillView>, UiError> {
+    state
+        .host()
+        .refresh_skills()
+        .map_err(|error| skill_error(&state, &error))?;
+    Ok(skill_views(&state))
+}
+
+/// 仅按调用者指定技能读取正文；目录中的来源校验与摘要比对由宿主完成。
+#[tauri::command]
+pub async fn skill_content(
+    state: State<'_, AppState>,
+    skill_id: String,
+    scope: Option<String>,
+) -> Result<SkillContentView, UiError> {
+    let id = SkillId::try_from(skill_id).map_err(|_| {
+        skill_error(
+            &state,
+            &HostError::SkillResolve(SkillResolveError::NotFound),
+        )
+    })?;
+    let scope = match scope.as_deref() {
+        Some("user") => Some(SkillScope::User),
+        Some("project") => Some(SkillScope::Project),
+        None => None,
+        Some(_) => return Err(invalid_input(&state)),
+    };
+    let loaded = state
+        .host()
+        .load_skill(&id, scope)
+        .await
+        .map_err(|error| skill_error(&state, &error))?;
+    Ok(SkillContentView {
+        id: loaded.metadata.id.as_str().to_owned(),
+        name: loaded.metadata.name,
+        description: loaded.metadata.description,
+        version: loaded.metadata.version,
+        scope: skill_scope_label(loaded.metadata.scope).to_owned(),
+        content_digest: loaded.metadata.content_digest,
+        content: loaded.content,
+    })
+}
+
+#[tauri::command]
 pub fn translate(
     state: State<'_, AppState>,
     key: String,
@@ -507,6 +578,13 @@ fn parse_memory_id(state: &AppState, value: &str) -> Result<MemoryId, UiError> {
         })
 }
 
+fn skill_scope_label(scope: SkillScope) -> &'static str {
+    match scope {
+        SkillScope::User => "user",
+        SkillScope::Project => "project",
+    }
+}
+
 fn skill_views(state: &AppState) -> Vec<SkillView> {
     state
         .host()
@@ -517,10 +595,7 @@ fn skill_views(state: &AppState) -> Vec<SkillView> {
             name: skill.name.clone(),
             description: skill.description.clone(),
             version: skill.version.clone(),
-            scope: match skill.scope {
-                SkillScope::User => "user".to_owned(),
-                SkillScope::Project => "project".to_owned(),
-            },
+            scope: skill_scope_label(skill.scope).to_owned(),
             content_digest: skill.content_digest.clone(),
         })
         .collect()
@@ -645,6 +720,24 @@ fn execution_status(state: ExecutionState) -> String {
     .to_owned()
 }
 
+fn skill_error(state: &AppState, error: &HostError) -> UiError {
+    let (code, key) = match error {
+        HostError::SkillResolve(SkillResolveError::NotFound) => {
+            ("skill_not_found", "skill.not_found")
+        }
+        HostError::SkillResolve(SkillResolveError::Ambiguous) => {
+            ("skill_duplicate", "skill.duplicate")
+        }
+        HostError::SkillLoad(SkillLoadError::SourceChanged) => ("skill_changed", "skill.changed"),
+        HostError::SkillLoad(_) => ("skill_unavailable", "ui.skills.load_failed"),
+        _ => ("skill_unavailable", "ui.skills.refresh_failed"),
+    };
+    UiError {
+        code: code.to_owned(),
+        message: state.translator.translate(key, &[]),
+    }
+}
+
 fn ui_error(state: &AppState, error: &HostError) -> UiError {
     let (code, key) = match error {
         HostError::Loop(AgentLoopError::Provider(provider)) => match provider {
@@ -687,10 +780,21 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_app::catalog::Translator;
+    use agent_app::catalog::{CatalogError, Translator};
 
     fn result(value: serde_json::Value) -> ToolOutcome {
         ToolOutcome::Result { value }
+    }
+
+    #[test]
+    fn every_bootstrap_ui_key_exists_in_the_catalog() {
+        let translator = Translator::default();
+        for key in UI_KEYS {
+            match translator.translate_strict(key, &[]) {
+                Ok(_) | Err(CatalogError::MissingArgument) => {}
+                Err(error) => panic!("bootstrap key {key} is not usable: {error:?}"),
+            }
+        }
     }
 
     #[test]

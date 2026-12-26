@@ -42,6 +42,9 @@
     memoryItems: [],
     memoryQuery: '',
     memoryBusy: false,
+    skillsOpen: false,
+    skills: [],
+    skillsBusy: false,
     sessionUntil: 0,
     sessionTimer: null,
     previewTrigger: null,
@@ -428,6 +431,10 @@
       $('memoryDrawer').classList.remove('open');
       $('memoryDrawer').setAttribute('aria-hidden', 'true');
       $('memoryBtn').setAttribute('aria-expanded', 'false');
+      state.skillsOpen = false;
+      $('skillsDrawer').classList.remove('open');
+      $('skillsDrawer').setAttribute('aria-hidden', 'true');
+      $('skillsBtn').setAttribute('aria-expanded', 'false');
     }
     $('resultsDrawer').classList.toggle('open', state.resultsOpen);
     $('resultsDrawer').setAttribute('aria-hidden', state.resultsOpen ? 'false' : 'true');
@@ -631,6 +638,10 @@
       $('resultsDrawer').classList.remove('open');
       $('resultsDrawer').setAttribute('aria-hidden', 'true');
       $('resultsBtn').setAttribute('aria-expanded', 'false');
+      state.skillsOpen = false;
+      $('skillsDrawer').classList.remove('open');
+      $('skillsDrawer').setAttribute('aria-hidden', 'true');
+      $('skillsBtn').setAttribute('aria-expanded', 'false');
     }
     $('memoryDrawer').classList.toggle('open', state.memoryOpen);
     $('memoryDrawer').setAttribute('aria-hidden', state.memoryOpen ? 'false' : 'true');
@@ -638,6 +649,155 @@
     if (state.memoryOpen) {
       renderMemoryList();
       $('memorySearchInput').focus({ preventScroll: true });
+    }
+  }
+
+  /* ---------- skills ---------- */
+
+  function showSkillsError(message) {
+    const node = $('skillsError');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function showSkillsStatus(message) {
+    const node = $('skillsStatus');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function updateSkillsBusy() {
+    $('skillsRefreshBtn').disabled = state.skillsBusy;
+  }
+
+  function skillErrorText(error, fallbackKey) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text(fallbackKey || 'error.generic');
+  }
+
+  function renderSkillsList() {
+    const list = $('skillsList');
+    list.replaceChildren();
+    if (!state.skills.length) {
+      list.append(create('div', 'memory-empty', text('ui.skill_empty')));
+      return;
+    }
+    state.skills.forEach((skill) => list.append(skillCard(skill)));
+  }
+
+  async function inspectSkill(skill, article, button) {
+    const existing = article.querySelector('.skill-detail');
+    if (existing) {
+      existing.remove();
+      button.textContent = text('action.inspect');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const detail = await invoke('skill_content', {
+        skillId: skill.id,
+        scope: skill.scope,
+      });
+      if (!article.isConnected) return;
+      const node = create('div', 'skill-detail');
+      const rows = [
+        [text('ui.skills.scope'), detail.scope || skill.scope || '—'],
+        [text('ui.skills.version'), detail.version || '—'],
+        [text('ui.skills.digest'), detail.content_digest || '—'],
+      ];
+      rows.forEach(([label, value]) => {
+        node.append(
+          create('span', 'skill-detail-label', label),
+          create('span', 'skill-detail-value', value),
+        );
+      });
+      node.append(create('div', 'skill-body-label', text('ui.skills.body')));
+      node.append(create('pre', 'skill-body', detail.content || ''));
+      article.append(node);
+      button.textContent = text('action.hide');
+      showSkillsError('');
+    } catch (error) {
+      showSkillsError(skillErrorText(error, 'ui.skills.load_failed'));
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function skillCard(skill) {
+    const article = create('article', 'skill-item');
+    const head = create('div', 'skill-item-head');
+    head.append(
+      create('div', 'skill-name', skill.name || skill.id || ''),
+      create('span', 'skill-scope', skill.scope || ''),
+    );
+    article.append(head, create('p', 'skill-description', skill.description || '—'));
+
+    const meta = create('div', 'skill-meta');
+    if (skill.version) {
+      meta.append(create('span', '', `${text('ui.skills.version')} ${skill.version}`));
+    }
+    if (skill.id) meta.append(create('span', '', skill.id));
+    if (skill.content_digest) {
+      meta.append(
+        create(
+          'span',
+          '',
+          `${text('ui.skills.digest')} ${String(skill.content_digest).slice(0, 12)}`,
+        ),
+      );
+    }
+    article.append(meta);
+
+    const actions = create('div', 'skill-actions');
+    const inspect = create('button', 'memory-action', text('action.inspect'));
+    inspect.type = 'button';
+    inspect.addEventListener('click', () => inspectSkill(skill, article, inspect));
+    actions.append(inspect);
+    article.append(actions);
+    return article;
+  }
+
+  async function loadSkills(refresh) {
+    if (state.skillsBusy) return;
+    state.skillsBusy = true;
+    updateSkillsBusy();
+    showSkillsError('');
+    showSkillsStatus('');
+    try {
+      const items = await invoke(refresh ? 'refresh_skills' : 'list_skills');
+      state.skills = Array.isArray(items) ? items : [];
+      renderSkillsList();
+      if (refresh) showSkillsStatus(text('ui.skills.refreshed'));
+    } catch (error) {
+      showSkillsError(
+        skillErrorText(error, refresh ? 'ui.skills.refresh_failed' : 'error.generic'),
+      );
+    } finally {
+      state.skillsBusy = false;
+      updateSkillsBusy();
+    }
+  }
+
+  function setSkillsOpen(open) {
+    state.skillsOpen = !!open;
+    if (state.skillsOpen) {
+      state.resultsOpen = false;
+      $('resultsDrawer').classList.remove('open');
+      $('resultsDrawer').setAttribute('aria-hidden', 'true');
+      $('resultsBtn').setAttribute('aria-expanded', 'false');
+      state.memoryOpen = false;
+      $('memoryDrawer').classList.remove('open');
+      $('memoryDrawer').setAttribute('aria-hidden', 'true');
+      $('memoryBtn').setAttribute('aria-expanded', 'false');
+    }
+    $('skillsDrawer').classList.toggle('open', state.skillsOpen);
+    $('skillsDrawer').setAttribute('aria-hidden', state.skillsOpen ? 'false' : 'true');
+    $('skillsBtn').setAttribute('aria-expanded', state.skillsOpen ? 'true' : 'false');
+    if (state.skillsOpen) {
+      showSkillsStatus('');
+      renderSkillsList();
+      loadSkills(false);
+      $('skillsClose').focus({ preventScroll: true });
     }
   }
 
@@ -1197,10 +1357,17 @@
     showMemoryError('');
     showMemoryStatus('');
     updateMemoryBusy();
+    state.skillsOpen = false;
+    state.skills = [];
+    state.skillsBusy = false;
+    showSkillsError('');
+    showSkillsStatus('');
+    updateSkillsBusy();
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setResultsOpen(false);
     setMemoryOpen(false);
+    setSkillsOpen(false);
     setBusy(false);
     await renderProvider();
     await loadHistory();
@@ -1245,6 +1412,9 @@
     $('memoryClose').addEventListener('click', () => setMemoryOpen(false));
     $('memorySearchForm').addEventListener('submit', searchMemory);
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
+    $('skillsBtn').addEventListener('click', () => setSkillsOpen(!state.skillsOpen));
+    $('skillsClose').addEventListener('click', () => setSkillsOpen(false));
+    $('skillsRefreshBtn').addEventListener('click', () => loadSkills(true));
     $('permissionMode').addEventListener('change', async (event) => {
       const mode = event.target.value;
       if (mode === state.permissionMode) return;
@@ -1269,6 +1439,9 @@
       if (event.key !== 'Escape') return;
       if (!$('previewModal').hidden) {
         closePreview();
+      } else if (state.skillsOpen) {
+        setSkillsOpen(false);
+        $('skillsBtn').focus({ preventScroll: true });
       } else if (state.memoryOpen) {
         setMemoryOpen(false);
         $('memoryBtn').focus({ preventScroll: true });

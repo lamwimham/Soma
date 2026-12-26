@@ -10,7 +10,7 @@ pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUC
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use agent_app::agent::{AgentLoop, AgentLoopConfig, Cancellation, TurnOutcome, TurnRequest};
@@ -20,7 +20,10 @@ use agent_app::authorization::{
 use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
-use agent_app::skill::{SkillCatalog, SkillDiscoveryError, SkillRoot, SkillSource};
+use agent_app::skill::{
+    LoadedSkill, SkillCatalog, SkillDiscoveryError, SkillLoadError, SkillResolveError, SkillRoot,
+    SkillSource,
+};
 use agent_app::{
     Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS,
     OUTPUT_TOO_LARGE, TIMEOUT, TOOL_FAILED, UNKNOWN_OUTCOME, UNKNOWN_TOOL,
@@ -47,7 +50,7 @@ use agent_core::security::{
     ActionResource, ActionTarget, DataScope, HttpsEndpoint, PermissionModeHandle, PolicyDecision,
     PreparedAction,
 };
-use agent_core::skill::{SkillMetadata, SkillScope};
+use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::credentials::CredentialSecretStore;
 use agent_infra::grants::SqliteGrantStore;
@@ -81,6 +84,10 @@ pub enum HostError {
     Memory(#[from] MemoryServiceError),
     #[error(transparent)]
     SkillDiscovery(#[from] SkillDiscoveryError),
+    #[error(transparent)]
+    SkillResolve(#[from] SkillResolveError),
+    #[error(transparent)]
+    SkillLoad(#[from] SkillLoadError),
     #[error(transparent)]
     Audit(#[from] AuditStoreError),
     #[error(transparent)]
@@ -228,7 +235,7 @@ pub struct DesktopHost {
     store: SqliteAgentStore,
     audit: Arc<SqliteAuditLog<StoreClock>>,
     grants: Arc<SqliteGrantStore<StoreClock>>,
-    skills: SkillCatalog,
+    skills: RwLock<SkillCatalog>,
     policy: Arc<LocalPolicy>,
     provider: Arc<dyn ModelProvider>,
     clock: Clock,
@@ -374,7 +381,7 @@ impl DesktopHost {
             store,
             audit,
             grants,
-            skills,
+            skills: RwLock::new(skills),
             policy,
             provider,
             clock,
@@ -390,8 +397,35 @@ impl DesktopHost {
         &self.config.agent_did
     }
 
-    pub fn skill_summaries(&self) -> &[SkillMetadata] {
-        self.skills.summaries()
+    pub fn skill_summaries(&self) -> Vec<SkillMetadata> {
+        self.skills
+            .read()
+            .map(|skills| skills.summaries().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// 重新发现本地技能目录；刷新后目录与后续请求共用同一份目录。
+    pub fn refresh_skills(&self) -> Result<(), HostError> {
+        let refreshed = SkillCatalog::discover(self.config.skill_roots.clone())?;
+        *self.skills.write().map_err(|_| HostError::InvalidConfig)? = refreshed;
+        Ok(())
+    }
+
+    /// 按已发现元数据按需读取技能正文；读取时重新校验来源与摘要。
+    pub async fn load_skill(
+        &self,
+        id: &SkillId,
+        scope: Option<SkillScope>,
+    ) -> Result<LoadedSkill, HostError> {
+        let skills = self
+            .skills
+            .read()
+            .map_err(|_| HostError::InvalidConfig)?
+            .clone();
+        let metadata = skills.resolve(id, scope)?.clone();
+        Ok(skills
+            .load(&metadata, self.config.loop_config.max_skill_bytes)
+            .await?)
     }
 
     /// 一次完整的回合：接纳输入、策略授权、模型/工具循环、提交与审计。
@@ -403,6 +437,12 @@ impl DesktopHost {
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
+        // 在一回合开始时固定技能目录快照，避免刷新与回合内加载交错。
+        let skills = self
+            .skills
+            .read()
+            .map_err(|_| HostError::InvalidConfig)?
+            .clone();
         let tools = self
             .tools
             .lock()
@@ -439,7 +479,7 @@ impl DesktopHost {
             self.provider.as_ref(),
             &self.store,
             &self.store,
-            &self.skills,
+            &skills,
             &authorizer,
             self.config.loop_config.clone(),
             tools,

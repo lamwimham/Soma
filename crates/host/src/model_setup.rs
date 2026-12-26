@@ -144,13 +144,15 @@ pub fn assemble_model(
 
 /// 开发用回显 provider：回显最后一条用户消息，不访问网络。
 ///
-/// 仅开发/验收环境可用三个环境变量驱动本地失败与工具循环：
+/// 仅开发/验收环境可用环境变量驱动本地失败与工具循环：
 /// `SOMA_DEV_PROVIDER_FAIL_ONCE=1`、`SOMA_DEV_PROVIDER_DELAY_MS=<ms>`、
-/// `SOMA_DEV_PROVIDER_WRITE_FILE=1`。它们不改变配置化 provider 的行为。
+/// `SOMA_DEV_PROVIDER_WRITE_FILE=1`、`SOMA_DEV_PROVIDER_LOAD_SKILL=<id>`。它们不改变配置化
+/// provider 的行为。
 struct DevelopmentProvider {
     delay: Option<Duration>,
     fail_once: AtomicBool,
     scripted_write: bool,
+    scripted_skill: Option<String>,
 }
 
 impl DevelopmentProvider {
@@ -162,14 +164,24 @@ impl DevelopmentProvider {
             .map(|milliseconds| Duration::from_millis(milliseconds.min(60_000)));
         let fail_once = environment_flag("SOMA_DEV_PROVIDER_FAIL_ONCE");
         let scripted_write = environment_flag("SOMA_DEV_PROVIDER_WRITE_FILE");
-        Self::new(delay, fail_once, scripted_write)
+        let scripted_skill = std::env::var("SOMA_DEV_PROVIDER_LOAD_SKILL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        Self::new(delay, fail_once, scripted_write, scripted_skill)
     }
 
-    fn new(delay: Option<Duration>, fail_once: bool, scripted_write: bool) -> Self {
+    fn new(
+        delay: Option<Duration>,
+        fail_once: bool,
+        scripted_write: bool,
+        scripted_skill: Option<String>,
+    ) -> Self {
         Self {
             delay,
             fail_once: AtomicBool::new(fail_once),
             scripted_write,
+            scripted_skill,
         }
     }
 }
@@ -213,6 +225,24 @@ impl ModelProvider for DevelopmentProvider {
                 }],
                 stop_reason: ModelStopReason::ToolCalls,
             });
+        }
+        if let Some(id) = &self.scripted_skill {
+            if request.tools.iter().any(|tool| tool.name == "load_skill")
+                && request
+                    .messages
+                    .last()
+                    .is_some_and(|message| message.role == ModelRole::User)
+            {
+                return Ok(ModelResponse {
+                    text: String::new(),
+                    tool_calls: vec![ModelToolCall {
+                        call_id: format!("dev-load-skill-{}", Uuid::new_v4()),
+                        name: "load_skill".to_owned(),
+                        arguments: serde_json::json!({"id": id}),
+                    }],
+                    stop_reason: ModelStopReason::ToolCalls,
+                });
+            }
         }
         let text = request
             .messages
@@ -270,7 +300,7 @@ mod tests {
 
     #[tokio::test]
     async fn development_provider_fails_once_then_recovers() {
-        let provider = DevelopmentProvider::new(None, true, false);
+        let provider = DevelopmentProvider::new(None, true, false, None);
         let request = user_request(false);
         assert!(matches!(
             provider.generate(&context(), &request).await,
@@ -283,7 +313,7 @@ mod tests {
 
     #[tokio::test]
     async fn development_provider_can_emit_a_scripted_write_then_final_text() {
-        let provider = DevelopmentProvider::new(None, false, true);
+        let provider = DevelopmentProvider::new(None, false, true, None);
         let mut request = user_request(true);
         let response = provider.generate(&context(), &request).await.unwrap();
         assert_eq!(response.stop_reason, ModelStopReason::ToolCalls);
@@ -297,6 +327,33 @@ mod tests {
         request.messages.push(ModelMessage {
             role: ModelRole::Tool,
             text: "written".to_owned(),
+            tool_call_id: Some("call".to_owned()),
+            tool_calls: Vec::new(),
+        });
+        let response = provider.generate(&context(), &request).await.unwrap();
+        assert_eq!(response.stop_reason, ModelStopReason::EndTurn);
+        assert!(response.tool_calls.is_empty());
+        assert_eq!(response.text, "Development provider reply: hello");
+    }
+
+    #[tokio::test]
+    async fn development_provider_can_emit_a_scripted_skill_load() {
+        let provider = DevelopmentProvider::new(None, false, false, Some("cite".to_owned()));
+        let mut request = user_request(false);
+        request.tools = vec![ModelToolDefinition {
+            name: "load_skill".to_owned(),
+            description: String::new(),
+            input_schema: json!({}),
+        }];
+        let response = provider.generate(&context(), &request).await.unwrap();
+        assert_eq!(response.stop_reason, ModelStopReason::ToolCalls);
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].name, "load_skill");
+        assert_eq!(response.tool_calls[0].arguments, json!({"id": "cite"}));
+
+        request.messages.push(ModelMessage {
+            role: ModelRole::Tool,
+            text: "loaded".to_owned(),
             tool_call_id: Some("call".to_owned()),
             tool_calls: Vec::new(),
         });
