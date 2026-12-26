@@ -76,7 +76,8 @@ snapshots on non-ready servers are ignored so stale entries cannot leak into the
 The desktop composition root reads `mcp.json` from the app-data directory
 (`~/Library/Application Support/com.soma.agent/mcp.json` on macOS) whenever it builds a runtime.
 A missing file means no configured servers. A malformed or unsafe entry disables MCP for that
-launch with a stderr diagnostic rather than opening a partial server.
+launch with a stderr diagnostic rather than opening a partial server. Edits take effect on the
+next runtime build (restart or provider reconfiguration).
 
 ```json
 {
@@ -110,7 +111,8 @@ Connect, Disconnect, and Retry. Connect/reconnect refreshes the `mcp/<server>/<t
 in the model tool catalog; disconnect removes it.
 
 Remaining desktop gaps: editing servers and credentials in the UI, per-server environment and
-credential references, resource/prompt/remote-Skill reads, and event-driven catalog refresh.
+credential references, resource/prompt/remote-Skill reads, event-driven catalog refresh, and
+surfacing `mcp.json` parse errors in the drawer (they currently go to stderr).
 
 ## Tool calls (#39 slice)
 
