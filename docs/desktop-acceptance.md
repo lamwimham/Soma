@@ -151,22 +151,32 @@ This was a follow-up probe after removing OS Keychain access.
   `credentials.json` (0600) excerpts without secrets.
 - This does not close #36.
 
-## macOS development-provider failure/retry probe - 2026-12-26 (partial)
+## macOS development-provider acceptance probe - 2026-12-26 (partial)
 
 This probe used the development echo provider with the new test controls; it did not call a
 configured provider.
 
 - Host: macOS 15.5 (24F74), Apple silicon.
 - Build: local debug `soma-desktop` with the development-provider controls; temporary clean
-  app-data profile.
+  app-data profiles.
 - **A2 partial pass** - with `SOMA_DEV_PROVIDER_FAIL_ONCE=1`, a prompt produced the error card
   "The model provider is unavailable." with **Retry**; the user message remained visible. **Retry**
   rendered the echo reply without duplicating the user message. The production network/endpoint
   failure path remains to be recorded against a configured provider.
-- Not completed in this probe: A3 Stop with `SOMA_DEV_PROVIDER_DELAY_MS`, and A5
-  `SOMA_DEV_PROVIDER_WRITE_FILE` under **Read Only**/**Workspace Write**. The controls' unit tests
-  cover the provider responses; windowed probes remain open.
-- The temporary profile was deleted after the probe.
+- **A3 pass with the development provider** - with `SOMA_DEV_PROVIDER_DELAY_MS=10000`, the
+  working row appeared with Stop. Stop produced "Stopped. Nothing was sent.", no reply appeared
+  for the stopped turn, and the composer re-enabled. The next prompt produced the echo reply.
+  A configured-provider cancellation run remains open.
+- **A5 partial pass with the development provider** - with `SOMA_DEV_PROVIDER_WRITE_FILE=1`:
+  - **Read Only** produced the tool outcome "Tool failed: permission_denied write_file"; the
+    Results count increased, and no `dev-acceptance.txt` existed in the workspace.
+  - **Workspace Write** produced "File written: dev-acceptance.txt write_file" and wrote the file
+    with content `dev-ok`.
+  - The mode switch updated the selector hint and persisted in `settings.json`. The **Full
+    Access** external-L2 no-card path still requires an external tool and remains deferred.
+- Remaining: A2 against a configured provider, A3/A5 against a configured provider, and the A5
+  external-approval subcheck.
+- The temporary profiles were deleted after the probe.
 
 ## Out of scope for this run
 
