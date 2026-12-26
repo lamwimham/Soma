@@ -292,6 +292,7 @@ pub enum SkillResolveError {
 }
 
 /// 已发现技能的目录。摘要用于上下文组装，正文只在 `load_skill` 成功后读取。
+#[derive(Debug, Clone)]
 pub struct SkillCatalog {
     roots: Vec<SkillRoot>,
     skills: Vec<SkillMetadata>,

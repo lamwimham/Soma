@@ -32,18 +32,18 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   `full_access`) in `settings.json` and clears active approval sessions; it is rejected while a
   turn is active. The app-bar selector reads the initial value from `bootstrap`.
 - `memory_search`, `memory_capture`, `memory_inspect`, and `memory_delete` back the **Memory**
-  drawer (search, save, inspect, delete). `list_skills`, `dispatches`, and `resolve_dispatch`
-  remain available for later UI slices; the Chat first slice does not render management panels
-  for Skills or dispatches. Tool outcomes from the built-in loop (for example `memory_search` or
-  `load_skill`) also appear in the thread and Results shelf.
+  drawer (search, save, inspect, delete). `list_skills`, `refresh_skills`, and `skill_content`
+  back the **Skills** drawer (discovery, refresh, on-demand inspection). `dispatches` and
+  `resolve_dispatch` remain available for later UI slices. Tool outcomes from the built-in loop
+  (for example `memory_search` or `load_skill`) also appear in the thread and Results shelf.
 - `translate` renders a catalog key with named arguments for dynamic copy.
 
 ## UI direction
 
 The selected direction is **B · Rooms**: a calm, conversation-first shell with warm paper
-surfaces, serif headings, right-hand Results and Memory drawers, editorial inline approval cards,
-and a split first-run setup card. The Chat room is the only room in this slice; the top bar keeps
-the Rooms language so a Voice room can be added later. Skills management, Voice, deliverables,
+surfaces, serif headings, right-hand Results, Memory, and Skills drawers, editorial inline
+approval cards, and a split first-run setup card. The Chat room is the only room in this slice;
+the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
 router/worker sessions, a compact/separate window, and MCP configuration UI are deliberately out
 of this slice. See
 [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.

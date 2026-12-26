@@ -26,7 +26,7 @@ use agent_core::security::policy::PolicyEvaluation;
 use agent_core::security::ActionPlugin;
 use agent_core::security::PreparedAction;
 use agent_core::security::{ActionId, HttpsEndpoint, PermissionMode, PermissionModeHandle};
-use agent_core::skill::SkillScope;
+use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{
     ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, McpSetup, ModelCredential,
     WasmToolSetup,
@@ -467,6 +467,77 @@ async fn loads_a_skill_on_demand_and_not_for_unrelated_turns() {
         .messages
         .iter()
         .any(|message| message.text.contains("Always cite sources.")));
+}
+
+#[tokio::test]
+async fn refreshes_skills_and_rejects_stale_bodies() {
+    let directory = TempDirectory::new("skill-refresh");
+    let skills = TempDirectory::new("skill-refresh-root");
+    let skill_directory = skills.path().join("cite");
+    std::fs::create_dir_all(&skill_directory).unwrap();
+    let write_skill = |version: &str, body: &str| {
+        std::fs::write(
+            skill_directory.join("SKILL.md"),
+            format!(
+                "---\nname: Cite\ndescription: Cite sources\nversion: '{version}'\n---\n{body}\n"
+            ),
+        )
+        .unwrap();
+    };
+    write_skill("1", "Always cite sources.");
+    let root = SkillRoot {
+        scope: SkillScope::Project,
+        directory: skills.path().to_owned(),
+    };
+    let clock = Clock::new();
+    let provider = ScriptedProvider::scripted(Vec::new());
+    let host = open_host(
+        host_config(
+            &directory,
+            &did("did:web:agent.example"),
+            vec![root],
+            &clock,
+        ),
+        provider,
+        &clock,
+    );
+    let id = SkillId::try_from("cite".to_owned()).unwrap();
+    assert_eq!(host.skill_summaries().len(), 1);
+    assert_eq!(
+        host.load_skill(&id, Some(SkillScope::Project))
+            .await
+            .unwrap()
+            .content,
+        "Always cite sources.\n"
+    );
+
+    // 元数据发现后正文被改写：读取必须拒绝旧摘要。
+    write_skill("2", "Updated citation rules.");
+    assert!(matches!(
+        host.load_skill(&id, Some(SkillScope::Project)).await,
+        Err(HostError::SkillLoad(_))
+    ));
+
+    host.refresh_skills().unwrap();
+    let refreshed = host.skill_summaries();
+    assert_eq!(refreshed[0].version.as_deref(), Some("2"));
+    assert_eq!(
+        host.load_skill(&id, Some(SkillScope::Project))
+            .await
+            .unwrap()
+            .content,
+        "Updated citation rules.\n"
+    );
+
+    let added = skills.path().join("summarize");
+    std::fs::create_dir_all(&added).unwrap();
+    std::fs::write(
+        added.join("SKILL.md"),
+        "---\nname: Summarize\ndescription: Summarize notes\n---\nKeep it short.\n",
+    )
+    .unwrap();
+    host.refresh_skills().unwrap();
+    assert_eq!(host.skill_summaries().len(), 2);
 }
 
 #[tokio::test]

@@ -30,6 +30,8 @@ pub fn run() {
             commands::memory_inspect,
             commands::memory_delete,
             commands::list_skills,
+            commands::refresh_skills,
+            commands::skill_content,
             commands::translate,
             commands::dispatches,
             commands::resolve_dispatch,

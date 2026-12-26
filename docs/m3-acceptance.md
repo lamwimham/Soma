@@ -57,9 +57,9 @@ results must be recorded before the desktop MVP is declared complete).
    and Windows x64 build/CI plus the Windows approval adapter remain open.
 2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
    first-run provider setup, external-L2 approval card + session chip with the **Permissions**
-   selector, Results shelf, Memory drawer, and Stop/Retry over the real Tauri IPC. The Skills
-   management panel, a separate activity timeline, and MCP configuration/status UI (#112)
-   remain open follow-ups, as do the windowed acceptance evidence and the deferred Voice room,
+   selector, Results shelf, Memory and Skills drawers, and Stop/Retry over the real Tauri IPC.
+   A separate activity timeline and MCP configuration/status UI (#112) remain open follow-ups,
+   as do the windowed acceptance evidence and the deferred Voice room,
    deliverables, router/worker sessions, compact window, and additional locales recorded in
    [desktop UI direction](desktop-ui-rooms.md).
 3. MCP configuration/status/capability IPC/UI (#112): MCP can be configured only in code through

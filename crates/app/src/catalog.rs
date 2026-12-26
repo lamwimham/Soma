@@ -268,6 +268,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("action.reject", "Reject"),
     ("action.inspect", "Inspect"),
     ("action.delete", "Delete"),
+    ("action.hide", "Hide"),
     ("conversation.empty", "Start a conversation."),
     (
         "conversation.restore_failed",
@@ -380,6 +381,23 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.memory.source", "Source"),
     ("ui.memory.id", "Memory ID"),
     ("ui.skill_empty", "No skills discovered."),
+    ("ui.skills.title", "Skills"),
+    ("ui.skills.eyebrow", "Local capabilities"),
+    (
+        "ui.skills.subtitle",
+        "Skills loaded on demand from this agent's local folders.",
+    ),
+    ("ui.skills.refresh", "Refresh"),
+    ("ui.skills.refreshed", "Skills refreshed."),
+    (
+        "ui.skills.refresh_failed",
+        "The Skill catalog could not be refreshed.",
+    ),
+    ("ui.skills.load_failed", "The Skill could not be loaded."),
+    ("ui.skills.version", "Version"),
+    ("ui.skills.scope", "Scope"),
+    ("ui.skills.digest", "Digest"),
+    ("ui.skills.body", "Instructions"),
     (
         "ui.memory_saved_hint",
         "Memory saved. It is scoped to this agent.",
@@ -553,6 +571,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("a11y.timeline", "Activity timeline"),
     ("a11y.memory", "Memory management"),
     ("a11y.memory_list", "Retained memory list"),
+    ("a11y.skills", "Skills management"),
     ("a11y.skill_list", "Available skills"),
 ];
 

@@ -9,9 +9,10 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
   [desktop UI direction](desktop-ui-rooms.md)). The shell supports the first-run setup card,
   chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions,
-  Stop/Retry, the Results shelf, the Memory drawer, and the session approval chip.
-- Not in this slice, so the related rows are deferred: the Skills management panel
-  (C1/C2 below) and MCP configuration/status UI (#112). The backend commands remain.
+  Stop/Retry, the Results shelf, the Memory drawer, the Skills drawer, and the session approval
+  chip.
+- Not in this slice, so the related rows are deferred: MCP configuration/status UI (#112) and
+  the external-L2 approval rows below. The backend commands remain.
 - macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
   is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
   currently fails closed).
@@ -63,6 +64,8 @@ provider and are not substitutes for configured-provider acceptance evidence:
   generating, for Stop/cancel probes.
 - `SOMA_DEV_PROVIDER_WRITE_FILE=1` makes a user turn return a scripted `write_file` call for
   `dev-acceptance.txt` with content `dev-ok`, followed by the echo reply.
+- `SOMA_DEV_PROVIDER_LOAD_SKILL=<id>` makes a user turn return a scripted `load_skill` call for
+  that Skill id, followed by the echo reply.
 
 ## Scenarios
 
@@ -76,14 +79,14 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; **Full Access** shows no approval card | Screenshot + `settings.json` excerpt |
 | B1 | Memory retained across restart | Open **Memory**, save a fact, quit, relaunch, open **Memory**, and search for it | The saved item is present after restart and scoped to the current agent; **Inspect** shows memory ID, source, and updated time | Screenshots + memory search result |
 | B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
+| C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Results count includes the `load_skill` call | Screenshot + tool call record |
+| C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots + host test |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
-Deferred rows (not runnable in the Chat first slice; kept for the next UI slice):
+Deferred rows (not runnable without an external L2 tool in this slice):
 
 | # | Scenario | Why deferred |
 | --- | --- | --- |
-| C1 | Skill loaded on demand via UI timeline | No Skills panel or separate activity timeline; tool outcomes appear in the thread/Results shelf and are covered by host tests |
-| C2 | Skill change detection | Same |
 | D1 | External approval denied | Requires a configured external L2 tool in the UI; none in this slice |
 | D2 | External approval once/session chip | Same |
 | D3 | External device verification failure | Same |
@@ -119,7 +122,8 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
   - **Not run:** A0 (clean-profile first-run setup), A2 (invalid endpoint/offline retry), A3
     (Stop/cancel), A5 (permission-mode change and restart; the pre-mode legacy selector was not
     tested either).
-  - **Deferred by the Chat first slice:** B1/B2, C1/C2, D1-D3, and E2.
+  - **Deferred at the time of that probe:** B1/B2, C1/C2, D1-D3, and E2. Later probes below cover
+    B1/B2 and C1/C2 to the extent stated there; D/E rows remain deferred.
 - Evidence captured locally: screenshots of the reply/Results/preview, workspace file content,
   conversation rows 45-47, and the audit records above. No API key is recorded.
 - This does not close #36; packaging, the remaining runnable rows, signed M1 evidence, and the
@@ -211,6 +215,25 @@ This probe used the development echo provider and a temporary clean app-data pro
   After another restart, the same search still returned no matches.
 - The temporary profile was deleted after the probe.
 
+## macOS Skills drawer probe - 2026-12-26 (partial)
+
+This probe used the development echo provider and a temporary clean app-data profile with
+`skills/user/cite/SKILL.md` present.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: local debug `soma-desktop` with the Skills drawer and `SOMA_DEV_PROVIDER_LOAD_SKILL=cite`.
+- **C1 pass with the development provider** - **Skills** listed the discovered `cite` Skill with
+  its user scope, version, id, and digest. **Inspect** loaded the body from disk only on demand.
+  A prompt produced a scripted `load_skill` call; the thread showed "Skill loaded: cite" with the
+  `load_skill` tool chip, and **Results** counted two committed `load_skill` outcomes over two
+  turns. No approval card appeared. A configured-provider Skill turn remains open.
+- **C2 partial pass** - after editing `SKILL.md` following discovery, **Inspect** reported
+  "The Skill changed since it was discovered."; **Refresh** then showed "Skills refreshed." and
+  updated the version and digest. Refreshed content loading is covered by the host test
+  `refreshes_skills_and_rejects_stale_bodies`; the same-window load immediately after Refresh
+  was not captured because the probe window lost focus to another application.
+- The temporary profile was deleted after the probe.
+
 ## macOS signed-package probe - 2026-12-26
 
 - Host: macOS 15.5 (24F74), Apple silicon.
@@ -230,9 +253,8 @@ This probe used the development echo provider and a temporary clean app-data pro
 - Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
 - Windows Hello approval evidence (a Windows x64 machine is required).
 - `SOMA_APPROVAL_MODE=auto` (development only).
-- Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, memory
-  and Skills management UI, and MCP configuration UI (later slices; see
-  [desktop UI direction](desktop-ui-rooms.md)).
+- Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, and MCP
+  configuration UI (later slices; see [desktop UI direction](desktop-ui-rooms.md)).
 
 ## After the run
 
