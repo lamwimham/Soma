@@ -82,6 +82,31 @@ Deferred rows (not runnable in the Chat first slice; kept for the next UI slice)
 - The last browser-mock run is recorded in [desktop UI direction](desktop-ui-rooms.md); it is
   not windowed acceptance evidence.
 
+## macOS windowed run - 2026-12-26 (partial)
+
+This was a local macOS-first smoke run on the existing app-data profile, not a clean-profile run.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: local debug `soma-desktop` from `main@dbcd13e`; workspace version `0.1.0`.
+- Provider: configured `deepseek-chat`; `settings.json` had `external_tools_trusted: true`
+  (**External tools: Trust all**). Model sends auto-approved as intended.
+- Results:
+  - **A1 pass** - a real prompt (`请创建 mac-acceptance.txt，内容写 mac-ok`) invoked `write_file`,
+    created a 7-byte file, rendered the reply with no approval card, and increased Results to 3.
+    Audit has `model.invoke` policy, approval, grant-issued, grant-used, and outcome records plus
+    `workspace.write` policy/outcome records.
+  - **A4 pass (backdrop close not separately checked)** - Results listed only real tool outcomes;
+    the new result preview showed tool, call id, outcome, summary, and raw result. The close button
+    and Escape closed the preview and left focus on the trigger.
+  - **E1 pass** - the system locale was `zh-Hans-CN`; the chat UI rendered English fallback copy.
+  - **Not run:** A0 (clean-profile first-run setup), A2 (invalid endpoint/offline retry), A3
+    (Stop/cancel), A5 (External tools selector change and restart).
+  - **Deferred by the Chat first slice:** B1/B2, C1/C2, D1-D3, and E2.
+- Evidence captured locally: screenshots of the reply/Results/preview, workspace file content,
+  conversation rows 45-47, and the audit records above. No API key is recorded.
+- This does not close #36; packaging, the remaining runnable rows, signed M1 evidence, and the
+  deferred UI slices remain open.
+
 ## Out of scope for this run
 
 - Production signed/notarized packaging (M2) and the M1 locally signed platform checks (#24).
