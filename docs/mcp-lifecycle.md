@@ -115,9 +115,11 @@ disconnect, and reconnect operations are disabled while a read is in flight, and
 list prunes output for capabilities that are no longer present. Connect/reconnect refreshes the
 `mcp/<server>/<tool>` namespace in the model tool catalog; disconnect removes it.
 
+If `mcp.json` failed validation when the runtime was built, the drawer displays a generic load
+error and the detailed diagnostic goes to stderr; file contents are never echoed in the UI.
+
 Remaining desktop gaps: editing servers and credentials in the UI, per-server environment and
-credential references, event-driven catalog refresh, and surfacing `mcp.json` parse errors in the
-drawer (they currently go to stderr).
+credential references, and event-driven catalog refresh.
 
 ## Tool calls (#39 slice)
 
@@ -213,7 +215,8 @@ second skill load requires a fresh approval cycle (the earlier single-use approv
 
 ## Not yet implemented
 
-- The desktop MCP drawer can list, connect, disconnect, retry, and read advertised resources,
-  prompts, remote Skills, and listed Skill files, but it cannot edit `mcp.json`, manage credential
-  references, or surface configuration parse errors. M3 end-to-end verification is tracked by
-  #41; see [desktop acceptance](desktop-acceptance.md) for the first windowed stdio-server probe.
+- The desktop MCP drawer can list, connect, disconnect, retry, read advertised resources, prompts,
+  remote Skills, and listed Skill files, and show a generic load error for malformed configuration,
+  but it cannot edit `mcp.json` or manage credential references. M3 end-to-end verification is
+  tracked by #41; see [desktop acceptance](desktop-acceptance.md) for the first windowed
+  stdio-server probe.

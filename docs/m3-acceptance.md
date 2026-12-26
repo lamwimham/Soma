@@ -67,8 +67,9 @@ results must be recorded before the desktop MVP is declared complete).
    appends per-server `mcp.invoke` and `mcp.read` policy rules, and shows server state/catalog with
    Connect/Disconnect/Retry in the MCP drawer. The drawer can lazily read advertised resources,
    prompts (with JSON arguments), remote Skills, and listed Skill files through host `mcp.read`;
-   the windowed approval probe for these reads is still pending. Server/credential editing,
-   per-server environment, parse-error display, and event-driven refresh are not implemented.
+   the windowed approval probe for these reads is still pending. Malformed configuration is
+   surfaced as a generic drawer error. Server/credential editing, per-server environment, and
+   event-driven refresh are not implemented.
    #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect re-approval test).
 4. macOS manual acceptance is partially recorded in `docs/desktop-acceptance.md`; a local stdio
    MCP echo server was exercised with the real provider in debug and signed builds for tool

@@ -20,9 +20,10 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   args, or an HTTPS endpoint); malformed entries disable MCP for that launch. The desktop appends
   minimal `mcp.invoke` and `mcp.read` policy rules for each configured server. The MCP drawer shows
   connection state and ready catalogs, and reads resources, prompts, remote Skills, and listed
-  Skill files through the host's `mcp.read` path with the normal approval card. Editing servers or
-  credentials, per-server environment, parse-error display, and event-driven refresh are not
-  implemented. See [MCP lifecycle](../docs/mcp-lifecycle.md) and the
+  Skill files through the host's `mcp.read` path with the normal approval card. Malformed
+  configuration shows a generic load error in the drawer. Editing servers or credentials,
+  per-server environment, and event-driven refresh are not implemented. See
+  [MCP lifecycle](../docs/mcp-lifecycle.md) and the
   [desktop acceptance runbook](../docs/desktop-acceptance.md).
 - First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
   key. The key goes through the M1 credential boundary into `credentials.json` in app-data

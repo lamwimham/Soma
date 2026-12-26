@@ -86,6 +86,7 @@ const UI_KEYS: &[&str] = &[
     "ui.mcp.eyebrow",
     "ui.mcp.subtitle",
     "ui.mcp.config_hint",
+    "ui.mcp.config_error",
     "ui.mcp.refresh",
     "ui.mcp.empty",
     "ui.mcp.connect",
@@ -637,6 +638,12 @@ pub fn refresh_skills(state: State<'_, AppState>) -> Result<Vec<SkillView>, UiEr
 #[tauri::command]
 pub fn mcp_servers(state: State<'_, AppState>) -> Vec<McpServerView> {
     mcp_views(&state.host())
+}
+
+/// 启动时 `mcp.json` 未通过校验时返回 true；界面只展示通用错误，不暴露文件内容或路径。
+#[tauri::command]
+pub fn mcp_config_error(state: State<'_, AppState>) -> bool {
+    state.mcp_config_error()
 }
 
 #[tauri::command]

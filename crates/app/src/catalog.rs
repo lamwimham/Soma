@@ -408,6 +408,10 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
         "ui.mcp.config_hint",
         "Servers are read from mcp.json in Soma's app-data folder at launch.",
     ),
+    (
+        "ui.mcp.config_error",
+        "MCP configuration could not be loaded. Check mcp.json and restart.",
+    ),
     ("ui.mcp.refresh", "Refresh"),
     ("ui.mcp.empty", "No MCP servers configured."),
     ("ui.mcp.connect", "Connect"),

@@ -34,6 +34,7 @@ pub fn run() {
             commands::refresh_skills,
             commands::skill_content,
             commands::mcp_servers,
+            commands::mcp_config_error,
             commands::mcp_connect,
             commands::mcp_disconnect,
             commands::mcp_reconnect,

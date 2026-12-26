@@ -168,8 +168,9 @@ Non-macOS builds fail closed on interactive approval until a native adapter exis
   visible countdown.
 - MCP servers are configured only by editing `mcp.json` and rebuilding/restarting the runtime;
   the drawer can connect, disconnect, retry, and read advertised resources, prompts, and remote
-  Skills, but it cannot edit servers or credentials, show `mcp.json` parse errors, or refresh on
-  server-pushed catalog changes. Per-server `env` and credential references are not supported.
+  Skills, but it cannot edit servers or credentials or refresh on server-pushed catalog changes.
+  A malformed `mcp.json` is surfaced in the drawer as a generic load error. Per-server `env` and
+  credential references are not supported.
   The explicit server setup still flows through the shared policy, approval, grant, and audit
   path.
 - `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.

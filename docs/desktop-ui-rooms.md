@@ -167,9 +167,9 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
   instructions, and file text are rendered in the drawer with `textContent`; output is pruned
   when a capability disappears and cleared on connect/disconnect/reconnect.
 - The config file is loaded by the desktop composition root and `mcp.invoke`/`mcp.read` policy
-  rules for each configured server are appended at runtime build. Secrets, credential references,
-  per-server environment, server editing, parse-error display, and event-driven refresh are not
-  exposed in this slice.
+  rules for each configured server are appended at runtime build. A configuration load failure is
+  shown as a generic drawer error. Secrets, credential references, per-server environment, server
+  editing, and event-driven refresh are not exposed in this slice.
 
 ### Deferred from the UI (explicitly not in this slice)
 
@@ -182,8 +182,8 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
   The Results shelf only lists tool outcomes.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
-- **MCP credential/server editing, parse-error display** (#112), activity timeline, and additional
-  locales remain follow-ups.
+- **MCP credential/server editing** (#112), activity timeline, and additional locales remain
+  follow-ups.
 
 ## IPC and event contract
 
@@ -260,8 +260,8 @@ installed.
 - A temporary process-only browser mock for the MCP drawer exercised resource text and binary
   display, prompt JSON argument validation and message rendering, remote Skill and listed-file
   rendering, the inline `mcp.read` approval card outside a turn, allow/deny outcomes, disabled
-  controls while waiting, and error display without a stale turn-retry action. The real windowed
-  approval run against the host is still pending.
+  controls while waiting, error display without a stale turn-retry action, and the generic MCP
+  configuration-load error. The real windowed approval run against the host is still pending.
 - Not yet verified on the real windowed host: OS presence prompts, real provider calls, event
   ordering in the packaged app, and platform acceptance rows. Those remain in
   `docs/desktop-acceptance.md` and #24/#30/#36.

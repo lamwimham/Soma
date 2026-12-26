@@ -1230,6 +1230,8 @@
       state.mcpServers = Array.isArray(items) ? items : [];
       pruneMcpOutputs();
       renderMcpList();
+      const configError = await invoke('mcp_config_error').catch(() => false);
+      if (configError) showMcpError(text('ui.mcp.config_error'));
     } catch (error) {
       showMcpError(mcpErrorText(error));
     } finally {
