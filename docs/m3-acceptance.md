@@ -51,15 +51,16 @@ results must be recorded before the desktop MVP is declared complete).
 
 ## Remaining gaps
 
-1. Platform evidence and signed desktop builds for macOS Apple silicon and Windows x64 (#24/#30/#36/#113).
-   The current M1 harness uses ad-hoc/local signing; production signing belongs to M2 packaging.
-   Windows x64 build/CI and the Windows approval adapter are not implemented yet (#113).
+1. Platform evidence and distribution-ready desktop builds for macOS Apple silicon and
+   Windows x64 (#24/#30/#36/#113). macOS has a local Developer ID-signed app with hardened
+   runtime and the Wasm JIT entitlement; notarization/stapling, M1 platform approval evidence,
+   and Windows x64 build/CI plus the Windows approval adapter remain open.
 2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
-   first-run provider setup, external-L2 approval card + session chip with the **External
-   tools** trust selector, Results shelf, and Stop/Retry over the real Tauri IPC. Memory/Skills management panels, a separate activity
-   timeline, and MCP configuration/status UI (#112) remain open follow-ups, as do the
-   windowed acceptance evidence and the deferred Voice room, deliverables, router/worker
-   sessions, compact window, and additional locales recorded in
+   first-run provider setup, external-L2 approval card + session chip with the **Permissions**
+   selector, Results shelf, Memory drawer, and Stop/Retry over the real Tauri IPC. The Skills
+   management panel, a separate activity timeline, and MCP configuration/status UI (#112)
+   remain open follow-ups, as do the windowed acceptance evidence and the deferred Voice room,
+   deliverables, router/worker sessions, compact window, and additional locales recorded in
    [desktop UI direction](desktop-ui-rooms.md).
 3. MCP configuration/status/capability IPC/UI (#112): MCP can be configured only in code through
    `HostConfig.mcp`; the desktop app cannot connect a configured server or read resources/prompts/

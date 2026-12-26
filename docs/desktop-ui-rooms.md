@@ -121,6 +121,19 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
 - The shelf does not create or pretend to create slides, documents, or images. Those are
   deferred with the deliverables milestone below.
 
+### Memory drawer
+
+- The top bar **Memory** button opens a right-hand drawer. Only one of Results and Memory is open
+  at a time; the drawer is in-flow on wide windows and an overlay at ≤980 px, matching Results.
+- **Search** calls `memory_search` with a non-empty query and renders matching items. **Save**
+  calls `memory_capture`, prepends the new item when no search is active, and reports the catalog
+  confirmation.
+- **Inspect** calls `memory_inspect` and reveals the memory ID, source, and updated time inline.
+  **Delete** requires a second **Confirm delete** click, then calls `memory_delete` and removes the
+  item; a restart re-searches from the database.
+- Memory content and tool fields are rendered as text, never HTML. The drawer is keyboard
+  accessible and closes with Escape or its Close button.
+
 ### Deferred from the UI (explicitly not in this slice)
 
 - **Voice room** (the default full-screen voice conversation in the vision): there is no
@@ -132,11 +145,10 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
   The Results shelf only lists tool outcomes.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
-- **Memory and Skills management UI**: intentionally removed from the new UI for this slice.
-  The old sidebar's memory search/capture/delete and Skills list are not present; the backend
-  commands and the built-in tool loop remain, and tool results (including memory searches and
-  loaded Skills) show up through the conversation and Results shelf. A later UI slice owns
-  inspection/deletion and Skill browsing.
+- **Skills management UI**: the Memory drawer now covers search, capture, inspection, and
+  deletion; the old Skills list is still not present. The backend commands and the built-in
+  tool loop remain, and tool outcomes from memory searches and Skill loads appear through the
+  conversation and Results shelf. A later UI slice owns Skill browsing.
 - **MCP configuration/status UI** (#112), activity timeline, and additional locales remain
   follow-ups.
 
@@ -150,6 +162,10 @@ New or extended Tauri commands:
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
 | `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode, revokes approval sessions, and returns `Ok(())`; rejected while a turn is active. |
+| `memory_search` | `query`, `limit?` | Matching agent-scoped `MemoryView` items, at most the requested limit. |
+| `memory_capture` | `content` | New `MemoryView` with fact kind, user-authored source, and the desktop reference. |
+| `memory_inspect` | `memoryId` | The inspected `MemoryView` (Tauri camelCase argument). |
+| `memory_delete` | `memoryId` | `Ok(())`; removes the item from the agent-scoped store. |
 | `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
 | `approval_session` | — | RFC 3339 expiry of the latest active in-memory delegation, or `null`. |
 | `revoke_approval_session` | — | Clears the host's in-memory delegations. |
@@ -187,9 +203,9 @@ installed.
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --locked -- -D warnings`,
   `cargo test --workspace --locked` pass with the catalog additions.
 - `cargo check --manifest-path src-tauri/Cargo.toml --locked` and
-  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (26 tests, including the approval
-  router, bridge view/coordinator/timeout cleanup, provider validation, and the persisted
-  permission mode).
+  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (28 tests, including the approval
+  router, bridge view/coordinator/timeout cleanup, provider validation, the persisted permission
+  mode, and the local credential/signer files).
 - A process-only browser mock of the Tauri commands/events (not committed; kept under the
   ignored `.oil-ui/` workspace) was screenshotted at 1440×900 and 1100×760 for: first-run
   setup and validation, empty state, approval card, waiting for device confirmation, allowed

@@ -12,9 +12,9 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   audit path as the headless host tests.
 - The UI is static HTML/CSS/JS at `../ui` with no Node build step. It implements the Chat
   room, first-run setup card, **Permissions** selector, inline approval card + session chip
-  for approval-gated L2 actions, Stop/Retry, and the Results shelf. Memory/Skills management panels,
-  MCP configuration UI, a Voice room, deliverables, router/worker sessions, and a
-  compact/separate window are not in this slice.
+  for approval-gated L2 actions, Stop/Retry, the Results shelf, and the Memory drawer
+  (search, save, inspect, delete). The Skills management panel, MCP configuration UI, a Voice
+  room, deliverables, router/worker sessions, and a compact/separate window are not in this slice.
 - First-run setup (`configure_provider`) collects provider id, HTTPS endpoint, model, and API
   key. The key goes through the M1 credential boundary into `credentials.json` in app-data
   (0600 permissions on Unix); non-secret fields are written atomically to `provider.json`.
