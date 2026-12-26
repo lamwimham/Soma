@@ -66,8 +66,8 @@ results must be recorded before the desktop MVP is declared complete).
    `HostConfig.mcp`; the desktop app cannot connect a configured server or read resources/prompts/
    remote Skills yet. #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect
    re-approval test).
-4. The manual `docs/desktop-acceptance.md` run has not been recorded by the maintainer, and no
-   real third-party MCP server has been exercised yet (current tests use scripted transports and a
+4. macOS manual acceptance is partially recorded in `docs/desktop-acceptance.md`; no real
+   third-party MCP server has been exercised yet (current tests use scripted transports and a
    fake HTTP client).
 
 Contract-level M3 implementation is covered by the test suites above; #41 remains open until the

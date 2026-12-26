@@ -196,8 +196,8 @@ configured provider.
     with content `dev-ok`.
   - The mode switch updated the selector hint and persisted in `settings.json`. The **Full
     Access** external-L2 no-card path still requires an external tool and remains deferred.
-- Remaining: A2 against a configured provider, A3/A5 against a configured provider, and the A5
-  external-approval subcheck.
+- The later configured-provider probe covers A2/A3 and the A5 read/write subchecks; the A5
+  **Full Access** external-approval subcheck remains open.
 - The temporary profiles were deleted after the probe.
 
 ## macOS Memory drawer probe - 2026-12-26 (partial)
@@ -215,7 +215,7 @@ This probe used the development echo provider and a temporary clean app-data pro
   After another restart, the same search still returned no matches.
 - The temporary profile was deleted after the probe.
 
-## macOS Skills drawer probe - 2026-12-26 (C1 development-provider pass, C2 pass)
+## macOS Skills drawer probe - 2026-12-26 (C1 pass, C2 pass)
 
 This probe used the development echo provider and a temporary clean app-data profile with
 `skills/user/cite/SKILL.md` present.
@@ -226,13 +226,45 @@ This probe used the development echo provider and a temporary clean app-data pro
   its user scope, version, id, and digest. **Inspect** loaded the body from disk only on demand.
   A prompt produced a scripted `load_skill` call; the thread showed "Skill loaded: cite" with the
   `load_skill` tool chip, and **Results** counted two committed `load_skill` outcomes over two
-  turns. No approval card appeared. A configured-provider Skill turn remains open.
+  turns. No approval card appeared. The configured-provider probe below also loaded a Skill
+  through the real model.
 - **C2 pass** - after editing `SKILL.md` following discovery, **Inspect** reported
   "The Skill changed since it was discovered."; **Refresh** then showed "Skills refreshed." and
   updated the version and digest. In the packaged build (see below), the same window's **Inspect**
   then loaded the updated body. The host test `refreshes_skills_and_rejects_stale_bodies` also
   covers stale rejection, refresh, and loading the refreshed body.
 - The temporary profile was deleted after the probe.
+
+## macOS configured-provider acceptance probe - 2026-12-26 (partial)
+
+A temporary clean profile was configured through the signed app's first-run setup with a real
+DeepSeek key supplied locally by the user. The key is not recorded in the repository, logs, or
+screenshots. A local loopback CONNECT proxy was used only to make the network path fail and
+recover deterministically while keeping the configured endpoint and credential unchanged; it
+tunnelled TLS end to end and did not inspect the encrypted payload.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: signed packaged app from `main` at `9a0ae41`.
+- **A0 pass (packaged build)** - first-run setup accepted the real key and wrote `credentials.json`
+  with mode `0600`; `provider.json` contained no key; a restart loaded provider mode `configured`.
+- **A1 pass** - a real prompt (`在吗`) received a real model reply, with no approval card or OS
+  prompt; the top bar showed `deepseek-chat · ready`.
+- **A2 pass** - with the loopback proxy returning `502`, a prompt produced "The model provider
+  is unavailable." and the saved user message with **Retry**. Switching the proxy to tunnel mode
+  and pressing **Retry** produced a real reply; the turn used two `memory_search` calls, Results
+  showed 2, and the user message was not duplicated.
+- **A3 pass** - with the proxy delaying the first request, **Stop** produced "Stopped. Nothing
+  was sent." and only the user message persisted. After switching the proxy to tunnel mode, the
+  next prompt received the real reply "ready".
+- **A5 partial pass** - under **Workspace Write**, the real model called `write_file` and created
+  `real-acceptance.txt` (7 bytes, `real-ok`). Switching to **Read Only** (hint updated;
+  `settings.json` recorded `read_only`) and asking for another write produced
+  `permission_denied` and no `real-readonly.txt`. The **Full Access** external-L2 no-card path
+  still needs an external tool.
+- **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
+  thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
+- Remaining: the A5 external-approval subcheck, the external-L2 MCP rows, MCP configuration UI,
+  and notarization/stapling. Temporary profiles were deleted after the probe.
 
 ## macOS signed-package probe - 2026-12-26
 
