@@ -1,6 +1,6 @@
 //! 桌面组合根：配置本地目录、模型、审批桥与宿主运行时。
 //!
-//! 首次运行由界面通过 `configure_provider` 收集模型配置，密钥写入系统钥匙串，
+//! 首次运行由界面通过 `configure_provider` 收集模型配置，密钥写入本地受限权限凭据文件，
 //! 非秘密字段写入 `provider.json`；模型可用后才允许发送消息。开发回显 provider
 //! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
@@ -25,14 +25,12 @@ use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::approval::{
-    platform_confirmation, ApprovalMode, ApprovalRouter, ApprovalSigner, KeychainApprovalSigner,
+    platform_confirmation, ApprovalMode, ApprovalRouter, ApprovalSigner, FileApprovalSigner,
     PlatformApprover, UserConfirmation,
 };
 use crate::approval_ui::{ApprovalCoordinator, TauriApprovalConfirmation};
-use crate::credential_store::KeyringCredentialStore;
+use crate::credential_store::LocalCredentialStore;
 
-/// 模型凭据在系统钥匙串中的服务名；条目按稳定的派生 ID 存放。
-const MODEL_SERVICE: &str = "com.soma.agent.model";
 const PROVIDER_FILE: &str = "provider.json";
 const SETTINGS_FILE: &str = "settings.json";
 const DEFAULT_PROVIDER_ID: &str = "deepseek";
@@ -350,7 +348,7 @@ impl AppState {
     pub fn configure_provider(&self, input: ProviderInput) -> Result<(), HostError> {
         self.ensure_idle()?;
         let (settings, api_key) = ProviderFile::validate(input)?;
-        let setup = configured_setup(&settings, Some(api_key))?;
+        let setup = configured_setup(&self.seed.data_directory, &settings, Some(api_key))?;
         let status = ProviderStatus::configured(&settings);
         let (runtime, fell_back) = build_runtime(&self.seed, setup, status)?;
         if fell_back {
@@ -389,6 +387,7 @@ impl AppState {
 }
 
 fn configured_setup(
+    data_directory: &Path,
     settings: &ProviderFile,
     api_key: Option<String>,
 ) -> Result<ModelSetup, HostError> {
@@ -400,7 +399,7 @@ fn configured_setup(
         }
         None => None,
     };
-    let store = Arc::new(KeyringCredentialStore::new(MODEL_SERVICE));
+    let store = Arc::new(LocalCredentialStore::new(data_directory));
     Ok(ModelSetup::Configured {
         provider_id: settings.provider_id.clone(),
         model_name: settings.model_name.clone(),
@@ -428,8 +427,9 @@ fn build_runtime(
         Arc::clone(&seed.approvals),
         platform_confirmation(reason),
     ));
-    let signer: Arc<dyn ApprovalSigner> =
-        Arc::new(KeychainApprovalSigner::open().map_err(|_| HostError::InvalidConfig)?);
+    let signer: Arc<dyn ApprovalSigner> = Arc::new(
+        FileApprovalSigner::open(&seed.data_directory).map_err(|_| HostError::InvalidConfig)?,
+    );
     // 用户主动发送模型请求时不再要求审批卡片或系统在场认证；应用仍签发并验证审批证据，
     // 以便走既有的 grant、凭据边界和审计路径。其他 L2 动作继续使用配置的交互式审批。
     let approver = Arc::new(PlatformApprover::new(
@@ -546,13 +546,13 @@ fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError
             api_key,
             explicit_key,
         } => {
-            let setup = configured_setup(&settings, api_key)?;
+            let setup = configured_setup(&seed.data_directory, &settings, api_key)?;
             let (mut runtime, fell_back) =
                 build_runtime(seed, setup, ProviderStatus::configured(&settings))?;
             if fell_back {
                 eprintln!(
                     "SOMA_MODEL_ENDPOINT is set but {}; using the development echo provider. \
-                     Set SOMA_MODEL_API_KEY once to provision the system keyring.",
+                     Set SOMA_MODEL_API_KEY once to provision the local credential file.",
                     if explicit_key {
                         "the provided key could not be stored"
                     } else {
@@ -562,19 +562,19 @@ fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError
                 runtime.provider = ProviderStatus::development();
             } else {
                 eprintln!(
-                    "Soma desktop is using the configured model provider at {} (credential in the system keyring).",
+                    "Soma desktop is using the configured model provider at {} (credential in the local credential file).",
                     settings.endpoint
                 );
             }
             Ok(runtime)
         }
         StartupSource::Persisted(settings) => {
-            let setup = configured_setup(&settings, None)?;
+            let setup = configured_setup(&seed.data_directory, &settings, None)?;
             let (mut runtime, fell_back) =
                 build_runtime(seed, setup, ProviderStatus::configured(&settings))?;
             if fell_back {
                 eprintln!(
-                    "The saved model configuration could not be unlocked from the system keyring; first-run setup is required."
+                    "The saved model configuration could not be loaded from the local credential file; first-run setup is required."
                 );
                 runtime.provider = ProviderStatus::unconfigured();
             }

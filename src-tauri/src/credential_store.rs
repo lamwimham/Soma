@@ -1,10 +1,12 @@
-//! 平台凭据存储：秘密放系统钥匙串/凭据管理器，范围元数据留在本进程。
+//! 本地凭据存储：秘密存放在应用数据目录的 0600 文件，范围元数据留在本进程。
 //!
+//! macOS/Windows 钥匙串访问可能弹出系统授权；Soma 不再调用平台钥匙串。
 //! 只有桌面宿主使用这个适配器；核心与传输层仍然只看到凭据代理，看不到秘密。
-//! 这里不实现自定义加密或文件格式，避免与平台保护机制并存的概念。
 
-use std::collections::HashMap;
-use std::sync::RwLock;
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
 
 use agent_core::credentials::{
     CredentialCatalog, CredentialError, CredentialReference, CredentialScope, CredentialSecret,
@@ -13,21 +15,27 @@ use agent_infra::credentials::CredentialSecretStore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-/// 用一个平台凭据条目保存模型 API key；条目按稳定的凭据 ID 命名。
-pub struct KeyringCredentialStore {
-    service: String,
+use crate::private_file;
+
+const CREDENTIAL_FILE: &str = "credentials.json";
+
+/// 用本地受限权限文件保存模型 API key；条目按稳定的凭据 ID 命名。
+pub struct LocalCredentialStore {
+    path: PathBuf,
     scopes: RwLock<HashMap<Uuid, CredentialScope>>,
+    file_lock: Mutex<()>,
 }
 
-impl KeyringCredentialStore {
-    pub fn new(service: impl Into<String>) -> Self {
+impl LocalCredentialStore {
+    pub fn new(data_directory: impl AsRef<Path>) -> Self {
         Self {
-            service: service.into(),
+            path: data_directory.as_ref().join(CREDENTIAL_FILE),
             scopes: RwLock::new(HashMap::new()),
+            file_lock: Mutex::new(()),
         }
     }
 
-    /// 启动时重建内存中的范围元数据；秘密本身只存在于平台存储。
+    /// 将 API key 写入本地凭据文件，文件权限固定为 0600（Unix）。
     pub fn store(
         &self,
         reference: &CredentialReference,
@@ -38,29 +46,50 @@ impl KeyringCredentialStore {
                 .map(str::to_owned)
                 .map_err(|_| CredentialError::InvalidCredential)
         })?;
-        self.entry(reference.id())?
-            .set_password(&value)
-            .map_err(|_| CredentialError::CredentialUnavailable)
+        let _guard = self
+            .file_lock
+            .lock()
+            .map_err(|_| CredentialError::CredentialUnavailable)?;
+        let mut secrets = self.read_secrets()?;
+        secrets.insert(reference.id().to_string(), value);
+        self.write_secrets(&secrets)
     }
 
     pub fn load(
         &self,
         reference: &CredentialReference,
     ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
-        let value = self
-            .entry(reference.id())?
-            .get_password()
+        let _guard = self
+            .file_lock
+            .lock()
             .map_err(|_| CredentialError::CredentialUnavailable)?;
-        Ok(Zeroizing::new(value.into_bytes()))
+        let secrets = self.read_secrets()?;
+        let value = secrets
+            .get(&reference.id().to_string())
+            .ok_or(CredentialError::CredentialUnavailable)?;
+        Ok(Zeroizing::new(value.as_bytes().to_vec()))
     }
 
-    fn entry(&self, id: Uuid) -> Result<keyring::Entry, CredentialError> {
-        keyring::Entry::new(&self.service, &id.to_string())
+    fn read_secrets(&self) -> Result<BTreeMap<String, String>, CredentialError> {
+        match fs::read(&self.path) {
+            Ok(body) if body.is_empty() => Ok(BTreeMap::new()),
+            Ok(body) => {
+                serde_json::from_slice(&body).map_err(|_| CredentialError::CredentialUnavailable)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(_) => Err(CredentialError::CredentialUnavailable),
+        }
+    }
+
+    fn write_secrets(&self, secrets: &BTreeMap<String, String>) -> Result<(), CredentialError> {
+        let body =
+            serde_json::to_vec(secrets).map_err(|_| CredentialError::CredentialUnavailable)?;
+        private_file::write_private(&self.path, &body)
             .map_err(|_| CredentialError::CredentialUnavailable)
     }
 }
 
-impl CredentialCatalog for KeyringCredentialStore {
+impl CredentialCatalog for LocalCredentialStore {
     fn register(&self, reference: &CredentialReference) -> Result<(), CredentialError> {
         self.scopes
             .write()
@@ -92,13 +121,17 @@ impl CredentialCatalog for KeyringCredentialStore {
 }
 
 #[async_trait::async_trait]
-impl CredentialSecretStore for KeyringCredentialStore {
+impl CredentialSecretStore for LocalCredentialStore {
     async fn resolve(&self, id: Uuid) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
-        let value = self
-            .entry(id)?
-            .get_password()
+        let _guard = self
+            .file_lock
+            .lock()
             .map_err(|_| CredentialError::CredentialUnavailable)?;
-        Ok(Zeroizing::new(value.into_bytes()))
+        let secrets = self.read_secrets()?;
+        let value = secrets
+            .get(&id.to_string())
+            .ok_or(CredentialError::CredentialUnavailable)?;
+        Ok(Zeroizing::new(value.as_bytes().to_vec()))
     }
 
     fn store_secret(
@@ -106,13 +139,40 @@ impl CredentialSecretStore for KeyringCredentialStore {
         reference: &CredentialReference,
         secret: &CredentialSecret,
     ) -> Result<(), CredentialError> {
-        KeyringCredentialStore::store(self, reference, secret)
+        LocalCredentialStore::store(self, reference, secret)
     }
 
     fn load_secret(
         &self,
         reference: &CredentialReference,
     ) -> Result<Zeroizing<Vec<u8>>, CredentialError> {
-        KeyringCredentialStore::load(self, reference)
+        LocalCredentialStore::load(self, reference)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_file_round_trips_and_is_private() {
+        let directory = std::env::temp_dir().join(format!("soma-credentials-{}", Uuid::new_v4()));
+        let store = LocalCredentialStore::new(&directory);
+        assert!(store.read_secrets().unwrap().is_empty());
+
+        let secrets = BTreeMap::from([("credential-id".to_owned(), "sk-secret".to_owned())]);
+        store.write_secrets(&secrets).unwrap();
+        assert_eq!(store.read_secrets().unwrap(), secrets);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(directory.join(CREDENTIAL_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

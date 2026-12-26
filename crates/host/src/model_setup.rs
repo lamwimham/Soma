@@ -1,6 +1,6 @@
 //! 宿主模型组合根：解析开发/配置模型、凭据代理与策略文档，避免桌面层重复装配逻辑。
 //!
-//! 平台细节（钥匙串、系统确认弹窗、审批签名）仍留在 `src-tauri`；这里只接收凭据目录、
+//! 平台细节（本地凭据文件、系统确认弹窗、审批签名）仍留在 `src-tauri`；这里只接收凭据目录、
 //! 密钥存储和出站传输的最小组件，并在宿主内完成引用派生、策略目的地替换与回落判定。
 
 use std::sync::Arc;
@@ -100,7 +100,7 @@ pub fn assemble_model(
         now + TimeDelta::days(365),
     )
     .map_err(|_| HostError::InvalidConfig)?;
-    // 稳定 ID：同一提供方与端点复用同一个钥匙串条目。
+    // 稳定 ID：同一提供方与端点复用同一个本地凭据条目。
     let credential_id = Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
         format!("{provider_id}|{}", destination.as_str()).as_bytes(),

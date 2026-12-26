@@ -4,6 +4,7 @@ mod commands;
 mod credential_store;
 mod desktop;
 mod mobile;
+mod private_file;
 
 pub fn run() {
     tauri::Builder::default()
