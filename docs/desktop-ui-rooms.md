@@ -269,11 +269,13 @@ installed.
   display, prompt JSON argument validation and message rendering, remote Skill and listed-file
   rendering, the inline `mcp.read` approval card outside a turn, allow/deny outcomes, disabled
   controls while waiting, error display without a stale turn-retry action, the generic MCP
-  configuration-load error, and disable/enable plus two-step remove. The real windowed approval
-  run against the host is still pending.
-- Not yet verified on the real windowed host: OS presence prompts, real provider calls, event
-  ordering in the packaged app, and platform acceptance rows. Those remain in
-  `docs/desktop-acceptance.md` and #24/#30/#36.
+  configuration-load error, and disable/enable plus two-step remove. A real windowed
+  capability-read probe is recorded in [desktop acceptance](desktop-acceptance.md) (allow once,
+  deny, and device-confirmation failure for a resource read); prompt, Skill/file,
+  configuration-error, and lifecycle paths remain mock/unit-test verified.
+- Not yet verified on the real windowed host: D2/E2 session delegation and expiry/revoke,
+  locked-device behavior, notarization, and the remaining platform acceptance rows. Those remain
+  in `docs/desktop-acceptance.md` and #24/#30/#36.
 
 ## Related
 

@@ -12,8 +12,8 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers, and the session approval chip.
 - MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, retry,
   enable/disable, remove, and lazily read advertised resources, prompts, and remote Skills. The
-  windowed `mcp.read` approval run is still to be recorded; adding or editing server definitions
-  or credentials and the D2/D3/E2 external approval rows below remain deferred.
+  windowed `mcp.read` probe is recorded below; adding or editing server definitions or
+  credentials, and the D2/E2 session-delegation rows below, remain deferred.
 - macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
   is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
   currently fails closed).
@@ -82,14 +82,14 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
 | C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Results count includes the `load_skill` call | Screenshot + tool call record |
 | C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots (debug and packaged build) + host test |
+| D3 | External device verification failure | Under **Workspace Write**, request an external `mcp.read`; approve once and let the OS device-confirmation prompt fail | The card reports "Not run — device confirmation failed"; no grant, approval outcome, or execution follows; the MCP server receives no read | Signed app + OS prompt capture + server call log + audit query |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
-Rows still awaiting manual OS-presence checks (D2/D3/E2):
+Rows still awaiting manual OS-presence checks (D2/E2):
 
 | # | Scenario | Why deferred |
 | --- | --- | --- |
-| D2 | External approval once/session chip | Requires a successful OS device verification to create a delegation; not run in this probe |
-| D3 | External device verification failure | Requires an OS presence failure or cancel; not run in this probe |
+| D2 | External approval once/session chip | Requires a successful OS device verification to create a session delegation; not run in this probe |
 | E2 | External session expiry/revoke | Requires a successful session delegation; not run in this probe |
 
 ## Evidence to record on #36
@@ -264,9 +264,9 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   was later covered by the MCP probe below.
 - **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
   thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
-- Remaining: D2/D3/E2, MCP credentials and server-creation/editing, the windowed MCP
-  capability-read approval probe, and notarization/stapling. The A5 external-approval subcheck and D1 were later covered by
-  the MCP probe below; temporary profiles from this probe were deleted.
+- Remaining: D2/E2, MCP credentials and server-creation/editing, and notarization/stapling. The
+  A5 external-approval subcheck, D1, and D3 were later covered by the MCP probes below; temporary
+  profiles from this probe were deleted.
 
 ## macOS signed-package probe - 2026-12-26
 
@@ -347,10 +347,52 @@ recorded in the repository or screenshots. The temporary profile was removed aft
   The conversation database recorded `{"kind":"error","code":"permission_denied"}` for that call;
   its only `mcp.invoke` audit record was `policy_decision` (no approval, grant, or execution
   records), consistent with fail-closed behavior.
-- **Remaining** - D2/D3/E2 require manual OS presence success/cancel or a session delegation;
-  the windowed MCP capability reads, credentials and server creation/editing, per-server
-  environment, and a real third-party MCP server are still untested. The debug denial run had no dispatch record, but
-  the probe did not instrument the echo server to prove it received no bytes.
+- **Remaining at the time** - D2/D3/E2 required manual OS presence success/cancel or a session
+  delegation, and the windowed MCP capability reads were still untested. D3 and a windowed
+  resource read are covered by the capability-read probe below. MCP credentials and server
+  creation/editing, per-server environment, and a real third-party MCP server remain untested.
+  The debug denial run had no dispatch record, but the probe did not instrument the echo server
+  to prove it received no bytes; the later capability-read probe did instrument the server.
+
+## macOS MCP capability-read windowed probe - 2026-12-27
+
+This probe exercised lazy `mcp.read` reads from the MCP drawer against a configured stdio server.
+It used the same real configured provider (`deepseek-chat`), with the provider key copied only
+into a temporary clean profile, and a local Python stdio echo server that logged `resources/read`
+calls. The temporary profile and test server were removed after the probe; no key or profile data
+is recorded here.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: Developer ID-signed `.app` from the capability-read slice, timestamp 2026-12-27 06:48:16;
+  `codesign --verify --deep --strict` reports it valid and satisfying its Designated Requirement,
+  `hdiutil verify` passes, and the DMG SHA-256 is
+  `f692946e52efa29909a7080d94f233a2b2c5acc353ba1bad209cd87fb70c4def`. The probe ran before the
+  branch's later configuration-error and enable/disable/remove commits; those later changes were
+  covered by unit tests and browser mocks and were not part of this windowed run.
+  Notarization/stapling remain open.
+- **Connect pass** - `mcp.json` configured one stdio server (`echo`). Under **Workspace Write**,
+  **Connect** produced Ready with the `echo` tool and the `doc://guide`, `doc://blob`, `summarize`,
+  and remote Skill `notes` capabilities.
+- **Allowed read pass** - **Read** on `doc://guide` opened the inline L2 card with action
+  `mcp.read`, resource `mcp/echo`, destination "This device", and data scope "This agent only".
+  A subsequent **Allow once** approval resolved the card as "Allowed once"; the drawer showed
+  `doc://guide · text/plain` and "Hello from the MCP resource." The server log recorded
+  `resources/read`, and the audit contained `policy_decision` (`require_approval`),
+  `approval_outcome` (`approved`), `grant_issued`, `grant_used`, and an `mcp_capability`
+  reference for resource `doc://guide`. Two allowed-once resource reads completed in this probe.
+- **D3 pass (device confirmation failure)** - On the first **Allow once** request, macOS showed
+  the LocalAuthentication Touch ID/password prompt. Leaving it unanswered caused the card to
+  collapse to "Not run — device confirmation failed. Nothing was sent or changed." The server
+  log had no `resources/read` call and the audit record for that request contained only
+  `policy_decision`; no approval, grant, or capability record was written.
+- **Deny pass** - A later approval card was denied; it showed "Not run — you denied access.
+  Nothing was sent or changed." The server log count stayed at the two allowed-once reads, and
+  the latest audit record was only `policy_decision`.
+- **Remaining** - D2/E2 still need a successful "Allow for 5 min" OS confirmation and a session
+  chip expiry/revoke run. Prompt JSON reads, remote Skill/file reads, the configuration-error
+  message, and enable/disable/remove were browser-mock or unit-test verified, not repeated in
+  this windowed run. MCP credentials and server creation/editing, per-server environment, and a
+  real third-party MCP server remain open.
 
 ## Out of scope for this run
 
