@@ -363,16 +363,25 @@ calls. The temporary profile and test server were removed after the probe; no ke
 is recorded here.
 
 - Host: macOS 15.5 (24F74), Apple silicon.
-- Build: Developer ID-signed `.app` from the capability-read slice, timestamp 2026-12-27 06:48:16;
-  `codesign --verify --deep --strict` reports it valid and satisfying its Designated Requirement,
-  `hdiutil verify` passes, and the DMG SHA-256 is
-  `f692946e52efa29909a7080d94f233a2b2c5acc353ba1bad209cd87fb70c4def`. The probe ran before the
-  branch's later configuration-error and enable/disable/remove commits; those later changes were
-  covered by unit tests and browser mocks and were not part of this windowed run.
-  Notarization/stapling remain open.
+- Builds: the capability-read checks used a Developer ID-signed `.app` timestamp
+  2026-12-27 06:48:16; `codesign --verify --deep --strict` reports it valid and satisfying its
+  Designated Requirement, `hdiutil verify` passes, and the DMG SHA-256 is
+  `f692946e52efa29909a7080d94f233a2b2c5acc353ba1bad209cd87fb70c4def`. The lifecycle and
+  configuration-error checks used a later signed `.app` timestamp 2026-12-27 09:23:29, with the
+  same signing/verify results and DMG SHA-256
+  `054d8df1ea02f7bd32d9caaa8f59d763673342d419c334a73950c7cbac725493`; it includes the
+  configuration-error and enable/disable/remove commits. Notarization/stapling remain open.
 - **Connect pass** - `mcp.json` configured one stdio server (`echo`). Under **Workspace Write**,
   **Connect** produced Ready with the `echo` tool and the `doc://guide`, `doc://blob`, `summarize`,
   and remote Skill `notes` capabilities.
+- **Lifecycle and configuration-error pass** - On the later signed build with the same server,
+  **Disable** changed the row to Disabled, cleared its catalog, and wrote `"enabled": false` to
+  `mcp.json`; **Enable** returned it to Configured with a **Connect** action (still required) and
+  wrote `"enabled": true`; **Remove** required **Confirm remove** (Cancel restored the row), then
+  wrote `{"servers": []}` at mode 0600 and removed the server row. Restarting with malformed
+  `mcp.json` printed a diagnostic to stderr and the drawer showed the generic "MCP configuration
+  could not be loaded. Check mcp.json and restart." error plus "No MCP servers configured."; file
+  contents were not echoed.
 - **Allowed read pass** - **Read** on `doc://guide` opened the inline L2 card with action
   `mcp.read`, resource `mcp/echo`, destination "This device", and data scope "This agent only".
   A subsequent **Allow once** approval resolved the card as "Allowed once"; the drawer showed
@@ -389,10 +398,9 @@ is recorded here.
   Nothing was sent or changed." The server log count stayed at the two allowed-once reads, and
   the latest audit record was only `policy_decision`.
 - **Remaining** - D2/E2 still need a successful "Allow for 5 min" OS confirmation and a session
-  chip expiry/revoke run. Prompt JSON reads, remote Skill/file reads, the configuration-error
-  message, and enable/disable/remove were browser-mock or unit-test verified, not repeated in
-  this windowed run. MCP credentials and server creation/editing, per-server environment, and a
-  real third-party MCP server remain open.
+  chip expiry/revoke run. Prompt JSON reads and remote Skill/file reads were browser-mock or
+  unit-test verified, not repeated in this windowed run. MCP credentials and server
+  creation/editing, per-server environment, and a real third-party MCP server remain open.
 
 ## Out of scope for this run
 

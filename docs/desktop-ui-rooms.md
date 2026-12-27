@@ -271,8 +271,9 @@ installed.
   controls while waiting, error display without a stale turn-retry action, the generic MCP
   configuration-load error, and disable/enable plus two-step remove. A real windowed
   capability-read probe is recorded in [desktop acceptance](desktop-acceptance.md) (allow once,
-  deny, and device-confirmation failure for a resource read); prompt, Skill/file,
-  configuration-error, and lifecycle paths remain mock/unit-test verified.
+  deny, and device-confirmation failure for a resource read); enable/disable/remove and the
+  configuration-load error were also exercised on a later signed build. Prompt and Skill/file
+  read paths remain mock/unit-test verified.
 - Not yet verified on the real windowed host: D2/E2 session delegation and expiry/revoke,
   locked-device behavior, notarization, and the remaining platform acceptance rows. Those remain
   in `docs/desktop-acceptance.md` and #24/#30/#36.
