@@ -1429,11 +1429,7 @@ impl ModelTransport for HostModelTransport {
         events
             .grant_used(&action, grant)
             .map_err(|_| ModelTransportError::Unavailable)?;
-        let result = match response.status() {
-            200..=299 => Ok(response.body().to_vec()),
-            401 | 403 => Err(ModelTransportError::CredentialUnavailable),
-            _ => Err(ModelTransportError::Unavailable),
-        };
+        let result = classify_model_response(response.status(), response.body());
         let code = if result.is_ok() {
             "completed"
         } else {
@@ -1454,7 +1450,7 @@ impl ModelTransport for HostModelTransport {
         let events = AuditEvents {
             sink: self.audit.as_ref(),
         };
-        let status = self
+        let response = self
             .proxy
             .execute_authorized_stream(
                 self.grants.as_ref(),
@@ -1472,11 +1468,7 @@ impl ModelTransport for HostModelTransport {
         events
             .grant_used(&action, grant)
             .map_err(|_| ModelTransportError::Unavailable)?;
-        let result = match status {
-            200..=299 => Ok(()),
-            401 | 403 => Err(ModelTransportError::CredentialUnavailable),
-            _ => Err(ModelTransportError::Unavailable),
-        };
+        let result = classify_model_response(response.status(), response.body()).map(|_| ());
         let code = if result.is_ok() {
             "completed"
         } else {
@@ -1487,6 +1479,36 @@ impl ModelTransport for HostModelTransport {
             .map_err(|_| ModelTransportError::Unavailable)?;
         result
     }
+}
+
+/// 只根据状态码与已脱敏正文分类稳定错误码，不把供应商正文带出传输边界。
+fn classify_model_response(status: u16, body: &[u8]) -> Result<Vec<u8>, ModelTransportError> {
+    match status {
+        200..=299 => Ok(body.to_vec()),
+        401 | 403 => Err(ModelTransportError::CredentialUnavailable),
+        413 => Err(ModelTransportError::ContextOverflow),
+        400 if looks_like_context_overflow(body) => Err(ModelTransportError::ContextOverflow),
+        _ => Err(ModelTransportError::Unavailable),
+    }
+}
+
+fn looks_like_context_overflow(body: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return false;
+    };
+    let text = text.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "model_context_window_exceeded",
+        "maximum context length",
+        "context length",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 fn map_credential_error(error: CredentialError) -> ModelTransportError {
@@ -1726,5 +1748,53 @@ pub fn skill_scope_name(scope: SkillScope) -> &'static str {
     match scope {
         SkillScope::User => "user",
         SkillScope::Project => "project",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_model_response, looks_like_context_overflow, ModelTransportError};
+
+    #[test]
+    fn classifies_provider_statuses_without_leaking_error_bodies() {
+        assert_eq!(
+            classify_model_response(200, b"{\"ok\":true}"),
+            Ok(b"{\"ok\":true}".to_vec())
+        );
+        assert_eq!(
+            classify_model_response(401, b"secret body"),
+            Err(ModelTransportError::CredentialUnavailable)
+        );
+        assert_eq!(
+            classify_model_response(400, br#"{"error":{"code":"context_length_exceeded"}}"#),
+            Err(ModelTransportError::ContextOverflow)
+        );
+        assert_eq!(
+            classify_model_response(413, b"payload too large"),
+            Err(ModelTransportError::ContextOverflow)
+        );
+        assert_eq!(
+            classify_model_response(500, b"internal"),
+            Err(ModelTransportError::Unavailable)
+        );
+        assert_eq!(
+            classify_model_response(400, b"invalid model"),
+            Err(ModelTransportError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn recognizes_common_context_length_error_shapes() {
+        for body in [
+            br#"{"error":{"message":"This model's maximum context length is 8192 tokens"}}"#
+                .as_slice(),
+            br#"{"error":{"code":"context_window_exceeded"}}"#,
+            br#"{"error":"prompt is too long"}"#,
+        ] {
+            assert!(looks_like_context_overflow(body), "{body:?}");
+        }
+        assert!(!looks_like_context_overflow(b""));
+        assert!(!looks_like_context_overflow(b"invalid credentials"));
+        assert!(!looks_like_context_overflow(&[0xff, 0xfe]));
     }
 }

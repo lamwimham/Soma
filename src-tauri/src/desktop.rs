@@ -31,6 +31,9 @@ const PROVIDER_FILE: &str = "provider.json";
 const SETTINGS_FILE: &str = "settings.json";
 const DEFAULT_PROVIDER_ID: &str = "deepseek";
 const DEFAULT_MODEL_NAME: &str = "deepseek-chat";
+const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 64 * 1024;
+const DEFAULT_MAX_OUTPUT_TOKENS: usize = 4 * 1024;
+const DEFAULT_SAFETY_MARGIN_TOKENS: usize = 2 * 1024;
 const MAX_PROVIDER_ID: usize = 64;
 const MAX_MODEL_NAME: usize = 128;
 const MAX_API_KEY: usize = 4096;
@@ -88,6 +91,10 @@ pub struct ProviderInput {
     pub model_name: String,
     pub provider_id: Option<String>,
     pub api_key: String,
+    #[serde(default)]
+    pub context_window_tokens: Option<usize>,
+    #[serde(default)]
+    pub max_output_tokens: Option<usize>,
 }
 
 /// 持久化的非秘密模型配置。
@@ -96,6 +103,10 @@ struct ProviderFile {
     provider_id: String,
     model_name: String,
     endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_window_tokens: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<usize>,
 }
 
 impl ProviderFile {
@@ -103,6 +114,8 @@ impl ProviderFile {
         provider_id: Option<&str>,
         model_name: &str,
         endpoint: &str,
+        context_window_tokens: Option<usize>,
+        max_output_tokens: Option<usize>,
     ) -> Result<Self, HostError> {
         let endpoint = endpoint.trim();
         let model_name = model_name.trim();
@@ -110,6 +123,8 @@ impl ProviderFile {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(DEFAULT_PROVIDER_ID);
+        let context_window = context_window_tokens.unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
+        let max_output = max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
         if endpoint.is_empty()
             || endpoint.len() > 2048
             || model_name.is_empty()
@@ -122,6 +137,11 @@ impl ProviderFile {
                     || byte.is_ascii_digit()
                     || matches!(byte, b'.' | b'_' | b'-')
             })
+            || context_window_tokens == Some(0)
+            || context_window_tokens.is_some_and(|window| window > 10_000_000)
+            || max_output_tokens == Some(0)
+            || max_output_tokens.is_some_and(|output| output > 1_000_000)
+            || context_window <= max_output.saturating_add(DEFAULT_SAFETY_MARGIN_TOKENS)
         {
             return Err(HostError::InvalidConfig);
         }
@@ -130,6 +150,8 @@ impl ProviderFile {
             provider_id: provider_id.to_owned(),
             model_name: model_name.to_owned(),
             endpoint: endpoint.to_owned(),
+            context_window_tokens,
+            max_output_tokens,
         })
     }
 
@@ -138,6 +160,8 @@ impl ProviderFile {
             input.provider_id.as_deref(),
             &input.model_name,
             &input.endpoint,
+            input.context_window_tokens,
+            input.max_output_tokens,
         )?;
         let api_key = input.api_key.trim();
         if api_key.is_empty()
@@ -154,6 +178,8 @@ impl ProviderFile {
             Some(self.provider_id.as_str()),
             self.model_name.as_str(),
             self.endpoint.as_str(),
+            self.context_window_tokens,
+            self.max_output_tokens,
         )
     }
 }
@@ -404,6 +430,8 @@ fn configured_setup(
         transport: Arc::new(
             ReqwestCredentialTransport::new().map_err(|_| HostError::InvalidConfig)?,
         ),
+        context_window_tokens: settings.context_window_tokens,
+        max_output_tokens: settings.max_output_tokens,
     })
 }
 
@@ -432,6 +460,16 @@ fn build_runtime(
     // 凭据边界和审计仍走同一条授权路径。
     let action_approver: Arc<dyn ActionApprover> =
         Arc::new(AutoApprover::new(signer, Arc::clone(&seed.clock)));
+    let loop_config = agent_app::agent::AgentLoopConfig {
+        model_name: provider.model_name.clone(),
+        context_window_tokens: assembly
+            .context_window_tokens
+            .or(Some(DEFAULT_CONTEXT_WINDOW_TOKENS)),
+        reserved_output_tokens: assembly
+            .max_output_tokens
+            .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+        ..Default::default()
+    };
     let config = HostConfig {
         agent_did: seed.agent_did.clone(),
         owner: seed.owner,
@@ -454,7 +492,7 @@ fn build_runtime(
         policy_document,
         model_destination: assembly.destination,
         instructions: agent_host::DEFAULT_INSTRUCTIONS.to_owned(),
-        loop_config: Default::default(),
+        loop_config,
         approver: action_approver,
         model_credential: assembly.credential,
         wasm_tools: Vec::new(),
@@ -507,7 +545,8 @@ fn select_startup_source(data_directory: &Path) -> Result<StartupSource, HostErr
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
         let explicit_key = api_key.is_some();
-        let settings = ProviderFile::fields(provider_id.as_deref(), &model_name, &endpoint)?;
+        let settings =
+            ProviderFile::fields(provider_id.as_deref(), &model_name, &endpoint, None, None)?;
         if let Some(key) = api_key.as_deref() {
             if key.len() > MAX_API_KEY || key.chars().any(char::is_control) {
                 return Err(HostError::InvalidConfig);
@@ -648,6 +687,8 @@ mod tests {
             model_name: model.to_owned(),
             provider_id: None,
             api_key: key.to_owned(),
+            context_window_tokens: None,
+            max_output_tokens: None,
         }
     }
 
@@ -674,6 +715,8 @@ mod tests {
             model_name: "m".to_owned(),
             provider_id: Some("provider/bad".to_owned()),
             api_key: "k".to_owned(),
+            context_window_tokens: None,
+            max_output_tokens: None,
         })
         .is_err());
     }
@@ -723,6 +766,8 @@ mod tests {
             provider_id: "deepseek".to_owned(),
             model_name: "deepseek-chat".to_owned(),
             endpoint: "https://api.deepseek.com/chat/completions".to_owned(),
+            context_window_tokens: None,
+            max_output_tokens: None,
         });
         assert!(configured.is_ready());
         assert_eq!(configured.mode, "configured");

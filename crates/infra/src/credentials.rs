@@ -56,8 +56,9 @@ pub trait CredentialTransport: Send + Sync {
         authorization: &[u8],
     ) -> Result<CredentialTransportResponse, ()>;
 
-    /// 流式发送；仅成功响应通过回调交付原始字节，返回最终 HTTP 状态码。
+    /// 流式发送；仅成功响应通过回调交付原始字节。
     ///
+    /// 返回的响应在成功时 body 为空；失败时可携带未脱敏的错误正文，由凭据边界脱敏后再分类。
     /// 默认实现退化为一次完整响应；适配器可在成功响应上逐块交付。回调只应收到
     /// 已由凭据边界脱敏后的数据。
     async fn send_stream(
@@ -66,12 +67,12 @@ pub trait CredentialTransport: Send + Sync {
         body: &[u8],
         authorization: &[u8],
         on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
-    ) -> Result<u16, ()> {
+    ) -> Result<CredentialTransportResponse, ()> {
         let response = self.send_once(destination, body, authorization).await?;
         if (200..=299).contains(&response.status) {
             on_chunk(&response.body);
         }
-        Ok(response.status)
+        Ok(response)
     }
 }
 
@@ -195,12 +196,12 @@ impl CredentialProxy for HostCredentialBoundary {
         policy: &PolicyEvaluation,
         credential: &CredentialReference,
         on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
-    ) -> Result<u16, CredentialError> {
+    ) -> Result<CredentialResponse, CredentialError> {
         let outbound = self
             .prepare_authorized(grants, grant, action, policy, credential)
             .await?;
         let redactor = Mutex::new(StreamRedactor::new(&outbound.secret));
-        let status = self
+        let response = self
             .transport
             .send_stream(
                 &outbound.destination,
@@ -215,16 +216,26 @@ impl CredentialProxy for HostCredentialBoundary {
             )
             .await
             .map_err(|_| CredentialError::OutboundUnavailable)?;
-        if (300..400).contains(&status) {
+        if (300..400).contains(&response.status) {
             return Err(CredentialError::RedirectDenied);
         }
-        if (200..=299).contains(&status) {
+        if (200..=299).contains(&response.status) {
             redactor
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .finish(on_chunk);
+            return Ok(CredentialResponse::from_outbound(
+                response.status,
+                Vec::new(),
+            ));
         }
-        Ok(status)
+        let mut error_body = response.body;
+        redact(&mut error_body, outbound.secret.as_slice());
+        redact(&mut error_body, outbound.authorization.as_slice());
+        Ok(CredentialResponse::from_outbound(
+            response.status,
+            error_body,
+        ))
     }
 }
 
@@ -615,7 +626,7 @@ mod tests {
             body: &[u8],
             authorization: &[u8],
             on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
-        ) -> Result<u16, ()> {
+        ) -> Result<CredentialTransportResponse, ()> {
             self.0.calls.fetch_add(1, Ordering::Relaxed);
             self.0.requests.lock().unwrap().push(RecordedRequest {
                 destination: destination.as_str().to_owned(),
@@ -636,8 +647,12 @@ mod tests {
                         on_chunk(&body);
                     }
                 }
+                return Ok(CredentialTransportResponse::new(status, Vec::new()));
             }
-            Ok(status)
+            Ok(CredentialTransportResponse::new(
+                status,
+                self.0.response_body.lock().unwrap().clone(),
+            ))
         }
     }
 
@@ -878,7 +893,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(status, 200);
+        assert_eq!(status.status(), 200);
         let body = chunks.lock().unwrap().concat();
         assert_eq!(body, b"before [REDACTED] after");
         assert!(!body
@@ -1350,7 +1365,7 @@ impl CredentialTransport for ReqwestCredentialTransport {
         body: &[u8],
         authorization: &[u8],
         on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
-    ) -> Result<u16, ()> {
+    ) -> Result<CredentialTransportResponse, ()> {
         let authorization = std::str::from_utf8(authorization).map_err(|_| ())?;
         let mut response = self
             .client
@@ -1364,12 +1379,13 @@ impl CredentialTransport for ReqwestCredentialTransport {
             .map_err(|_| ())?;
         let status = response.status().as_u16();
         if !(200..=299).contains(&status) {
-            return Ok(status);
+            let body = response.bytes().await.map_err(|_| ())?.to_vec();
+            return Ok(CredentialTransportResponse::new(status, body));
         }
         while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
             on_chunk(&chunk);
         }
-        Ok(status)
+        Ok(CredentialTransportResponse::new(status, Vec::new()))
     }
 }
 

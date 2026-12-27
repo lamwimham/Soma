@@ -35,6 +35,7 @@ fn normalizes_text_completions_to_the_neutral_shape() {
             text: "Welcome".into(),
             tool_calls: vec![],
             stop_reason: ModelStopReason::EndTurn,
+            usage: None,
         }
     );
     assert_eq!(

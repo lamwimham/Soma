@@ -19,9 +19,16 @@ agent loop
 - `ModelTransport` owns the outbound execution. The production implementation must run
   through the M1 credential boundary: it executes only an authorized endpoint, disables
   redirects, injects the credential inside the proxy, and returns only the response body.
-- Failures cross the seam as `ModelTransportError::{Unavailable, CredentialUnavailable}`
-  and become the stable neutral errors; provider bodies, credentials, and transport
-  details never appear in errors, logs, or audit.
+- Failures cross the seam as
+  `ModelTransportError::{Unavailable, CredentialUnavailable, ContextOverflow}` and become the
+  stable neutral errors; provider bodies, credentials, and transport details never appear in
+  errors, logs, or audit. A 413 response or a 400 response whose (redacted) body names a
+  context-length condition maps to `ModelProviderError::ContextOverflow`; the body is inspected
+  only for classification and never logged or returned.
+- `ModelRequest.max_tokens` and `ModelResponse.usage` (matching OpenAI-compatible
+  `prompt_tokens` / `completion_tokens`) are optional neutral fields. They serialize only when
+  present, so text-only request/response wire shapes remain unchanged. Streaming responses may
+  report usage in a final chunk.
 
 ## Invariants
 
@@ -90,11 +97,16 @@ configuration and supplies platform adapters:
 - `ModelSetup::Development` selects the local echo provider and the development policy
   (`crates/host/src/dev-policy.json`); no network access.
 - `ModelSetup::Configured { provider_id, model_name, destination, api_key, catalog, secrets,
-  transport }` derives the stable UUIDv5 credential reference, registers it through
+  transport, context_window_tokens, max_output_tokens }` derives the stable UUIDv5 credential
+  reference, registers it through
   `CredentialCatalog::register`, optionally provisions the API key through
   `CredentialSecretStore::store_secret`, and enables the configured provider only when the secret
   can be resolved (`provisioned || load_secret`). The development policy is rewritten to the
   configured destination; the credential proxy (`HostCredentialBoundary`) is built in the host.
+- `ModelAssembly` carries the optional model limits (`context_window_tokens`,
+  `max_output_tokens`) so the shell can seed the context budget without duplicating provider
+  knowledge. Invalid limits (zero, out of range, or a window that leaves no room beyond the
+  reserved output) are rejected as `HostError::InvalidConfig`.
 - If a configured endpoint has no usable credential, `ModelAssembly::fell_back_to_development`
   reports the explicit fallback to the development provider instead of silently failing.
 - `DEFAULT_INSTRUCTIONS` now lives in the host. The shell keeps local credential and approval

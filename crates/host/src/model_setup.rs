@@ -25,7 +25,9 @@ use uuid::Uuid;
 use crate::{HostError, ModelCredential};
 
 pub const DEFAULT_INSTRUCTIONS: &str =
-    "You are Soma, a local-first personal agent. Be concise and cite what you use.";
+    "You are Soma, a local-first personal agent. Be concise and cite what you use. \
+Never output tool names, function names, or internal identifiers. When describing what you \
+can do, use plain conversational language only.";
 
 const DEV_POLICY: &str = include_str!("dev-policy.json");
 const DEV_PROVIDER_DESTINATION: &str = "https://provider.example/chat";
@@ -43,6 +45,8 @@ pub enum ModelSetup {
         catalog: Arc<dyn CredentialCatalog>,
         secrets: Arc<dyn CredentialSecretStore>,
         transport: Arc<dyn CredentialTransport>,
+        context_window_tokens: Option<usize>,
+        max_output_tokens: Option<usize>,
     },
 }
 
@@ -53,6 +57,8 @@ pub struct ModelAssembly {
     pub destination: HttpsEndpoint,
     pub policy_document: Option<String>,
     pub fell_back_to_development: bool,
+    pub context_window_tokens: Option<usize>,
+    pub max_output_tokens: Option<usize>,
 }
 
 impl ModelAssembly {
@@ -64,6 +70,8 @@ impl ModelAssembly {
                 .expect("stable development destination"),
             policy_document: Some(DEV_POLICY.to_owned()),
             fell_back_to_development,
+            context_window_tokens: None,
+            max_output_tokens: None,
         }
     }
 }
@@ -86,10 +94,23 @@ pub fn assemble_model(
         catalog,
         secrets,
         transport,
+        context_window_tokens,
+        max_output_tokens,
     } = setup
     else {
         return Ok(ModelAssembly::development(false));
     };
+    if context_window_tokens == Some(0)
+        || max_output_tokens == Some(0)
+        || context_window_tokens.is_some_and(|window| window > 10_000_000)
+        || max_output_tokens.is_some_and(|output| output > 1_000_000)
+        || matches!(
+            (context_window_tokens, max_output_tokens),
+            (Some(window), Some(output)) if window <= output
+        )
+    {
+        return Err(HostError::InvalidConfig);
+    }
     let now = clock().ok_or(HostError::ClockUnavailable)?;
     let scope = CredentialScope::new(
         owner,
@@ -139,6 +160,8 @@ pub fn assemble_model(
         destination: destination.clone(),
         policy_document: Some(DEV_POLICY.replace(DEV_PROVIDER_DESTINATION, destination.as_str())),
         fell_back_to_development: false,
+        context_window_tokens,
+        max_output_tokens,
     })
 }
 
@@ -224,6 +247,7 @@ impl ModelProvider for DevelopmentProvider {
                     }),
                 }],
                 stop_reason: ModelStopReason::ToolCalls,
+                usage: None,
             });
         }
         if let Some(id) = &self.scripted_skill {
@@ -241,6 +265,7 @@ impl ModelProvider for DevelopmentProvider {
                         arguments: serde_json::json!({"id": id}),
                     }],
                     stop_reason: ModelStopReason::ToolCalls,
+                    usage: None,
                 });
             }
         }
@@ -255,6 +280,7 @@ impl ModelProvider for DevelopmentProvider {
             text: format!("Development provider reply: {text}"),
             tool_calls: Vec::new(),
             stop_reason: ModelStopReason::EndTurn,
+            usage: None,
         })
     }
 
@@ -365,6 +391,7 @@ mod tests {
             } else {
                 Vec::new()
             },
+            max_tokens: None,
         }
     }
 

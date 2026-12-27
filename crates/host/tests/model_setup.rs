@@ -136,6 +136,8 @@ fn configured(
         catalog: Arc::clone(catalog) as Arc<dyn CredentialCatalog>,
         secrets: Arc::clone(secrets) as Arc<dyn CredentialSecretStore>,
         transport: Arc::new(FakeTransport),
+        context_window_tokens: None,
+        max_output_tokens: None,
     }
 }
 
@@ -159,6 +161,8 @@ fn development_setup_uses_the_echo_provider_and_development_policy() {
     assert!(policy.contains("model.invoke"));
     assert!(policy.contains("https://provider.example/chat"));
     assert!(DEFAULT_INSTRUCTIONS.contains("Soma"));
+    assert!(DEFAULT_INSTRUCTIONS.contains("Never output tool names"));
+    assert!(DEFAULT_INSTRUCTIONS.contains("plain conversational language"));
 }
 
 #[test]
