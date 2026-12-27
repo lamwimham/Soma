@@ -792,7 +792,7 @@ body.has-messages .thread-wrap { display: block; }
 .mcp-cap-name { color: var(--ink-soft); font-family: var(--mono); font-size: 10px; overflow-wrap: anywhere; }
 .mcp-cap-desc { display: block; margin: 4px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .mcp-no-caps { margin: 8px 0 0; color: var(--muted); font-size: 10.5px; }
-.mcp-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.mcp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .mcp-cap-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .mcp-action,
 .mcp-read,
@@ -809,6 +809,7 @@ body.has-messages .thread-wrap { display: block; }
 .mcp-action:hover,
 .mcp-read:hover,
 .mcp-file:hover { border-color: var(--line-strong); background: rgba(47, 90, 67, 0.04); }
+.mcp-action.danger { color: var(--danger); border-color: rgba(138, 57, 35, 0.35); }
 .mcp-action:disabled,
 .mcp-read:disabled,
 .mcp-file:disabled { opacity: 0.5; cursor: default; }

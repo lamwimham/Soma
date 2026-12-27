@@ -34,11 +34,12 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 - `memory_search`, `memory_capture`, `memory_inspect`, and `memory_delete` back the **Memory**
   drawer (search, save, inspect, delete). `list_skills`, `refresh_skills`, and `skill_content`
   back the **Skills** drawer (discovery, refresh, on-demand inspection). `mcp_servers`,
-  `mcp_connect`, `mcp_disconnect`, and `mcp_reconnect` back the **MCP** drawer, and
-  `mcp_read_resource`, `mcp_get_prompt`, `mcp_load_remote_skill`, and
-  `mcp_read_remote_skill_file` read advertised capabilities through host `mcp.read` over
-  `mcp.json`-configured servers; their policy rules and current limitations are described in
-  [MCP lifecycle](mcp-lifecycle.md). `dispatches` and `resolve_dispatch` remain available for
+  `mcp_config_error`, `mcp_connect`, `mcp_disconnect`, `mcp_reconnect`, `mcp_enable`,
+  `mcp_disable`, and `mcp_remove` back the **MCP** drawer, and `mcp_read_resource`,
+  `mcp_get_prompt`, `mcp_load_remote_skill`, and `mcp_read_remote_skill_file` read advertised
+  capabilities through host `mcp.read` over `mcp.json`-configured servers; their policy rules and
+  current limitations are described in [MCP lifecycle](mcp-lifecycle.md). `dispatches` and
+  `resolve_dispatch` remain available for
   later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
   `load_skill`, or an MCP tool) also appear in the thread and Results shelf.
 - `translate` renders a catalog key with named arguments for dynamic copy.
@@ -49,8 +50,8 @@ The selected direction is **B · Rooms**: a calm, conversation-first shell with 
 surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, editorial inline
 approval cards, and a split first-run setup card. The Chat room is the only room in this slice;
 the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
-router/worker sessions, a compact/separate window, and the MCP credential/server-editing UI are
-deliberately out of this slice. See
+router/worker sessions, a compact/separate window, and MCP credentials and server-creation/editing
+UI are deliberately out of this slice. See
 [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules
@@ -166,11 +167,12 @@ Non-macOS builds fail closed on interactive approval until a native adapter exis
   no streaming progress events for tool execution; the UI still shows a working row and then
   the committed turn. Each model round resets the transient text. Approval waiting has no
   visible countdown.
-- MCP servers are configured only by editing `mcp.json` and rebuilding/restarting the runtime;
-  the drawer can connect, disconnect, retry, and read advertised resources, prompts, and remote
-  Skills, but it cannot edit servers or credentials or refresh on server-pushed catalog changes.
-  A malformed `mcp.json` is surfaced in the drawer as a generic load error. Per-server `env` and
-  credential references are not supported.
+- MCP server definitions are added or edited only by editing `mcp.json` and restarting the
+  runtime. The drawer can connect, disconnect, retry, read advertised resources, prompts, and
+  remote Skills, enable/disable a server, and remove it; enable/disable and removal persist by
+  rewriting `mcp.json`, but the drawer cannot add or edit definitions or credentials, or refresh
+  on server-pushed catalog changes. A malformed `mcp.json` is surfaced in the drawer as a generic
+  load error. Per-server `env` and credential references are not supported.
   The explicit server setup still flows through the shared policy, approval, grant, and audit
   path.
 - `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.

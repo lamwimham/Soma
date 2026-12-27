@@ -115,11 +115,17 @@ disconnect, and reconnect operations are disabled while a read is in flight, and
 list prunes output for capabilities that are no longer present. Connect/reconnect refreshes the
 `mcp/<server>/<tool>` namespace in the model tool catalog; disconnect removes it.
 
+The drawer also offers Disable/Enable and a two-step Remove. Disable closes any connection and
+clears tools; Enable moves a disabled server to Configured, after which it still needs an
+explicit Connect. Both changes, and removal, are persisted by validating and atomically rewriting
+`mcp.json` (0600 temporary file plus rename) before updating the host runtime. New servers still
+require a restart because policy rules are generated at runtime build.
+
 If `mcp.json` failed validation when the runtime was built, the drawer displays a generic load
 error and the detailed diagnostic goes to stderr; file contents are never echoed in the UI.
 
-Remaining desktop gaps: editing servers and credentials in the UI, per-server environment and
-credential references, and event-driven catalog refresh.
+Remaining desktop gaps: adding or editing server definitions in the UI, credential references and
+per-server environment, and event-driven catalog refresh.
 
 ## Tool calls (#39 slice)
 
@@ -215,8 +221,8 @@ second skill load requires a fresh approval cycle (the earlier single-use approv
 
 ## Not yet implemented
 
-- The desktop MCP drawer can list, connect, disconnect, retry, read advertised resources, prompts,
-  remote Skills, and listed Skill files, and show a generic load error for malformed configuration,
-  but it cannot edit `mcp.json` or manage credential references. M3 end-to-end verification is
-  tracked by #41; see [desktop acceptance](desktop-acceptance.md) for the first windowed
-  stdio-server probe.
+- The desktop MCP drawer can list, connect, disconnect, retry, enable/disable, remove, read
+  advertised resources, prompts, remote Skills, and listed Skill files, and show a generic load
+  error for malformed configuration, but it cannot add or edit server definitions or manage
+  credential references. M3 end-to-end verification is tracked by #41; see
+  [desktop acceptance](desktop-acceptance.md) for the first windowed stdio-server probe.

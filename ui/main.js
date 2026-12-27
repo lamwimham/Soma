@@ -51,6 +51,7 @@
     mcpServers: [],
     mcpBusy: false,
     mcpReading: false,
+    mcpConfirmRemove: null,
     mcpOutputs: {},
     mcpSkillFiles: {},
     mcpPromptArgs: {},
@@ -1176,6 +1177,22 @@
 
   function mcpAction(server) {
     const actions = create('div', 'mcp-actions');
+    if (state.mcpConfirmRemove === server.id) {
+      const confirm = create('button', 'mcp-action danger', text('ui.mcp.confirm_remove'));
+      confirm.type = 'button';
+      confirm.addEventListener('click', () => {
+        state.mcpConfirmRemove = null;
+        changeMcp(server.id, 'remove');
+      });
+      const cancel = create('button', 'mcp-action', text('ui.mcp.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        state.mcpConfirmRemove = null;
+        renderMcpList();
+      });
+      actions.append(confirm, cancel);
+      return actions;
+    }
     let label = null;
     let command = null;
     if (server.state === 'configured') {
@@ -1188,11 +1205,30 @@
       label = text('ui.mcp.retry');
       command = 'reconnect';
     }
-    if (!label || !command) return actions;
-    const button = create('button', 'mcp-action', label);
-    button.type = 'button';
-    button.addEventListener('click', () => changeMcp(server.id, command));
-    actions.append(button);
+    if (label && command) {
+      const button = create('button', 'mcp-action', label);
+      button.type = 'button';
+      button.addEventListener('click', () => changeMcp(server.id, command));
+      actions.append(button);
+    }
+    const toggle = create(
+      'button',
+      'mcp-action',
+      text(server.state === 'disabled' ? 'ui.mcp.enable' : 'ui.mcp.disable'),
+    );
+    toggle.type = 'button';
+    toggle.addEventListener('click', () => {
+      state.mcpConfirmRemove = null;
+      changeMcp(server.id, server.state === 'disabled' ? 'enable' : 'disable');
+    });
+    actions.append(toggle);
+    const remove = create('button', 'mcp-action danger', text('ui.mcp.remove'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      state.mcpConfirmRemove = server.id;
+      renderMcpList();
+    });
+    actions.append(remove);
     return actions;
   }
 
@@ -1246,7 +1282,17 @@
     updateMcpBusy();
     showMcpError('');
     const command =
-      action === 'connect' ? 'mcp_connect' : action === 'disconnect' ? 'mcp_disconnect' : 'mcp_reconnect';
+      action === 'connect'
+        ? 'mcp_connect'
+        : action === 'disconnect'
+          ? 'mcp_disconnect'
+          : action === 'enable'
+            ? 'mcp_enable'
+            : action === 'disable'
+              ? 'mcp_disable'
+              : action === 'remove'
+                ? 'mcp_remove'
+                : 'mcp_reconnect';
     try {
       const items = await invoke(command, { serverId });
       state.mcpServers = Array.isArray(items) ? items : [];
@@ -1266,12 +1312,14 @@
       }
     } finally {
       state.mcpBusy = false;
+      state.mcpConfirmRemove = null;
       updateMcpBusy();
     }
   }
 
   function setMcpOpen(open) {
     state.mcpOpen = !!open;
+    state.mcpConfirmRemove = null;
     if (state.mcpOpen) {
       state.resultsOpen = false;
       $('resultsDrawer').classList.remove('open');
@@ -1868,6 +1916,7 @@
     state.mcpServers = [];
     state.mcpBusy = false;
     state.mcpReading = false;
+    state.mcpConfirmRemove = null;
     state.mcpOutputs = {};
     state.mcpSkillFiles = {};
     state.mcpPromptArgs = {};

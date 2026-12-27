@@ -293,6 +293,10 @@ impl AppState {
         self.seed.app.clone()
     }
 
+    pub fn data_directory(&self) -> &Path {
+        &self.seed.data_directory
+    }
+
     pub fn provider(&self) -> ProviderStatus {
         self.runtime
             .read()

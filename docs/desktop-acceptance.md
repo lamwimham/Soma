@@ -11,9 +11,9 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions,
   Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers, and the session approval chip.
 - MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, retry,
-  and lazily read advertised resources, prompts, and remote Skills. The windowed `mcp.read`
-  approval run is still to be recorded; editing servers or credentials and the D2/D3/E2 external
-  approval rows below remain deferred.
+  enable/disable, remove, and lazily read advertised resources, prompts, and remote Skills. The
+  windowed `mcp.read` approval run is still to be recorded; adding or editing server definitions
+  or credentials and the D2/D3/E2 external approval rows below remain deferred.
 - macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
   is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
   currently fails closed).
@@ -264,8 +264,8 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   was later covered by the MCP probe below.
 - **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
   thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
-- Remaining: D2/D3/E2, MCP credential/server editing, the windowed MCP capability-read approval
-  probe, and notarization/stapling. The A5 external-approval subcheck and D1 were later covered by
+- Remaining: D2/D3/E2, MCP credentials and server-creation/editing, the windowed MCP
+  capability-read approval probe, and notarization/stapling. The A5 external-approval subcheck and D1 were later covered by
   the MCP probe below; temporary profiles from this probe were deleted.
 
 ## macOS signed-package probe - 2026-12-26
@@ -348,8 +348,8 @@ recorded in the repository or screenshots. The temporary profile was removed aft
   its only `mcp.invoke` audit record was `policy_decision` (no approval, grant, or execution
   records), consistent with fail-closed behavior.
 - **Remaining** - D2/D3/E2 require manual OS presence success/cancel or a session delegation;
-  MCP capability reads, credential/server editing, per-server environment, and a real
-  third-party MCP server are still untested. The debug denial run had no dispatch record, but
+  the windowed MCP capability reads, credentials and server creation/editing, per-server
+  environment, and a real third-party MCP server are still untested. The debug denial run had no dispatch record, but
   the probe did not instrument the echo server to prove it received no bytes.
 
 ## Out of scope for this run
@@ -358,7 +358,7 @@ recorded in the repository or screenshots. The temporary profile was removed aft
 - Windows Hello approval evidence (a Windows x64 machine is required).
 - `SOMA_APPROVAL_MODE=auto` (development only).
 - Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, and MCP
-  credential/server-editing UI (later slices; see
+  credentials and server-creation/editing UI (later slices; see
   [desktop UI direction](desktop-ui-rooms.md)).
 
 ## After the run

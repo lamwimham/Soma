@@ -92,6 +92,11 @@ const UI_KEYS: &[&str] = &[
     "ui.mcp.connect",
     "ui.mcp.disconnect",
     "ui.mcp.retry",
+    "ui.mcp.enable",
+    "ui.mcp.disable",
+    "ui.mcp.remove",
+    "ui.mcp.confirm_remove",
+    "ui.mcp.cancel",
     "ui.mcp.error",
     "ui.mcp.server",
     "ui.mcp.version",
@@ -685,6 +690,51 @@ pub async fn mcp_reconnect(
     Ok(mcp_views(&host))
 }
 
+#[tauri::command]
+pub async fn mcp_enable(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpServerView>, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    crate::mcp_config::set_enabled(state.data_directory(), &id, true)
+        .map_err(|_| mcp_command_error(&state))?;
+    let host = state.host();
+    host.mcp_enable(&id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_views(&host))
+}
+
+#[tauri::command]
+pub async fn mcp_disable(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpServerView>, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    crate::mcp_config::set_enabled(state.data_directory(), &id, false)
+        .map_err(|_| mcp_command_error(&state))?;
+    let host = state.host();
+    host.mcp_disable(&id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_views(&host))
+}
+
+#[tauri::command]
+pub async fn mcp_remove(
+    state: State<'_, AppState>,
+    server_id: String,
+) -> Result<Vec<McpServerView>, UiError> {
+    let id = mcp_server_id(&state, server_id.trim())?;
+    crate::mcp_config::remove_server(state.data_directory(), &id)
+        .map_err(|_| mcp_command_error(&state))?;
+    let host = state.host();
+    host.mcp_remove(&id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(mcp_views(&host))
+}
+
 /// 经 `mcp.read` 授权读取一个已声明的 MCP 资源。
 #[tauri::command]
 pub async fn mcp_read_resource(
@@ -1035,11 +1085,15 @@ fn mcp_skill_file_view(file: McpRemoteSkillFileContent) -> McpSkillFileView {
     }
 }
 
-fn mcp_server_id(state: &AppState, value: &str) -> Result<McpServerId, UiError> {
-    McpServerId::try_from(value).map_err(|_| UiError {
+fn mcp_command_error(state: &AppState) -> UiError {
+    UiError {
         code: "mcp_error".to_owned(),
         message: state.translator.translate("ui.mcp.error", &[]),
-    })
+    }
+}
+
+fn mcp_server_id(state: &AppState, value: &str) -> Result<McpServerId, UiError> {
+    McpServerId::try_from(value).map_err(|_| mcp_command_error(state))
 }
 
 fn memory_view(item: MemoryItem) -> MemoryView {

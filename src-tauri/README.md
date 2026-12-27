@@ -21,7 +21,8 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   minimal `mcp.invoke` and `mcp.read` policy rules for each configured server. The MCP drawer shows
   connection state and ready catalogs, and reads resources, prompts, remote Skills, and listed
   Skill files through the host's `mcp.read` path with the normal approval card. Malformed
-  configuration shows a generic load error in the drawer. Editing servers or credentials,
+  configuration shows a generic load error in the drawer. The drawer also persists enable/disable
+  and two-step removal through `mcp.json`. Adding or editing server definitions or credentials,
   per-server environment, and event-driven refresh are not implemented. See
   [MCP lifecycle](../docs/mcp-lifecycle.md) and the
   [desktop acceptance runbook](../docs/desktop-acceptance.md).

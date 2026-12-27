@@ -1,6 +1,6 @@
-//! 桌面 MCP 配置：从 app-data 读取显式服务器，并只在本地策略中放行对应的工具动作。
+//! 桌面 MCP 配置：从 app-data 读取和管理显式服务器，只在本地策略中放行对应的读取/工具动作。
 //!
-//! 配置文件不含凭据。证书记录与远程资源/提示读取留给后续 UI；stdio 服务器继承应用环境。
+//! 配置文件不含凭据；凭证引用和 UI 中新增/编辑服务器定义留给后续切片；stdio 服务器继承应用环境。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use agent_core::security::HttpsEndpoint;
 use agent_infra::mcp::{McpServerConfig, McpServerId, McpTransportConfig};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const MCP_CONFIG_FILE: &str = "mcp.json";
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 15_000;
@@ -28,16 +28,20 @@ pub enum McpConfigError {
     InvalidServer(usize),
     #[error("MCP server ids must be unique")]
     DuplicateServer,
+    #[error("MCP server was not found")]
+    UnknownServer,
+    #[error("mcp.json could not be saved")]
+    SaveFailed,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct McpFile {
     #[serde(default)]
     servers: Vec<McpServerFile>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct McpServerFile {
     id: String,
@@ -50,7 +54,7 @@ struct McpServerFile {
     transport: McpTransportFile,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum McpTransportFile {
     Http {
@@ -84,18 +88,22 @@ pub(crate) fn load(data_directory: &Path) -> Result<Vec<McpServerConfig>, McpCon
         Err(_) => return Err(McpConfigError::Unreadable),
     };
     let file: McpFile = serde_json::from_slice(&body).map_err(|_| McpConfigError::InvalidFormat)?;
+    parse_servers(&file)
+}
+
+fn parse_servers(file: &McpFile) -> Result<Vec<McpServerConfig>, McpConfigError> {
     if file.servers.len() > MAX_SERVERS {
         return Err(McpConfigError::TooManyServers);
     }
     let mut servers = Vec::with_capacity(file.servers.len());
     let mut ids = BTreeSet::new();
-    for (index, raw) in file.servers.into_iter().enumerate() {
+    for (index, raw) in file.servers.iter().enumerate() {
         let id = McpServerId::try_from(raw.id.as_str())
             .map_err(|_| McpConfigError::InvalidServer(index))?;
         if !ids.insert(id.clone()) {
             return Err(McpConfigError::DuplicateServer);
         }
-        let transport = match raw.transport {
+        let transport = match &raw.transport {
             McpTransportFile::Http { endpoint } => McpTransportConfig::Http {
                 endpoint: HttpsEndpoint::try_from(endpoint.as_str())
                     .map_err(|_| McpConfigError::InvalidServer(index))?,
@@ -105,8 +113,8 @@ pub(crate) fn load(data_directory: &Path) -> Result<Vec<McpServerConfig>, McpCon
                     return Err(McpConfigError::InvalidServer(index));
                 }
                 McpTransportConfig::Stdio {
-                    program,
-                    args,
+                    program: program.clone(),
+                    args: args.clone(),
                     env: Default::default(),
                 }
             }
@@ -122,6 +130,54 @@ pub(crate) fn load(data_directory: &Path) -> Result<Vec<McpServerConfig>, McpCon
         servers.push(server);
     }
     Ok(servers)
+}
+
+fn read_for_update(data_directory: &Path) -> Result<(PathBuf, McpFile), McpConfigError> {
+    let path = data_directory.join(MCP_CONFIG_FILE);
+    let body = match std::fs::read(&path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(McpConfigError::UnknownServer)
+        }
+        Err(_) => return Err(McpConfigError::Unreadable),
+    };
+    let file: McpFile = serde_json::from_slice(&body).map_err(|_| McpConfigError::InvalidFormat)?;
+    parse_servers(&file)?;
+    Ok((path, file))
+}
+
+fn find_server(file: &McpFile, id: &McpServerId) -> Result<usize, McpConfigError> {
+    file.servers
+        .iter()
+        .position(|raw| McpServerId::try_from(raw.id.as_str()).ok().as_ref() == Some(id))
+        .ok_or(McpConfigError::UnknownServer)
+}
+
+fn write_config(path: &Path, file: &McpFile) -> Result<(), McpConfigError> {
+    let body = serde_json::to_vec_pretty(file).map_err(|_| McpConfigError::SaveFailed)?;
+    crate::private_file::write_private(path, &body).map_err(|_| McpConfigError::SaveFailed)
+}
+
+/// 更新 `mcp.json` 中某个服务器的启用状态，并在写入前重新校验整个文件。
+pub(crate) fn set_enabled(
+    data_directory: &Path,
+    id: &McpServerId,
+    enabled: bool,
+) -> Result<(), McpConfigError> {
+    let (path, mut file) = read_for_update(data_directory)?;
+    let index = find_server(&file, id)?;
+    file.servers[index].enabled = enabled;
+    parse_servers(&file)?;
+    write_config(&path, &file)
+}
+
+/// 从 `mcp.json` 移除一个服务器，并在写入前重新校验其余条目。
+pub(crate) fn remove_server(data_directory: &Path, id: &McpServerId) -> Result<(), McpConfigError> {
+    let (path, mut file) = read_for_update(data_directory)?;
+    let index = find_server(&file, id)?;
+    file.servers.remove(index);
+    parse_servers(&file)?;
+    write_config(&path, &file)
 }
 
 fn bounded_timeout(milliseconds: u64) -> Option<Duration> {
@@ -306,5 +362,59 @@ mod tests {
         assert_eq!(rules[1]["max_data_scope"], "agent_private");
         assert_eq!(rules[2]["max_data_scope"], "agent_private");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn persists_enable_state_and_removal() {
+        let directory = temporary_directory();
+        write(
+            &directory,
+            r#"{
+              "servers": [
+                {
+                  "id": "local",
+                  "connect_timeout_ms": 2000,
+                  "transport": {"type": "stdio", "program": "/bin/echo", "args": ["hello"]}
+                },
+                {
+                  "id": "remote",
+                  "enabled": false,
+                  "transport": {"type": "http", "endpoint": "https://mcp.example/rpc"}
+                }
+              ]
+            }"#,
+        );
+        let local = McpServerId::try_from("local").unwrap();
+        let remote = McpServerId::try_from("remote").unwrap();
+        set_enabled(&directory, &local, false).unwrap();
+        let servers = load(&directory).unwrap();
+        assert!(!servers[0].enabled);
+        assert_eq!(servers[0].connect_timeout, Duration::from_millis(2000));
+        assert!(!servers[1].enabled);
+        set_enabled(&directory, &local, true).unwrap();
+        assert!(load(&directory).unwrap()[0].enabled);
+        remove_server(&directory, &remote).unwrap();
+        let servers = load(&directory).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].id.as_str(), "local");
+        assert!(matches!(
+            remove_server(&directory, &remote),
+            Err(McpConfigError::UnknownServer)
+        ));
+
+        write(&directory, "not json");
+        assert!(set_enabled(&directory, &local, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(directory.join(MCP_CONFIG_FILE)).unwrap(),
+            "not json"
+        );
+
+        let missing = temporary_directory();
+        assert!(matches!(
+            set_enabled(&missing, &local, true),
+            Err(McpConfigError::UnknownServer)
+        ));
+        let _ = std::fs::remove_dir_all(directory);
+        let _ = std::fs::remove_dir_all(missing);
     }
 }
