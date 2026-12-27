@@ -152,7 +152,7 @@ fn parse_write_file_arguments(arguments: &Value) -> Result<(String, String), &'s
 }
 
 /// 只接受由普通路径段组成的相对路径；绝对路径、`.`、`..` 和空路径都拒绝。
-fn validate_relative_path(path: &str) -> Result<Vec<String>, &'static str> {
+pub(crate) fn validate_relative_path(path: &str) -> Result<Vec<String>, &'static str> {
     if path.is_empty()
         || path.len() > MAX_WORKSPACE_PATH_BYTES
         || path.contains('\0')

@@ -4,6 +4,8 @@
 //! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
 
 mod model_setup;
+#[cfg(target_os = "macos")]
+mod scripts;
 mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
@@ -318,6 +320,8 @@ impl DesktopHost {
         let mut tools = ToolRegistry::builtin(&config.loop_config);
         if let Some(root) = &config.workspace_root {
             let root = workspace::canonical_root(root)?;
+            #[cfg(target_os = "macos")]
+            let script_root = root.clone();
             let executor: Arc<dyn ToolExecutor> = Arc::new(workspace::WorkspaceFileExecutor::new(
                 root,
                 config.permission_mode.clone(),
@@ -333,6 +337,24 @@ impl DesktopHost {
                     executor,
                 )
                 .map_err(|_| HostError::InvalidConfig)?;
+            #[cfg(target_os = "macos")]
+            {
+                let action = ActionId::try_from(scripts::RUN_SCRIPT_ACTION.to_owned())
+                    .map_err(|_| HostError::InvalidConfig)?;
+                tools
+                    .register(
+                        scripts::run_script_definition(),
+                        action,
+                        scripts::RUN_SCRIPT_RESOURCE.to_owned(),
+                        ToolEffect::SideEffecting,
+                        Arc::new(scripts::ScriptExecutor::new(
+                            script_root,
+                            config.permission_mode.clone(),
+                            config.loop_config.max_tool_output_bytes,
+                        )),
+                    )
+                    .map_err(|_| HostError::InvalidConfig)?;
+            }
         }
         let mut wasm_plugins = HashMap::new();
         for setup in &config.wasm_tools {
