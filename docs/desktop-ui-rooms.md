@@ -274,6 +274,11 @@ installed.
   of further deltas, the stopped note with `Rounds`/`Tool calls`/`Time`, and composer re-enable.
   The agent-loop tests also cancel a blocking streaming provider and assert its future is dropped
   and its stats recorded.
+- A real windowed Stop probe on the signed app streamed a live provider reply, pressed Stop, and
+  showed the stopped note with `Rounds`/`Tool calls`/`Time` and a re-enabled composer; no reply
+  was committed. It also caught and fixed bootstrap rendering of placeholder-bearing catalog keys
+  (`ui.turn.stats.missing_argument`, also affecting `ui.mcp.binary_item`). See
+  [desktop acceptance](desktop-acceptance.md).
 - A temporary process-only browser mock for the MCP drawer exercised resource text and binary
   display, prompt JSON argument validation and message rendering, remote Skill and listed-file
   rendering, the inline `mcp.read` approval card outside a turn, allow/deny outcomes, disabled

@@ -402,6 +402,31 @@ is recorded here.
   unit-test verified, not repeated in this windowed run. MCP credentials and server
   creation/editing, per-server environment, and a real third-party MCP server remain open.
 
+## macOS Stop and trajectory-stats windowed probe - 2026-12-27
+
+- Host: macOS 15.5 (24F74), Apple silicon. Build: Developer ID-signed app at
+  2026-12-27 11:25:40; `codesign --verify --deep --strict` passed, `hdiutil verify` passed,
+  DMG SHA-256 `ec04bea1ac04aaa490dc561237fd01669fd541528706b137c13e9b6c2a53f4c5`. This build
+  includes the #144 Stop/trajectory-stats change and the bootstrap placeholder-template fix.
+- Setup: a temporary clean HOME with the real configured `deepseek-chat` provider and default
+  Workspace Write permission mode. No MCP server was configured. The temporary profile was
+  removed after the probe.
+- **A3 Stop/cancel pass** - Sent "Write a detailed 2000-word essay about the history of tea.
+  Begin immediately and keep writing the full essay." The working row showed Stop, the thread
+  streamed the essay, and the composer was disabled. Pressing Stop removed the transient draft,
+  kept the committed user message, and showed "Stopped. Nothing was sent. · Rounds: 1 · Tool
+  calls: 0 · Time: 5.4s" with no assistant reply; the composer re-enabled. The three values are
+  the backend `TurnView.stats` for the cancelled round; the real streaming request was cancelled
+  mid-generation.
+- **Catalog placeholder fix** - An earlier run on the same branch showed
+  `ui.turn.stats.missing_argument` in the stopped note because bootstrap rendered
+  placeholder-bearing catalog keys with empty arguments. Bootstrap now preserves the
+  placeholder template for frontend formatting, which also fixes `ui.mcp.binary_item`. The final
+  build above shows the rendered stats.
+- Remaining: D2/E2 session delegation and expiry/revoke, windowed MCP prompt and remote
+  Skill/file reads, MCP credentials and server creation/editing, notarization, and the remaining
+  platform rows stay open.
+
 ## Out of scope for this run
 
 - Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
