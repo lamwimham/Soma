@@ -14,8 +14,7 @@ permission mode and automatic approval evidence are not privacy controls.
 Privacy for cloud model use is a separate topic: keep the data local where possible, send the
 minimum needed, and redact sensitive data before egress. This page records that follow-up.
 "Localization" here means local data handling and minimizing what leaves the device, not UI
-translation. The current approval behavior is described in
-[Desktop approval experience](../desktop-approval-ux.md).
+translation.
 
 ## Problem
 
@@ -115,7 +114,6 @@ approval did not address this gap.
 
 ## References
 
-- [Desktop approval experience](../desktop-approval-ux.md)
 - [Desktop security decisions](../desktop-security.md)
 - [Desktop UI direction](../desktop-ui-rooms.md)
 - [Agent capabilities: memory](../agent-capabilities.md)

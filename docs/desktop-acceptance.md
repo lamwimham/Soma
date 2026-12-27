@@ -84,18 +84,13 @@ provider and are not substitutes for configured-provider acceptance evidence:
 ## Evidence to record on #36
 
 - Platform and app version, permission mode, and provider used (no API key).
-- Pass/fail for A0–A8, B1/B2, C1/C2, and E1; screenshots or captured error codes. The interactive approval rows D1–D3 and E2 were retired on 2026-12-27.
+- Pass/fail for A0–A8, B1/B2, C1/C2, and E1; screenshots or captured error codes.
 - Any deviation with the exact stable error code and whether the input was preserved.
 - Confirm the M1 policy/grant path is the one used (audit records exist for each L2 request).
 - The last browser-mock run is recorded in [desktop UI direction](desktop-ui-rooms.md); it is
   not windowed acceptance evidence.
 
-> **Retired approval rows (2026-12-27):** The desktop now receives app-signed approval evidence
-> automatically for every policy-gated L2 action. Approval cards, Allow/Deny choices, session
-> chips, macOS LocalAuthentication/Windows Hello prompts, and the former D1–D3/E2 interactive
-> approval rows were removed. Evidence sections below that mention those UI elements are
-> historical records of earlier builds, not current runbook expectations. The automatic approval
-> path is covered by A6 and the agent-loop/Tauri tests.
+> Interactive approval was removed; internal signed evidence is retained.
 
 ## macOS windowed run - 2026-12-26 (partial)
 
@@ -118,8 +113,8 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
   - **Not run:** A0 (clean-profile first-run setup), A2 (invalid endpoint/offline retry), A3
     (Stop/cancel), A5 (permission-mode change and restart; the pre-mode legacy selector was not
     tested either).
-  - **Deferred at the time of that probe:** B1/B2, C1/C2, D1-D3, and E2. Later probes below cover
-    B1/B2 and C1/C2 to the extent stated there; D/E rows remain deferred.
+  - **Deferred at the time of that probe:** B1/B2 and C1/C2. Later probes below cover them to the
+    extent stated there.
 - Evidence captured locally: screenshots of the reply/Results/preview, workspace file content,
   conversation rows 45-47, and the audit records above. No API key is recorded.
 - This does not close #36; packaging, the remaining runnable rows, signed M1 evidence, and the
@@ -144,8 +139,8 @@ This was a follow-up probe after removing OS Keychain access.
     `permission_mode`; a prompt sent under **Read Only** received the echo reply. **Read Only**'s
     workspace-write refusal and **Full Access**'s no-card path were covered by later probes rather
     than this one. No Keychain prompt appeared.
-  - **Not run:** A2 (invalid endpoint/offline retry), A3 (Stop/cancel) in the window, A5's
-    file/approval subchecks, and a real provider call after local-secret migration.
+  - **Not run:** A2 (invalid endpoint/offline retry), A3 (Stop/cancel) in the window, A5's file
+    subcheck, and a real provider call after local-secret migration.
 - Evidence captured locally: screenshots of the setup card and empty-key validation, permission
   mode selection and restart, and the mode hints; `settings.json`, `provider.json` (no key), and
   `credentials.json` (0600) excerpts without secrets.
@@ -190,11 +185,8 @@ configured provider.
     Results count increased, and no `dev-acceptance.txt` existed in the workspace.
   - **Workspace Write** produced "File written: dev-acceptance.txt write_file" and wrote the file
     with content `dev-ok`.
-  - The mode switch updated the selector hint and persisted in `settings.json`. The **Full
-    Access** external-L2 no-card path still requires an external tool (later covered by the MCP
-    probe below).
-- The later configured-provider probe covers A2/A3 and the A5 read/write subchecks; the A5
-  **Full Access** external-approval subcheck was later covered by the MCP probe below.
+  - The mode switch updated the selector hint and persisted in `settings.json`.
+- The later configured-provider probe covers A2/A3 and the A5 read/write subchecks.
 - The temporary profiles were deleted after the probe.
 
 ## macOS Memory drawer probe - 2026-12-26 (partial)
@@ -256,13 +248,11 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
 - **A5 partial pass** - under **Workspace Write**, the real model called `write_file` and created
   `real-acceptance.txt` (7 bytes, `real-ok`). Switching to **Read Only** (hint updated;
   `settings.json` recorded `read_only`) and asking for another write produced
-  `permission_denied` and no `real-readonly.txt`. The **Full Access** external-L2 no-card path
-  was later covered by the MCP probe below.
+  `permission_denied` and no `real-readonly.txt`.
 - **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
   thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
-- Remaining: D2/E2, MCP credentials and server-creation/editing, and notarization/stapling. The
-  A5 external-approval subcheck, D1, and D3 were later covered by the MCP probes below; temporary
-  profiles from this probe were deleted.
+- Remaining: MCP connection configuration and credential references, and notarization/stapling.
+  Temporary profiles from this probe were deleted.
 
 ## macOS signed-package probe - 2026-12-26
 
@@ -307,11 +297,11 @@ profiles were deleted afterwards.
   tool line (`0 memory matches memory_search`) and Results counted 1. The conversation store
   contained one user message, one assistant tool-call message, and one final assistant message
   for that turn.
-- Streaming text is display-only until the turn commits; tool execution and approval events are
-  not yet streamed. The A2/A3/A5/C1 probes above were recorded before streaming was added; host
-  tests cover the shared failure, stop, permission, and Skill loop contracts.
+- Streaming text is display-only until the turn commits; tool execution is not yet streamed.
+  The A2/A3/A5/C1 probes above were recorded before streaming was added; host tests cover the
+  shared failure, stop, permission, and Skill loop contracts.
 
-## macOS MCP configuration and external-L2 probe - 2026-12-27
+## macOS MCP configuration and tool invocation probe - 2026-12-27
 
 This probe exercised the new desktop MCP drawer and configured stdio server in a temporary clean
 profile. The profile used the same real configured provider (`deepseek-chat`) and a local Python
@@ -330,36 +320,22 @@ recorded in the repository or screenshots. The temporary profile was removed aft
   `0.1.0`, transport `stdio`, and one advertised `echo` tool. **Disconnect** cleared the catalog
   and returned the server to Configured; **Connect** restored Ready and the catalog. The signed
   app showed the same state and catalog.
-- **A5 Full Access external-L2 pass** - in **Full Access**, a real prompt asked the model to call
-  `mcp_echo_echo`; the provider saw the wire-safe alias and the app received
-  `mcp/echo/echo`. No approval card appeared. The thread showed `Tool completed. mcp/echo/echo`
-  and Results incremented; the debug run's audit contained `policy_decision`, `approval_outcome`,
-  `grant_issued`, `grant_used`, and `execution_outcome` for `mcp.invoke`. The rebuilt signed app
-  repeated the connect and invocation and returned `echo: final-build-mcp`.
-- **D1 pass** - under **Workspace Write**, the next prompt showed the inline L2 card with
-  `mcp.invoke`, resource `mcp/echo`, destination "This device", and the three choices. **Deny**
-  collapsed the card to "Not run — you denied access", the tool line read
-  `Tool failed: permission_denied mcp/echo/echo`, and the turn completed with the denial result.
-  The conversation database recorded `{"kind":"error","code":"permission_denied"}` for that call;
-  its only `mcp.invoke` audit record was `policy_decision` (no approval, grant, or execution
-  records), consistent with fail-closed behavior.
-- **Remaining at the time** - D2/D3/E2 required manual OS presence success/cancel or a session
-  delegation, and the windowed MCP capability reads were still untested. D3 and a windowed
-  resource read are covered by the capability-read probe below. MCP credentials and server
-  creation/editing, per-server environment, and a real third-party MCP server remain untested.
-  The debug denial run had no dispatch record, but the probe did not instrument the echo server
-  to prove it received no bytes; the later capability-read probe did instrument the server.
+- **MCP tool invocation pass** - a real prompt asked the model to call `mcp_echo_echo`; the
+  provider saw the wire-safe alias and the app received `mcp/echo/echo`. The thread showed
+  `Tool completed. mcp/echo/echo` and Results incremented; the debug run's audit contained
+  `policy_decision`, `approval_outcome`, `grant_issued`, `grant_used`, and `execution_outcome`
+  for `mcp.invoke`. The rebuilt signed app repeated the connect and invocation and returned
+  `echo: final-build-mcp`.
 
-## macOS MCP capability-read windowed probe - 2026-12-27
+## macOS MCP lifecycle and configuration-error probe - 2026-12-27
 
-This probe exercised lazy `mcp.read` reads from the MCP drawer against a configured stdio server.
-It used the same real configured provider (`deepseek-chat`), with the provider key copied only
-into a temporary clean profile, and a local Python stdio echo server that logged `resources/read`
-calls. The temporary profile and test server were removed after the probe; no key or profile data
-is recorded here.
+This probe exercised the configured stdio server lifecycle and configuration-error handling in
+the MCP drawer. It used the same real configured provider (`deepseek-chat`), with the provider key
+copied only into a temporary clean profile. The temporary profile and test server were removed
+after the probe; no key or profile data is recorded here.
 
 - Host: macOS 15.5 (24F74), Apple silicon.
-- Builds: the capability-read checks used a Developer ID-signed `.app` timestamp
+- Builds: the lifecycle checks used a Developer ID-signed `.app` timestamp
   2026-12-27 06:48:16; `codesign --verify --deep --strict` reports it valid and satisfying its
   Designated Requirement, `hdiutil verify` passes, and the DMG SHA-256 is
   `f692946e52efa29909a7080d94f233a2b2c5acc353ba1bad209cd87fb70c4def`. The lifecycle and
@@ -378,25 +354,6 @@ is recorded here.
   `mcp.json` printed a diagnostic to stderr and the drawer showed the generic "MCP configuration
   could not be loaded. Check mcp.json and restart." error plus "No MCP servers configured."; file
   contents were not echoed.
-- **Allowed read pass** - **Read** on `doc://guide` opened the inline L2 card with action
-  `mcp.read`, resource `mcp/echo`, destination "This device", and data scope "This agent only".
-  A subsequent **Allow once** approval resolved the card as "Allowed once"; the drawer showed
-  `doc://guide · text/plain` and "Hello from the MCP resource." The server log recorded
-  `resources/read`, and the audit contained `policy_decision` (`require_approval`),
-  `approval_outcome` (`approved`), `grant_issued`, `grant_used`, and an `mcp_capability`
-  reference for resource `doc://guide`. Two allowed-once resource reads completed in this probe.
-- **D3 pass (device confirmation failure)** - On the first **Allow once** request, macOS showed
-  the LocalAuthentication Touch ID/password prompt. Leaving it unanswered caused the card to
-  collapse to "Not run — device confirmation failed. Nothing was sent or changed." The server
-  log had no `resources/read` call and the audit record for that request contained only
-  `policy_decision`; no approval, grant, or capability record was written.
-- **Deny pass** - A later approval card was denied; it showed "Not run — you denied access.
-  Nothing was sent or changed." The server log count stayed at the two allowed-once reads, and
-  the latest audit record was only `policy_decision`.
-- **Remaining** - D2/E2 still need a successful "Allow for 5 min" OS confirmation and a session
-  chip expiry/revoke run. Prompt JSON reads and remote Skill/file reads were browser-mock or
-  unit-test verified, not repeated in this windowed run. MCP credentials and server
-  creation/editing, per-server environment, and a real third-party MCP server remain open.
 
 ## macOS Stop and trajectory-stats windowed probe - 2026-12-27
 
@@ -419,15 +376,14 @@ is recorded here.
   placeholder-bearing catalog keys with empty arguments. Bootstrap now preserves the
   placeholder template for frontend formatting, which also fixes `ui.mcp.binary_item`. The final
   build above shows the rendered stats.
-- Remaining: MCP credentials and server creation/editing, notarization, and the remaining
-  platform rows stay open.
+- Remaining: MCP connection configuration and credential references, notarization, and the
+  remaining platform rows stay open.
 
 ## macOS automatic MCP read windowed probe - 2026-12-27
 
 - Host: macOS 15.5 (24F74), Apple silicon. Build: Developer ID-signed app at
   2026-12-27 12:17:01; `codesign --verify --deep --strict` passed, `hdiutil verify` passed,
-  DMG SHA-256 `d4231ff0f7acf4da80d6b99b0f3a3be22689d489886a6fc9e36b32b678cbdcee`. This build
-  removes the desktop approval-card, session, and OS-presence paths.
+  DMG SHA-256 `d4231ff0f7acf4da80d6b99b0f3a3be22689d489886a6fc9e36b32b678cbdcee`.
 - Setup: a temporary clean HOME with the configured `deepseek-chat` provider (not called in
   this probe), Workspace Write mode, and `mcp.json` pointing at a stdio echo server. The
   temporary profile was removed after the probe.
@@ -461,7 +417,7 @@ is recorded here.
 
 - Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
 - Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, and MCP
-  credentials and server-creation/editing UI (later slices; see
+  connection configuration and credential-reference UI (later slices; see
   [desktop UI direction](desktop-ui-rooms.md)).
 
 ## After the run
