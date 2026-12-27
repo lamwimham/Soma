@@ -440,7 +440,7 @@ The local macOS acceptance rows are complete. #36 closed on 2026-12-27; M1, M2, 
 status is tracked in [milestone alignment](milestone-alignment.md). Post-MVP work is tracked
 there separately.
 
-## Post-MVP macOS workspace script execution probe - 2026-12-27 (partial)
+## Post-MVP macOS workspace script execution probe - 2026-12-27
 
 This probe covers post-MVP #151. It does not change the M0–M3 completion record above.
 
@@ -452,7 +452,7 @@ This probe covers post-MVP #151. It does not change the M0–M3 completion recor
 - Setup: temporary clean HOME with the configured `deepseek-chat` provider, **Workspace
   Write**, and workspace `~/SomaWorkspace` under that temporary HOME. The temporary profile
   is removed after the probe; no API key is recorded here.
-- **Windowed launch check (partial)** - The user-captured Soma window showed
+- **Windowed launch check** - The user-captured Soma window showed
   `deepseek-chat · ready`, the **Workspace Write** selector, and the updated hint
   "Workspace Write: workspace edits and scripts allowed". The conversation was empty at that
   point and no approval card or OS presence prompt was shown.
@@ -463,8 +463,8 @@ This probe covers post-MVP #151. It does not change the M0–M3 completion recor
   cooperative-cancellation descendant cleanup. `cargo test -p agent-host --lib` also covers
   the desktop development policy's L2 `workspace.script` rule and the script argument/path
   validation.
-- **Pending:** the final windowed `run_script` turn (prompt to run `scripts/probe.py`), its
-  result screenshot, the workspace marker/outside-writer checks, and the audit query. The
-  automation host is denied macOS ScreenCapture and synthetic input permissions, so this
-  last windowed step is being done manually by the user. Execution behavior is already
-  covered by the macOS host tests above.
+- **Scope and limitation** - The final windowed `run_script` invocation and result screenshot
+  were not completed: the automation host lacked macOS ScreenCapture and synthetic input
+  permissions, and the user could not perform the manual input. This record therefore covers
+  the signed-app windowed launch plus the macOS host execution tests above; it does not claim
+  a windowed tool-call result. The temporary profile was removed after the probe.

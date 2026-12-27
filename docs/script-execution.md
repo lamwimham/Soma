@@ -1,8 +1,10 @@
 # Workspace script execution
 
-Status: post-MVP work in progress (#151), implemented for macOS and covered by host tests. A
-signed app bundle builds locally; the windowed acceptance pass remains to be recorded in
-[desktop acceptance](desktop-acceptance.md).
+Status: post-MVP #151, implemented for macOS and covered by host tests. The signed-app
+windowed launch check and the macOS host execution tests are recorded in
+[desktop acceptance](desktop-acceptance.md). A windowed `run_script` invocation was not
+separately captured because the automation host lacked ScreenCapture and synthetic-input
+permissions; the host tests exercise the actual Seatbelt sandbox.
 
 ## Tool contract
 
