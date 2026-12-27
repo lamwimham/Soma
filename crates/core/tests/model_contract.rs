@@ -1,6 +1,6 @@
 use agent_core::model::{
     ModelMessage, ModelProviderError, ModelRequest, ModelRequestIssue, ModelResponse,
-    ModelResponseIssue, ModelRole, ModelStopReason, ModelToolDefinition,
+    ModelResponseIssue, ModelRole, ModelStopReason, ModelToolDefinition, ModelUsage,
 };
 use serde_json::{json, Value};
 
@@ -70,6 +70,7 @@ fn decodes_legacy_text_responses_with_defaults() {
             text: "Welcome".into(),
             tool_calls: vec![],
             stop_reason: ModelStopReason::EndTurn,
+            usage: None,
         }
     );
     assert!(response.tool_calls.is_empty());
@@ -86,6 +87,7 @@ fn omits_optional_fields_for_text_only_values() {
             tool_calls: vec![],
         }],
         tools: vec![],
+        max_tokens: None,
     };
     assert_eq!(encode(&request), wire(&fixture, &["m0", "request"]));
 
@@ -93,6 +95,7 @@ fn omits_optional_fields_for_text_only_values() {
         text: "Welcome".into(),
         tool_calls: vec![],
         stop_reason: ModelStopReason::EndTurn,
+        usage: None,
     };
     assert_eq!(encode(&response), wire(&fixture, &["m0", "response"]));
 }
@@ -149,6 +152,7 @@ fn encodes_stop_reason_wire_names() {
             text: "x".into(),
             tool_calls: vec![],
             stop_reason: reason,
+            usage: None,
         };
         let encoded = serde_json::to_value(&response).unwrap();
         match expected {
@@ -257,5 +261,56 @@ fn tool_definitions_serialize_as_a_request_scoped_list() {
     assert_eq!(
         serde_json::from_value::<ModelToolDefinition>(encoded).unwrap(),
         definition
+    );
+}
+
+#[test]
+fn encodes_optional_usage_and_max_tokens_without_changing_legacy_shapes() {
+    let request = ModelRequest {
+        messages: vec![ModelMessage {
+            role: ModelRole::User,
+            text: "Hello".into(),
+            tool_call_id: None,
+            tool_calls: vec![],
+        }],
+        tools: vec![],
+        max_tokens: Some(512),
+    };
+    let encoded = serde_json::to_value(&request).unwrap();
+    assert_eq!(encoded["max_tokens"], json!(512));
+    assert_eq!(
+        serde_json::from_value::<ModelRequest>(encoded).unwrap(),
+        request
+    );
+
+    let response = ModelResponse {
+        text: "Welcome".into(),
+        tool_calls: vec![],
+        stop_reason: ModelStopReason::EndTurn,
+        usage: Some(ModelUsage {
+            prompt_tokens: 120,
+            completion_tokens: 8,
+        }),
+    };
+    let encoded = serde_json::to_value(&response).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ModelResponse>(encoded).unwrap(),
+        response
+    );
+
+    let legacy: ModelResponse = serde_json::from_str(r#"{"text":"Welcome","usage":null}"#).unwrap();
+    assert_eq!(legacy.usage, None);
+}
+
+#[test]
+fn serializes_context_overflow_as_a_stable_error_code() {
+    let overflow = ModelProviderError::ContextOverflow;
+    assert_eq!(
+        serde_json::to_string(&overflow).unwrap(),
+        r#"{"code":"context_overflow"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ModelProviderError>(r#"{"code":"context_overflow"}"#).unwrap(),
+        overflow
     );
 }

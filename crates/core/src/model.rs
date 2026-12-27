@@ -16,11 +16,23 @@ pub struct ModelContext {
 ///
 /// 兼容性不变量：`tools` 只在本次请求提供工具时出现；未提供工具时字段省略，
 /// 因此 M0 的纯文本请求仍逐字节保持 `{"messages":[...]}` 形状。
+/// `max_tokens` 同理按需出现，用于约束压缩摘要等场景的输出长度。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRequest {
     pub messages: Vec<ModelMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ModelToolDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+/// 供应商报告的本次请求 token 用量；缺失表示未报告。
+///
+/// 仅用于上下文预算锚点，不参与授权或审计正文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
 }
 
 /// 本次请求作用域内的工具声明。它不是持久注册表；调用方只提供当前可用工具。
@@ -91,6 +103,8 @@ pub struct ModelResponse {
     pub tool_calls: Vec<ModelToolCall>,
     #[serde(default, skip_serializing_if = "is_end_turn")]
     pub stop_reason: ModelStopReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ModelUsage>,
 }
 
 /// 供应商请求违反中性契约时的结构化原因。
@@ -173,6 +187,8 @@ pub enum ModelProviderError {
     CredentialUnavailable,
     #[error("model provider does not support the requested capability")]
     UnsupportedCapability,
+    #[error("model context window is exhausted")]
+    ContextOverflow,
 }
 
 /// 接收模型文本增量的观察者。

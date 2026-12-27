@@ -1,9 +1,10 @@
 use std::str::FromStr;
 
 use agent_core::conversation::{
-    Admission, ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError,
-    Execution, ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, TurnInput, TurnUpdate,
-    MAX_HISTORY_PAGE,
+    ActiveHistory, Admission, CompactionCheckpoint, CompactionDraft, ConversationMessage,
+    ConversationScope, ConversationStore, ConversationStoreError, Execution, ExecutionState,
+    ExecutionStop, MessageBody, ToolCallRecord, TurnInput, TurnUpdate,
+    MAX_COMPACTION_SUMMARY_BYTES, MAX_HISTORY_PAGE,
 };
 use agent_core::identity::ExecutionId;
 use async_trait::async_trait;
@@ -72,6 +73,37 @@ impl ConversationStore for SqliteAgentStore {
         self.run(unavailable, move |connection| {
             let last = before.map_or(i64::MAX, |id| id.saturating_sub(1));
             history(connection, &Keys::from(&scope), last, limit)
+        })
+        .await
+    }
+
+    async fn active_history(
+        &self,
+        scope: &ConversationScope,
+        limit: u32,
+    ) -> Result<ActiveHistory, StoreError> {
+        if !(1..=MAX_HISTORY_PAGE).contains(&limit) {
+            return Err(StoreError::InvalidInput);
+        }
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            load_active_history(connection, &Keys::from(&scope), limit)
+        })
+        .await
+    }
+
+    async fn commit_compaction(
+        &self,
+        scope: &ConversationScope,
+        expected_previous: Option<Uuid>,
+        draft: CompactionDraft,
+        now: DateTime<Utc>,
+    ) -> Result<CompactionCheckpoint, StoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            write(connection, |tx| {
+                commit_compaction(tx, &Keys::from(&scope), expected_previous, draft, now)
+            })
         })
         .await
     }
@@ -475,10 +507,13 @@ fn history(
              ORDER BY p.message_id, c.position",
         )
         .map_err(conversation_unavailable)?;
-    let mut rows = stmt
+    let rows = stmt
         .query(params![keys.agent, keys.conversation, last_message, limit])
         .map_err(conversation_unavailable)?;
+    collect_messages(rows)
+}
 
+fn collect_messages(mut rows: rusqlite::Rows<'_>) -> Result<Vec<ConversationMessage>, StoreError> {
     let mut messages = Vec::<ConversationMessage>::new();
     while let Some(row) = rows.next().map_err(conversation_unavailable)? {
         let message_id = row.get(0).map_err(conversation_unavailable)?;
@@ -505,6 +540,241 @@ fn history(
         }
     }
     Ok(messages)
+}
+
+fn load_active_history(
+    connection: &Connection,
+    keys: &Keys<'_>,
+    limit: u32,
+) -> Result<ActiveHistory, StoreError> {
+    let checkpoint = latest_checkpoint(connection, keys)?;
+    let cutoff = checkpoint
+        .as_ref()
+        .map_or(0, |checkpoint| checkpoint.shadowed_to_message_id);
+    let mut stmt = connection
+        .prepare_cached(
+            "WITH page AS (
+                SELECT * FROM conversation_messages
+                WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id > ?3
+                ORDER BY message_id DESC LIMIT ?4
+             )
+             SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at,
+                    c.call_id, c.tool_name, c.arguments, c.outcome
+             FROM page p LEFT JOIN tool_calls c USING (agent_did, conversation_id, message_id)
+             ORDER BY p.message_id, c.position",
+        )
+        .map_err(conversation_unavailable)?;
+    let rows = stmt
+        .query(params![keys.agent, keys.conversation, cutoff, limit])
+        .map_err(conversation_unavailable)?;
+    Ok(ActiveHistory {
+        checkpoint,
+        messages: collect_messages(rows)?,
+    })
+}
+
+fn latest_checkpoint(
+    connection: &Connection,
+    keys: &Keys<'_>,
+) -> Result<Option<CompactionCheckpoint>, StoreError> {
+    connection
+        .query_row(
+            "SELECT checkpoint_id, previous_checkpoint_id, execution_id,
+                    shadowed_from_message_id, shadowed_to_message_id, summary, summary_bytes,
+                    model, prompt_version, input_tokens, output_tokens, created_at
+             FROM compaction_checkpoints
+             WHERE agent_did = ?1 AND conversation_id = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![keys.agent, keys.conversation],
+            read_checkpoint,
+        )
+        .optional()
+        .map_err(conversation_unavailable)
+}
+
+fn read_checkpoint(row: &Row<'_>) -> rusqlite::Result<CompactionCheckpoint> {
+    let checkpoint_id: String = row.get(0)?;
+    let previous: Option<String> = row.get(1)?;
+    let execution: Option<String> = row.get(2)?;
+    let summary_bytes: i64 = row.get(6)?;
+    let prompt_version: i64 = row.get(8)?;
+    let input_tokens: Option<i64> = row.get(9)?;
+    let output_tokens: Option<i64> = row.get(10)?;
+    Ok(CompactionCheckpoint {
+        checkpoint_id: parse::<Uuid>(checkpoint_id)?,
+        previous_checkpoint_id: previous.map(parse::<Uuid>).transpose()?,
+        execution_id: execution
+            .map(|value| parse::<Uuid>(value).map(ExecutionId::from))
+            .transpose()?,
+        shadowed_from_message_id: row.get(3)?,
+        shadowed_to_message_id: row.get(4)?,
+        summary: row.get(5)?,
+        summary_bytes: u32::try_from(summary_bytes).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        model: row.get(7)?,
+        prompt_version: u32::try_from(prompt_version).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        input_tokens: input_tokens
+            .map(|value| u32::try_from(value).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()?,
+        output_tokens: output_tokens
+            .map(|value| u32::try_from(value).map_err(|_| rusqlite::Error::InvalidQuery))
+            .transpose()?,
+        created_at: parse(row.get(11)?)?,
+    })
+}
+
+fn commit_compaction(
+    tx: &Connection,
+    keys: &Keys<'_>,
+    expected_previous: Option<Uuid>,
+    draft: CompactionDraft,
+    now: DateTime<Utc>,
+) -> Result<CompactionCheckpoint, StoreError> {
+    let summary_bytes = draft.summary.len();
+    if draft.summary.trim().is_empty()
+        || summary_bytes > MAX_COMPACTION_SUMMARY_BYTES
+        || draft.model.trim().is_empty()
+        || draft.prompt_version == 0
+        || draft.shadowed_from_message_id > draft.shadowed_to_message_id
+    {
+        return Err(StoreError::InvalidCompaction);
+    }
+    let summary_bytes = u32::try_from(summary_bytes).map_err(|_| StoreError::InvalidCompaction)?;
+
+    let previous = latest_checkpoint(tx, keys)?;
+    if previous.as_ref().map(|checkpoint| checkpoint.checkpoint_id) != expected_previous {
+        return Err(StoreError::InvalidCompaction);
+    }
+    let cutoff = previous
+        .as_ref()
+        .map_or(0, |checkpoint| checkpoint.shadowed_to_message_id);
+
+    let first_active: Option<i64> = tx
+        .query_row(
+            "SELECT MIN(message_id) FROM conversation_messages
+             WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id > ?3",
+            params![keys.agent, keys.conversation, cutoff],
+            |row| row.get(0),
+        )
+        .map_err(conversation_unavailable)?;
+    if first_active != Some(draft.shadowed_from_message_id) {
+        return Err(StoreError::InvalidCompaction);
+    }
+
+    let shadowed_exists: i64 = tx
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM conversation_messages
+                 WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id = ?3 AND message_id > ?4
+             )",
+            params![
+                keys.agent,
+                keys.conversation,
+                draft.shadowed_to_message_id,
+                cutoff
+            ],
+            |row| row.get(0),
+        )
+        .map_err(conversation_unavailable)?;
+    if shadowed_exists == 0 {
+        return Err(StoreError::InvalidCompaction);
+    }
+
+    if let Some(execution_id) = draft.execution_id {
+        let exists: i64 = tx
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM executions
+                     WHERE agent_did = ?1 AND conversation_id = ?2 AND execution_id = ?3
+                 )",
+                params![
+                    keys.agent,
+                    keys.conversation,
+                    Uuid::from(execution_id).to_string()
+                ],
+                |row| row.get(0),
+            )
+            .map_err(conversation_unavailable)?;
+        if exists == 0 {
+            return Err(StoreError::InvalidCompaction);
+        }
+    }
+
+    // 运行中的执行（含本轮输入与已提交工具步骤）永远不能被压缩遮蔽。
+    let running: Option<String> = tx
+        .query_row(
+            "SELECT execution_id FROM executions
+             WHERE agent_did = ?1 AND conversation_id = ?2 AND state = 'running'
+             LIMIT 1",
+            params![keys.agent, keys.conversation],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(conversation_unavailable)?;
+    if let Some(running_id) = running {
+        let overlaps: i64 = tx
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM conversation_messages
+                     WHERE agent_did = ?1 AND conversation_id = ?2 AND execution_id = ?3
+                       AND message_id BETWEEN ?4 AND ?5
+                 )",
+                params![
+                    keys.agent,
+                    keys.conversation,
+                    running_id,
+                    draft.shadowed_from_message_id,
+                    draft.shadowed_to_message_id
+                ],
+                |row| row.get(0),
+            )
+            .map_err(conversation_unavailable)?;
+        if overlaps != 0 {
+            return Err(StoreError::InvalidCompaction);
+        }
+    }
+
+    let checkpoint_id = Uuid::now_v7();
+    let previous_checkpoint_id = previous.as_ref().map(|checkpoint| checkpoint.checkpoint_id);
+    let created_at = now.to_rfc3339();
+    tx.execute(
+        "INSERT INTO compaction_checkpoints
+            (agent_did, conversation_id, checkpoint_id, previous_checkpoint_id, execution_id,
+             shadowed_from_message_id, shadowed_to_message_id, summary, summary_bytes, model,
+             prompt_version, input_tokens, output_tokens, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            keys.agent,
+            keys.conversation,
+            checkpoint_id.to_string(),
+            previous_checkpoint_id.map(|id| id.to_string()),
+            draft.execution_id.map(|id| Uuid::from(id).to_string()),
+            draft.shadowed_from_message_id,
+            draft.shadowed_to_message_id,
+            draft.summary,
+            summary_bytes,
+            draft.model,
+            draft.prompt_version,
+            draft.input_tokens,
+            draft.output_tokens,
+            created_at,
+        ],
+    )
+    .map_err(conversation_unavailable)?;
+
+    Ok(CompactionCheckpoint {
+        checkpoint_id,
+        previous_checkpoint_id,
+        execution_id: draft.execution_id,
+        shadowed_from_message_id: draft.shadowed_from_message_id,
+        shadowed_to_message_id: draft.shadowed_to_message_id,
+        summary: draft.summary,
+        summary_bytes,
+        model: draft.model,
+        prompt_version: draft.prompt_version,
+        input_tokens: draft.input_tokens,
+        output_tokens: draft.output_tokens,
+        created_at: now,
+    })
 }
 
 fn read_message(row: &Row<'_>, message_id: i64) -> rusqlite::Result<ConversationMessage> {

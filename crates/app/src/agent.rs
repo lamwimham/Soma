@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_core::conversation::{
-    Admission, ConversationScope, ConversationStore, ConversationStoreError, DispatchJournal,
-    Execution, ExecutionState, ExecutionStop, MessageBody, ToolAttempt, ToolCallRecord,
-    ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
+    Admission, CompactionDraft, ConversationScope, ConversationStore, ConversationStoreError,
+    DispatchJournal, Execution, ExecutionState, ExecutionStop, MessageBody, ToolAttempt,
+    ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
 use agent_core::identity::DeviceId;
 use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
@@ -29,9 +29,11 @@ use uuid::Uuid;
 use crate::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
+use crate::compaction::{self, PROMPT_VERSION};
 use crate::context::{ContextConfig, ContextError, ContextManager, ContextPlan};
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
+use crate::tokens::estimate_text_tokens;
 use crate::tools::{self, Invocation, ToolContext, ToolEffect, ToolRegistry};
 
 /// 循环的所有命名上限。默认值是有界且偏保守的本地运行预算。
@@ -47,6 +49,16 @@ pub struct AgentLoopConfig {
     pub max_memory_results: usize,
     pub model_call_timeout: Duration,
     pub tool_call_timeout: Duration,
+    /// 写入 checkpoint 元数据的模型名；仅作追溯标识。
+    pub model_name: String,
+    /// 模型上下文窗口；未知（None）时关闭主动压缩。
+    pub context_window_tokens: Option<usize>,
+    pub reserved_output_tokens: usize,
+    pub safety_margin_tokens: usize,
+    pub compaction_trigger_percent: u8,
+    pub compaction_keep_tail_percent: u8,
+    pub max_summary_bytes: usize,
+    pub max_compactions_per_turn: u32,
 }
 
 impl Default for AgentLoopConfig {
@@ -62,6 +74,14 @@ impl Default for AgentLoopConfig {
             max_memory_results: 5,
             model_call_timeout: Duration::from_secs(30),
             tool_call_timeout: Duration::from_secs(10),
+            model_name: "unknown".to_owned(),
+            context_window_tokens: None,
+            reserved_output_tokens: 4 * 1024,
+            safety_margin_tokens: 2 * 1024,
+            compaction_trigger_percent: 80,
+            compaction_keep_tail_percent: 15,
+            max_summary_bytes: 16 * 1024,
+            max_compactions_per_turn: 2,
         }
     }
 }
@@ -77,7 +97,21 @@ impl AgentLoopConfig {
             && self.max_skill_bytes >= 1
             && (1..=MAX_MEMORY_QUERY_LIMIT).contains(&self.max_memory_results)
             && !self.model_call_timeout.is_zero()
-            && !self.tool_call_timeout.is_zero();
+            && !self.tool_call_timeout.is_zero()
+            && !self.model_name.trim().is_empty()
+            && self.reserved_output_tokens >= 1
+            && self.safety_margin_tokens >= 1
+            && (1..=100).contains(&self.compaction_trigger_percent)
+            && (1..=100).contains(&self.compaction_keep_tail_percent)
+            && self.compaction_keep_tail_percent < self.compaction_trigger_percent
+            && self.max_summary_bytes >= 1
+            && self.max_compactions_per_turn >= 1
+            && self.context_window_tokens.is_none_or(|window| {
+                window
+                    > self
+                        .reserved_output_tokens
+                        .saturating_add(self.safety_margin_tokens)
+            });
         if valid {
             Ok(())
         } else {
@@ -112,6 +146,12 @@ pub struct TurnStats {
     pub model_rounds: u32,
     /// 本轮记录的工具调用数（含取消和未执行的调用）。
     pub tool_calls: u32,
+    /// 本轮成功提交的压缩次数。
+    pub compactions: u32,
+    /// 被 checkpoint 遮蔽的消息数。
+    pub compacted_messages: u32,
+    /// 已接受摘要的估算 token 数。
+    pub summary_tokens: u32,
     /// 从执行开始到终态的墙钟耗时。
     pub duration_ms: u64,
 }
@@ -317,71 +357,14 @@ impl<'a> AgentLoop<'a> {
             }
             round = round.saturating_add(1);
 
-            // 3. 组装受预算约束的请求；失败时停止运行中的执行，避免留下 Running 状态。
-            let plan = match self
-                .plan_request(&facts, &execution, state.tools_disabled)
-                .await
-            {
-                Ok(plan) => plan,
-                Err(error) => {
-                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
-                        .await?;
-                    return Err(error);
-                }
-            };
-            state.dropped_segments = state.dropped_segments.saturating_add(plan.dropped_segments);
-
             let context = ModelContext {
                 agent_did: scope.agent_did.clone(),
                 device_id: facts.device_id,
                 task_id: execution.task_id,
             };
 
-            // 4. 出站模型请求必须由授权端口放行。
-            if let Err(error) = self
-                .authorizer
-                .authorize_model_request(ModelRequestAuthorization {
-                    agent_did: &scope.agent_did,
-                    device_id: facts.device_id,
-                    task_id: execution.task_id,
-                    conversation_id: scope.conversation_id,
-                    execution_id: execution.execution_id,
-                    data_scope: DataScope::AgentPrivate,
-                    request: &plan.request,
-                })
-                .await
-            {
-                self.commit_stop(&facts, &execution, ExecutionStop::Failed)
-                    .await?;
-                return Err(AgentLoopError::ModelDenied(error));
-            }
-
-            // 5. 模型调用：取消与超时都在等待时生效。
-            let model_stream = self.model_stream;
-            let call = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => None,
-                result = tokio::time::timeout(
-                    self.config.model_call_timeout,
-                    async {
-                        match model_stream {
-                            Some(observer) => {
-                                observer.on_round_started();
-                                generate_reply_streaming(
-                                    self.provider,
-                                    &context,
-                                    &plan.request,
-                                    observer,
-                                )
-                                .await
-                            }
-                            None => generate_reply(self.provider, &context, &plan.request).await,
-                        }
-                    },
-                ) => Some(result),
-            };
-            let response = match call {
-                None => {
+            let response = 'attempts: loop {
+                if cancellation.is_cancelled() {
                     return self
                         .stop_outcome(
                             &facts,
@@ -391,22 +374,161 @@ impl<'a> AgentLoop<'a> {
                             started,
                             state,
                         )
-                        .await
+                        .await;
                 }
-                Some(Err(_elapsed)) => {
-                    return self
-                        .stop_outcome(
-                            &facts,
-                            execution,
-                            ExecutionStop::TimedOut,
-                            round,
-                            started,
-                            state,
-                        )
+
+                // 3. 组装受预算约束的请求；失败时停止运行中的执行，避免留下 Running 状态。
+                // 若仅因上下文装不下，先尝试压缩；压缩成功后在同一个 round 内重建请求。
+                let plan = match self
+                    .plan_request(&facts, &execution, state.tools_disabled)
+                    .await
+                {
+                    Ok(plan) => plan,
+                    Err(AgentLoopError::ContextBudget)
+                        if state.compactions < self.config.max_compactions_per_turn =>
+                    {
+                        match self
+                            .compact_context(&facts, &execution, cancellation, None)
+                            .await
+                        {
+                            CompactionStep::Compacted(applied) => {
+                                apply_compaction(&mut state, applied);
+                                continue 'attempts;
+                            }
+                            CompactionStep::Cancelled => {
+                                return self
+                                    .stop_outcome(
+                                        &facts,
+                                        execution,
+                                        ExecutionStop::Cancelled,
+                                        round,
+                                        started,
+                                        state,
+                                    )
+                                    .await;
+                            }
+                            CompactionStep::TimedOut => {
+                                return self
+                                    .stop_outcome(
+                                        &facts,
+                                        execution,
+                                        ExecutionStop::TimedOut,
+                                        round,
+                                        started,
+                                        state,
+                                    )
+                                    .await;
+                            }
+                            CompactionStep::Skipped | CompactionStep::Failed => {
+                                self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                    .await?;
+                                return Err(AgentLoopError::ContextBudget);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                            .await?;
+                        return Err(error);
+                    }
+                };
+                state.dropped_segments =
+                    state.dropped_segments.saturating_add(plan.dropped_segments);
+
+                // 3b. 主动压缩：达到 token 阈值或确定性裁剪已发生且模型窗口已知。
+                let config = self.context_config();
+                let over_trigger = self.config.context_window_tokens.is_some()
+                    && (config
+                        .trigger_tokens()
+                        .is_some_and(|limit| plan.estimated_tokens > limit)
+                        || plan.dropped_segments > 0);
+                if over_trigger && state.compactions < self.config.max_compactions_per_turn {
+                    match self
+                        .compact_context(&facts, &execution, cancellation, None)
                         .await
+                    {
+                        CompactionStep::Compacted(applied) => {
+                            apply_compaction(&mut state, applied);
+                            continue 'attempts;
+                        }
+                        CompactionStep::Cancelled => {
+                            return self
+                                .stop_outcome(
+                                    &facts,
+                                    execution,
+                                    ExecutionStop::Cancelled,
+                                    round,
+                                    started,
+                                    state,
+                                )
+                                .await;
+                        }
+                        CompactionStep::TimedOut => {
+                            return self
+                                .stop_outcome(
+                                    &facts,
+                                    execution,
+                                    ExecutionStop::TimedOut,
+                                    round,
+                                    started,
+                                    state,
+                                )
+                                .await;
+                        }
+                        CompactionStep::Skipped | CompactionStep::Failed => {
+                            // 主动压缩不可用时退回确定性裁剪结果，不中断本轮。
+                            tracing::warn!(
+                                "context compaction skipped or failed; using deterministic fallback"
+                            );
+                        }
+                    }
                 }
-                Some(Ok(Err(error))) => {
-                    if cancellation.is_cancelled() {
+
+                // 4. 出站模型请求必须由授权端口放行。
+                if let Err(error) = self
+                    .authorizer
+                    .authorize_model_request(ModelRequestAuthorization {
+                        agent_did: &scope.agent_did,
+                        device_id: facts.device_id,
+                        task_id: execution.task_id,
+                        conversation_id: scope.conversation_id,
+                        execution_id: execution.execution_id,
+                        data_scope: DataScope::AgentPrivate,
+                        request: &plan.request,
+                    })
+                    .await
+                {
+                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                        .await?;
+                    return Err(AgentLoopError::ModelDenied(error));
+                }
+
+                // 5. 模型调用：取消与超时都在等待时生效。
+                let model_stream = self.model_stream;
+                let call = tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => None,
+                    result = tokio::time::timeout(
+                        self.config.model_call_timeout,
+                        async {
+                            match model_stream {
+                                Some(observer) => {
+                                    observer.on_round_started();
+                                    generate_reply_streaming(
+                                        self.provider,
+                                        &context,
+                                        &plan.request,
+                                        observer,
+                                    )
+                                    .await
+                                }
+                                None => generate_reply(self.provider, &context, &plan.request).await,
+                            }
+                        },
+                    ) => Some(result),
+                };
+                match call {
+                    None => {
                         return self
                             .stop_outcome(
                                 &facts,
@@ -418,11 +540,83 @@ impl<'a> AgentLoop<'a> {
                             )
                             .await;
                     }
-                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
-                        .await?;
-                    return Err(AgentLoopError::Provider(error));
+                    Some(Err(_elapsed)) => {
+                        return self
+                            .stop_outcome(
+                                &facts,
+                                execution,
+                                ExecutionStop::TimedOut,
+                                round,
+                                started,
+                                state,
+                            )
+                            .await;
+                    }
+                    Some(Ok(Err(error))) => {
+                        if cancellation.is_cancelled() {
+                            return self
+                                .stop_outcome(
+                                    &facts,
+                                    execution,
+                                    ExecutionStop::Cancelled,
+                                    round,
+                                    started,
+                                    state,
+                                )
+                                .await;
+                        }
+                        if matches!(error, ModelProviderError::ContextOverflow)
+                            && !state.overflow_recovery_attempted
+                            && state.compactions < self.config.max_compactions_per_turn
+                        {
+                            state.overflow_recovery_attempted = true;
+                            // 供应商已拒绝请求：尽量只保留当前执行区间，确保压缩后能重试。
+                            let keep_tail = Some(0);
+                            match self
+                                .compact_context(&facts, &execution, cancellation, keep_tail)
+                                .await
+                            {
+                                CompactionStep::Compacted(applied) => {
+                                    apply_compaction(&mut state, applied);
+                                    continue 'attempts;
+                                }
+                                CompactionStep::Cancelled => {
+                                    return self
+                                        .stop_outcome(
+                                            &facts,
+                                            execution,
+                                            ExecutionStop::Cancelled,
+                                            round,
+                                            started,
+                                            state,
+                                        )
+                                        .await;
+                                }
+                                CompactionStep::TimedOut => {
+                                    return self
+                                        .stop_outcome(
+                                            &facts,
+                                            execution,
+                                            ExecutionStop::TimedOut,
+                                            round,
+                                            started,
+                                            state,
+                                        )
+                                        .await;
+                                }
+                                CompactionStep::Skipped | CompactionStep::Failed => {
+                                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                        .await?;
+                                    return Err(AgentLoopError::Provider(error));
+                                }
+                            }
+                        }
+                        self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                            .await?;
+                        return Err(AgentLoopError::Provider(error));
+                    }
+                    Some(Ok(Ok(response))) => break 'attempts response,
                 }
-                Some(Ok(Ok(response))) => response,
             };
             // 模型响应可能与取消竞态；取消已发出时以取消为准，不进入后续解析或工具派发。
             if cancellation.is_cancelled() {
@@ -468,7 +662,7 @@ impl<'a> AgentLoop<'a> {
                         facts.now,
                     )
                     .await?;
-                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started));
+                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started), &state);
                 return Ok(TurnOutcome {
                     execution: committed,
                     reply: Some(reply),
@@ -494,7 +688,7 @@ impl<'a> AgentLoop<'a> {
                 let stopped = self
                     .commit_stop(&facts, &execution, ExecutionStop::Failed)
                     .await?;
-                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started));
+                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started), &state);
                 return Ok(TurnOutcome {
                     execution: stopped,
                     reply: None,
@@ -581,6 +775,7 @@ impl<'a> AgentLoop<'a> {
             model_rounds,
             tool_calls.len(),
             recorded_duration_ms(&execution),
+            &LoopState::default(),
         );
         Ok(TurnOutcome {
             execution,
@@ -618,6 +813,12 @@ impl<'a> AgentLoop<'a> {
         started: Instant,
         state: LoopState,
     ) -> Result<TurnOutcome, AgentLoopError> {
+        let stats = turn_stats(
+            model_rounds,
+            state.accumulated.len(),
+            elapsed_ms(started),
+            &state,
+        );
         let committed = self
             .store
             .commit(
@@ -628,7 +829,6 @@ impl<'a> AgentLoop<'a> {
                 facts.now,
             )
             .await?;
-        let stats = turn_stats(model_rounds, state.accumulated.len(), elapsed_ms(started));
         Ok(TurnOutcome {
             execution: committed,
             reply: None,
@@ -636,6 +836,20 @@ impl<'a> AgentLoop<'a> {
             dropped_segments: state.dropped_segments,
             stats,
         })
+    }
+
+    fn context_config(&self) -> ContextConfig {
+        ContextConfig {
+            max_request_bytes: self.config.max_request_bytes,
+            max_history_messages: self.config.max_history_messages,
+            context_window_tokens: self.config.context_window_tokens,
+            reserved_output_tokens: self.config.reserved_output_tokens,
+            safety_margin_tokens: self.config.safety_margin_tokens,
+            compaction_trigger_percent: self.config.compaction_trigger_percent,
+            compaction_keep_tail_percent: self.config.compaction_keep_tail_percent,
+            max_summary_bytes: self.config.max_summary_bytes,
+            max_compactions_per_turn: self.config.max_compactions_per_turn,
+        }
     }
 
     async fn plan_request(
@@ -648,16 +862,116 @@ impl<'a> AgentLoop<'a> {
             self.store,
             self.skills,
             &self.tools,
-            ContextConfig {
-                max_request_bytes: self.config.max_request_bytes,
-                max_history_messages: self.config.max_history_messages,
-            },
+            self.context_config(),
             facts.instructions,
         );
         context
             .plan(facts.scope, execution.input_message_id, tools_disabled)
             .await
             .map_err(AgentLoopError::from)
+    }
+
+    async fn compact_context(
+        &self,
+        facts: &TurnFacts<'_>,
+        execution: &Execution,
+        cancellation: &Cancellation,
+        keep_tail_override: Option<usize>,
+    ) -> CompactionStep {
+        let scope = facts.scope;
+        let active = match self.store.active_history(scope, MAX_HISTORY_PAGE).await {
+            Ok(active) => active,
+            Err(_) => return CompactionStep::Failed,
+        };
+        let config = self.context_config();
+        let prepared =
+            match compaction::prepare(&active, &config, execution.execution_id, keep_tail_override)
+            {
+                Ok(Some(prepared)) => prepared,
+                Ok(None) => return CompactionStep::Skipped,
+                Err(_) => return CompactionStep::Failed,
+            };
+        let context = ModelContext {
+            agent_did: scope.agent_did.clone(),
+            device_id: facts.device_id,
+            task_id: execution.task_id,
+        };
+        for attempt in 0..2u32 {
+            if cancellation.is_cancelled() {
+                return CompactionStep::Cancelled;
+            }
+            let request = if attempt == 0 {
+                prepared.request.clone()
+            } else {
+                compaction::retry_request(&prepared)
+            };
+            if self
+                .authorizer
+                .authorize_model_request(ModelRequestAuthorization {
+                    agent_did: &scope.agent_did,
+                    device_id: facts.device_id,
+                    task_id: execution.task_id,
+                    conversation_id: scope.conversation_id,
+                    execution_id: execution.execution_id,
+                    data_scope: DataScope::AgentPrivate,
+                    request: &request,
+                })
+                .await
+                .is_err()
+            {
+                return CompactionStep::Failed;
+            }
+            let call = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => None,
+                result = tokio::time::timeout(
+                    self.config.model_call_timeout,
+                    self.provider.generate(&context, &request),
+                ) => Some(result),
+            };
+            let response = match call {
+                None => return CompactionStep::Cancelled,
+                Some(Err(_elapsed)) => return CompactionStep::TimedOut,
+                Some(Ok(Err(_error))) => return CompactionStep::Failed,
+                Some(Ok(Ok(response))) => response,
+            };
+            if cancellation.is_cancelled() {
+                return CompactionStep::Cancelled;
+            }
+            match compaction::validate_summary(&response, &prepared, &config) {
+                Ok(summary) => {
+                    let summary_tokens = estimate_text_tokens(&summary);
+                    let draft = CompactionDraft {
+                        execution_id: Some(execution.execution_id),
+                        shadowed_from_message_id: prepared.shadowed_from_message_id,
+                        shadowed_to_message_id: prepared.shadowed_to_message_id,
+                        summary,
+                        model: self.config.model_name.clone(),
+                        prompt_version: PROMPT_VERSION,
+                        input_tokens: response.usage.map(|usage| usage.prompt_tokens),
+                        output_tokens: response.usage.map(|usage| usage.completion_tokens),
+                    };
+                    let previous = active
+                        .checkpoint
+                        .as_ref()
+                        .map(|checkpoint| checkpoint.checkpoint_id);
+                    return match self
+                        .store
+                        .commit_compaction(scope, previous, draft, facts.now)
+                        .await
+                    {
+                        Ok(_) => CompactionStep::Compacted(CompactionApplied {
+                            compacted_messages: prepared.shadowed_messages,
+                            summary_tokens: u32::try_from(summary_tokens).unwrap_or(u32::MAX),
+                        }),
+                        Err(_) => CompactionStep::Failed,
+                    };
+                }
+                Err(_reason) if attempt == 0 => continue,
+                Err(_reason) => return CompactionStep::Failed,
+            }
+        }
+        CompactionStep::Failed
     }
 
     async fn record_tool_outcome(
@@ -909,6 +1223,31 @@ struct LoopState {
     accumulated: Vec<ToolCallRecord>,
     dropped_segments: u32,
     tools_disabled: bool,
+    compactions: u32,
+    compacted_messages: u32,
+    summary_tokens: u32,
+    overflow_recovery_attempted: bool,
+}
+
+struct CompactionApplied {
+    compacted_messages: u32,
+    summary_tokens: u32,
+}
+
+enum CompactionStep {
+    Compacted(CompactionApplied),
+    Skipped,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
+fn apply_compaction(state: &mut LoopState, applied: CompactionApplied) {
+    state.compactions = state.compactions.saturating_add(1);
+    state.compacted_messages = state
+        .compacted_messages
+        .saturating_add(applied.compacted_messages);
+    state.summary_tokens = state.summary_tokens.saturating_add(applied.summary_tokens);
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -921,10 +1260,18 @@ fn recorded_duration_ms(execution: &Execution) -> u64 {
     })
 }
 
-fn turn_stats(model_rounds: u32, tool_calls: usize, duration_ms: u64) -> TurnStats {
+fn turn_stats(
+    model_rounds: u32,
+    tool_calls: usize,
+    duration_ms: u64,
+    state: &LoopState,
+) -> TurnStats {
     TurnStats {
         model_rounds,
         tool_calls: u32::try_from(tool_calls).unwrap_or(u32::MAX),
+        compactions: state.compactions,
+        compacted_messages: state.compacted_messages,
+        summary_tokens: state.summary_tokens,
         duration_ms,
     }
 }
@@ -1012,7 +1359,42 @@ mod tests {
             },
             AgentLoopConfig {
                 tool_call_timeout: Duration::ZERO,
-                ..valid
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                context_window_tokens: Some(
+                    valid.reserved_output_tokens + valid.safety_margin_tokens,
+                ),
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                reserved_output_tokens: 0,
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                safety_margin_tokens: 0,
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                compaction_trigger_percent: 0,
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                compaction_keep_tail_percent: 0,
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                compaction_keep_tail_percent: 80,
+                compaction_trigger_percent: 80,
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                max_summary_bytes: 0,
+                ..valid.clone()
+            },
+            AgentLoopConfig {
+                max_compactions_per_turn: 0,
+                ..valid.clone()
             },
         ];
         for config in invalid {

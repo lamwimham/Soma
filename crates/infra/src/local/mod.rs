@@ -10,7 +10,7 @@ mod conversation;
 mod memory;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone)]
 pub struct SqliteAgentStore {
@@ -50,9 +50,18 @@ impl SqliteAgentStore {
                     .map_err(conversation_unavailable)?;
             }
             (APPLICATION_ID, SCHEMA_VERSION) => (),
-            // v1 -> v2: additive dispatch journal.
+            // v1 -> v3: additive dispatch journal plus compaction checkpoints.
             (APPLICATION_ID, 1) => {
                 tx.execute_batch(include_str!("schema.v2.sql"))
+                    .map_err(conversation_unavailable)?;
+                tx.execute_batch(include_str!("schema.v3.sql"))
+                    .map_err(conversation_unavailable)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(conversation_unavailable)?;
+            }
+            // v2 -> v3: additive compaction checkpoints.
+            (APPLICATION_ID, 2) => {
+                tx.execute_batch(include_str!("schema.v3.sql"))
                     .map_err(conversation_unavailable)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(conversation_unavailable)?;

@@ -128,6 +128,7 @@ fn text_response(text: &str) -> ModelResponse {
         text: text.to_owned(),
         tool_calls: Vec::new(),
         stop_reason: ModelStopReason::EndTurn,
+        usage: None,
     }
 }
 
@@ -136,6 +137,7 @@ fn tool_response(calls: Vec<ModelToolCall>) -> ModelResponse {
         text: String::new(),
         tool_calls: calls,
         stop_reason: ModelStopReason::ToolCalls,
+        usage: None,
     }
 }
 
@@ -769,6 +771,7 @@ async fn streaming_observer_sees_a_reset_for_each_model_round() {
             text: "Checking. ".to_owned(),
             tool_calls: vec![memory_search_call("call_1", "tea")],
             stop_reason: ModelStopReason::ToolCalls,
+            usage: None,
         },
         text_response("You prefer tea."),
     ]);
@@ -2705,4 +2708,325 @@ async fn retry_is_blocked_until_a_pending_dispatch_is_resolved() {
     .await
     .unwrap();
     assert_eq!(retried.reply.as_deref(), Some("Retried."));
+}
+
+// ---------------------------------------------------------------------------
+// Compaction integration
+// ---------------------------------------------------------------------------
+
+fn compaction_config() -> AgentLoopConfig {
+    AgentLoopConfig {
+        model_name: "test-model".to_owned(),
+        context_window_tokens: Some(4_000),
+        reserved_output_tokens: 100,
+        safety_margin_tokens: 100,
+        compaction_trigger_percent: 50,
+        compaction_keep_tail_percent: 48,
+        max_summary_bytes: 4 * 1024,
+        ..AgentLoopConfig::default()
+    }
+}
+
+fn scripted_provider(results: Vec<Result<ModelResponse, ModelProviderError>>) -> ScriptedProvider {
+    ScriptedProvider {
+        responses: Mutex::new(VecDeque::from(results)),
+        requests: Mutex::new(Vec::new()),
+        calls: AtomicUsize::new(0),
+    }
+}
+
+#[tokio::test]
+async fn threshold_compaction_summarizes_oldest_exchange_and_keeps_recent_tail() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let first_question = format!("FIRST-UNIQUE {}", "alpha ".repeat(400));
+    let second_question = format!("SECOND-UNIQUE {}", "beta ".repeat(400));
+    let third_question = format!("THIRD-UNIQUE {}", "gamma ".repeat(400));
+    let provider = scripted_provider(vec![
+        Ok(text_response(&format!(
+            "first answer {}",
+            "x".repeat(2_400)
+        ))),
+        Ok(text_response(&format!(
+            "second answer {}",
+            "y".repeat(2_400)
+        ))),
+        Ok(text_response(
+            "## Objective\nThe user asked two long questions.",
+        )),
+        Ok(text_response("Compacted reply.")),
+    ]);
+
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = compaction_config();
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(first_question),
+        "",
+    )
+    .await
+    .unwrap();
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(second_question),
+        "",
+    )
+    .await
+    .unwrap();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(third_question),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Compacted reply."));
+    assert_eq!(outcome.stats.compactions, 1);
+    assert_eq!(outcome.stats.compacted_messages, 2);
+    assert!(outcome.stats.summary_tokens > 0);
+    assert_eq!(authorizer.model_calls(), 4);
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    let summary_request = &requests[2];
+    assert!(summary_request.tools.is_empty());
+    assert_eq!(summary_request.messages[0].role, ModelRole::System);
+    assert!(summary_request.messages[0]
+        .text
+        .contains("context checkpoint compaction"));
+    assert!(summary_request.max_tokens.is_some());
+    assert!(summary_request.messages[1].text.contains("FIRST-UNIQUE"));
+
+    let final_request = &requests[3];
+    assert!(final_request.messages.iter().any(|message| {
+        message.role == ModelRole::User && message.text.contains("<conversation-checkpoint>")
+    }));
+    assert!(final_request
+        .messages
+        .iter()
+        .any(|message| message.text.contains("The user asked two long questions.")));
+    assert!(!final_request
+        .messages
+        .iter()
+        .any(|message| message.text.contains("FIRST-UNIQUE")));
+    assert!(final_request
+        .messages
+        .iter()
+        .any(|message| message.text.contains("SECOND-UNIQUE")));
+    assert!(final_request
+        .messages
+        .iter()
+        .any(|message| message.text.contains("THIRD-UNIQUE")));
+
+    let active = store.active_history(&scope, 100).await.unwrap();
+    let checkpoint = active.checkpoint.expect("checkpoint persisted");
+    assert_eq!(checkpoint.model, "test-model");
+    assert_eq!(
+        checkpoint.summary,
+        "## Objective\nThe user asked two long questions."
+    );
+    // 旧交换（2 条）被遮蔽，保留最近的交换与当前回合（4 条）。
+    assert_eq!(active.messages.len(), 4);
+}
+
+#[tokio::test]
+async fn provider_context_overflow_compacts_once_and_retries_the_turn() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let provider = scripted_provider(vec![
+        Ok(text_response("first answer")),
+        Ok(text_response("second answer")),
+        Err(ModelProviderError::ContextOverflow),
+        Ok(text_response("## Objective\nRecovered summary.")),
+        Ok(text_response("Recovered reply.")),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig {
+        model_name: "overflow-model".to_owned(),
+        context_window_tokens: Some(100_000),
+        ..AgentLoopConfig::default()
+    };
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("FIRST-OVERFLOW question".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("SECOND-OVERFLOW question".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("THIRD-OVERFLOW question".to_owned()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Recovered reply."));
+    assert_eq!(outcome.stats.compactions, 1);
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 5);
+    // 原生请求、溢出错误、摘要请求、重试后的模型请求。
+    assert!(requests[3].tools.is_empty());
+    assert!(requests[4]
+        .messages
+        .iter()
+        .any(|message| message.text.contains("<conversation-checkpoint>")));
+    assert!(requests[4]
+        .messages
+        .iter()
+        .any(|message| message.text.contains("Recovered summary.")));
+    assert!(!requests[4]
+        .messages
+        .iter()
+        .any(|message| message.text.contains("FIRST-OVERFLOW")));
+    assert_eq!(authorizer.model_calls(), 5);
+    assert!(store
+        .active_history(&scope, 100)
+        .await
+        .unwrap()
+        .checkpoint
+        .is_some());
+}
+
+#[tokio::test]
+async fn a_second_context_overflow_fails_without_committing_a_partial_reply() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let provider = scripted_provider(vec![
+        Ok(text_response("first answer")),
+        Ok(text_response("second answer")),
+        Err(ModelProviderError::ContextOverflow),
+        Ok(text_response("## Objective\nRecovered summary.")),
+        Err(ModelProviderError::ContextOverflow),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig {
+        model_name: "overflow-model".to_owned(),
+        context_window_tokens: Some(100_000),
+        ..AgentLoopConfig::default()
+    };
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+    for content in ["first question", "second question"] {
+        run_turn(
+            &agent_loop,
+            &scope,
+            TurnInput::UserMessage(content.to_owned()),
+            "",
+        )
+        .await
+        .unwrap();
+    }
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("third question".to_owned()),
+        "",
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        Err(AgentLoopError::Provider(
+            ModelProviderError::ContextOverflow
+        ))
+    ));
+    let execution = store.latest_execution(&scope).await.unwrap();
+    assert_eq!(
+        execution.state,
+        ExecutionState::Stopped(ExecutionStop::Failed)
+    );
+    let active = store.active_history(&scope, 100).await.unwrap();
+    assert_eq!(
+        active.checkpoint.as_ref().map(|c| c.summary.as_str()),
+        Some("## Objective\nRecovered summary.")
+    );
+    assert!(active.messages.is_empty() || active.messages.len() <= 3);
+}
+
+#[tokio::test]
+async fn proactive_compaction_failure_falls_back_to_deterministic_context() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let provider = scripted_provider(vec![
+        Ok(text_response(&format!(
+            "first answer {}",
+            "x".repeat(2_400)
+        ))),
+        Ok(text_response(&format!(
+            "second answer {}",
+            "y".repeat(2_400)
+        ))),
+        Err(ModelProviderError::ProviderUnavailable),
+        Ok(text_response("Fallback reply.")),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        compaction_config(),
+    );
+    for question in [
+        format!("first question {}", "alpha ".repeat(400)),
+        format!("second question {}", "beta ".repeat(400)),
+    ] {
+        run_turn(&agent_loop, &scope, TurnInput::UserMessage(question), "")
+            .await
+            .unwrap();
+    }
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(format!("third question {}", "gamma ".repeat(400))),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Fallback reply."));
+    assert_eq!(outcome.stats.compactions, 0);
+    assert!(store
+        .active_history(&scope, 100)
+        .await
+        .unwrap()
+        .checkpoint
+        .is_none());
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2].messages[0].role, ModelRole::System);
+    assert!(requests[2].messages[0]
+        .text
+        .contains("context checkpoint compaction"));
+    assert!(!requests[3]
+        .messages
+        .iter()
+        .any(|message| message.text.contains("<conversation-checkpoint>")));
 }

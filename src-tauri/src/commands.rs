@@ -377,6 +377,9 @@ pub struct UiError {
 pub struct TurnStatsView {
     pub model_rounds: u32,
     pub tool_calls: u32,
+    pub compactions: u32,
+    pub compacted_messages: u32,
+    pub summary_tokens: u32,
     pub duration_ms: u64,
 }
 
@@ -553,6 +556,9 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
             let stats = TurnStatsView {
                 model_rounds: outcome.stats.model_rounds,
                 tool_calls: outcome.stats.tool_calls,
+                compactions: outcome.stats.compactions,
+                compacted_messages: outcome.stats.compacted_messages,
+                summary_tokens: outcome.stats.summary_tokens,
                 duration_ms: outcome.stats.duration_ms,
             };
             TurnView {
@@ -1224,6 +1230,7 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
                 ("invalid_input", "error.invalid_input")
             }
             ModelProviderError::UnsupportedCapability => ("invalid_input", "error.invalid_input"),
+            ModelProviderError::ContextOverflow => ("context_overflow", "error.context_overflow"),
         },
         HostError::Loop(AgentLoopError::ExecutionInProgress) => {
             ("execution_in_progress", "error.execution_in_progress")

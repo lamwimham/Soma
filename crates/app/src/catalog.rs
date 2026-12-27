@@ -371,6 +371,10 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("error.empty_reply", "The model returned an empty reply."),
     ("error.invalid_input", "The input is not valid."),
     (
+        "error.context_overflow",
+        "The conversation exceeds the model's context window.",
+    ),
+    (
         "error.interrupted",
         "The last turn was interrupted before it finished.",
     ),

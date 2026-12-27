@@ -2,6 +2,7 @@ pub mod agent;
 pub mod audit_maintenance;
 pub mod authorization;
 pub mod catalog;
+mod compaction;
 pub mod context;
 pub mod credentials;
 pub mod mcp;
@@ -9,6 +10,7 @@ pub mod memory;
 pub mod model;
 pub mod security;
 pub mod skill;
+pub mod tokens;
 mod tools;
 
 pub use tools::{

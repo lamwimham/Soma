@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::identity::{AgentDid, ConversationId, ExecutionId, TaskId};
 
 pub const MAX_HISTORY_PAGE: u32 = 100;
+/// 存储层对单个 checkpoint 摘要的硬上限；应用层配置通常更小。
+pub const MAX_COMPACTION_SUMMARY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationScope {
@@ -101,6 +103,43 @@ pub enum TurnUpdate {
     Stop(ExecutionStop),
 }
 
+/// 一条已持久化的压缩 checkpoint；原始消息保持不可变，只有较新的 checkpoint 生效。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionCheckpoint {
+    pub checkpoint_id: Uuid,
+    pub previous_checkpoint_id: Option<Uuid>,
+    pub execution_id: Option<ExecutionId>,
+    pub shadowed_from_message_id: i64,
+    pub shadowed_to_message_id: i64,
+    pub summary: String,
+    pub summary_bytes: u32,
+    pub model: String,
+    pub prompt_version: u32,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 待提交的 checkpoint 内容；摘要大小由存储层根据内容计算。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionDraft {
+    pub execution_id: Option<ExecutionId>,
+    pub shadowed_from_message_id: i64,
+    pub shadowed_to_message_id: i64,
+    pub summary: String,
+    pub model: String,
+    pub prompt_version: u32,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+}
+
+/// 模型可见的活动上下文：最新 checkpoint（若有）加未被遮蔽的消息尾部。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveHistory {
+    pub checkpoint: Option<CompactionCheckpoint>,
+    pub messages: Vec<ConversationMessage>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ConversationStoreError {
     #[error("conversation or execution was not found")]
@@ -115,6 +154,8 @@ pub enum ConversationStoreError {
     InvalidRetry,
     #[error("turn input, update, or history limit is invalid")]
     InvalidInput,
+    #[error("compaction checkpoint is stale or invalid")]
+    InvalidCompaction,
     #[error("local conversation storage is unavailable")]
     Unavailable,
 }
@@ -152,6 +193,22 @@ pub trait ConversationStore: Send + Sync {
         before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<ConversationMessage>, ConversationStoreError>;
+
+    /// 读取当前模型可见的活动历史：最新 checkpoint（若有）与未被遮蔽的最近消息尾部。
+    async fn active_history(
+        &self,
+        scope: &ConversationScope,
+        limit: u32,
+    ) -> Result<ActiveHistory, ConversationStoreError>;
+
+    /// 原子提交新 checkpoint：校验乐观并发与连续遮蔽区间，不改动原始消息。
+    async fn commit_compaction(
+        &self,
+        scope: &ConversationScope,
+        expected_previous: Option<Uuid>,
+        draft: CompactionDraft,
+        now: DateTime<Utc>,
+    ) -> Result<CompactionCheckpoint, ConversationStoreError>;
 }
 
 /// 外部副作用调用的派发尝试。派发前写入 pending，确认结果后标记 confirmed。

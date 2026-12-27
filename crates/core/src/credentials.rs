@@ -350,8 +350,9 @@ pub trait CredentialProxy: Send + Sync {
         credential: &CredentialReference,
     ) -> Result<CredentialResponse, CredentialError>;
 
-    /// 流式版本：成功响应通过回调交付经过脱敏的响应字节，返回 HTTP 状态码。
+    /// 流式版本：成功响应通过回调交付经过脱敏的响应字节，返回最终响应。
     ///
+    /// 成功响应的 body 为空；失败响应可携带已脱敏的错误正文，供适配器分类稳定错误码。
     /// 默认实现退化为完整响应后一次性交付；实现必须复用与
     /// `execute_authorized` 相同的授权、授权消费与脱敏规则。
     async fn execute_authorized_stream(
@@ -362,13 +363,14 @@ pub trait CredentialProxy: Send + Sync {
         policy: &PolicyEvaluation,
         credential: &CredentialReference,
         on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
-    ) -> Result<u16, CredentialError> {
+    ) -> Result<CredentialResponse, CredentialError> {
         let response = self
             .execute_authorized(grants, grant, action, policy, credential)
             .await?;
         if (200..=299).contains(&response.status()) {
             on_chunk(response.body());
         }
-        Ok(response.status())
+        let status = response.status();
+        Ok(CredentialResponse::from_outbound(status, Vec::new()))
     }
 }

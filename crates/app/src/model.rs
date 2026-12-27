@@ -252,6 +252,7 @@ mod provider_contract {
             text: text.into(),
             tool_calls: vec![],
             stop_reason: ModelStopReason::EndTurn,
+            usage: None,
         }
     }
 
@@ -302,6 +303,7 @@ mod provider_contract {
         ModelRequest {
             messages: vec![user_message("Check the weather")],
             tools: vec![tool_definition("get_weather")],
+            max_tokens: None,
         }
     }
 
@@ -343,11 +345,13 @@ mod provider_contract {
                 tool_result(Some("call_1"), "18 C"),
             ],
             tools: vec![tool_definition("get_weather")],
+            max_tokens: None,
         };
         let response = ModelResponse {
             text: String::new(),
             tool_calls: vec![tool_call("call_2", "get_weather", json!({"city": "Paris"}))],
             stop_reason: ModelStopReason::ToolCalls,
+            usage: None,
         };
         let provider = FakeProvider::new(Ok(response.clone()), Some(request.clone()), true);
         assert_eq!(
@@ -379,6 +383,7 @@ mod provider_contract {
                 ModelRequest {
                     messages: vec![],
                     tools: vec![],
+                    max_tokens: None,
                 },
                 ModelRequestIssue::MissingMessages,
             ),
@@ -420,6 +425,7 @@ mod provider_contract {
             let request = ModelRequest {
                 messages: vec![user_message("Hello")],
                 tools,
+                max_tokens: None,
             };
             assert_eq!(
                 generate_reply(&provider, &context_fixture(), &request).await,
@@ -471,6 +477,7 @@ mod provider_contract {
             let request = ModelRequest {
                 messages,
                 tools: vec![],
+                max_tokens: None,
             };
             assert_eq!(
                 generate_reply(&provider, &context_fixture(), &request).await,
@@ -493,6 +500,7 @@ mod provider_contract {
         let invalid = ModelRequest {
             messages: vec![user_message(" ")],
             tools: vec![tool_definition("get_weather")],
+            max_tokens: None,
         };
         assert_eq!(
             generate_reply(&provider, &context_fixture(), &invalid).await,
@@ -534,6 +542,7 @@ mod provider_contract {
                 text: String::new(),
                 tool_calls,
                 stop_reason,
+                usage: None,
             };
             let provider = FakeProvider::new(Ok(response), None, true);
             assert_eq!(
@@ -573,6 +582,7 @@ mod provider_contract {
                 text: String::new(),
                 tool_calls,
                 stop_reason,
+                usage: None,
             };
             let provider = FakeProvider::new(Ok(response), None, true);
             assert_eq!(
@@ -592,6 +602,7 @@ mod provider_contract {
                 text: "x".into(),
                 tool_calls,
                 stop_reason,
+                usage: None,
             };
             let provider = FakeProvider::new(Ok(response.clone()), None, true);
             assert_eq!(

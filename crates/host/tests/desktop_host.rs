@@ -192,6 +192,7 @@ fn text_response(text: &str) -> ModelResponse {
         text: text.to_owned(),
         tool_calls: Vec::new(),
         stop_reason: ModelStopReason::EndTurn,
+        usage: None,
     }
 }
 
@@ -200,6 +201,7 @@ fn tool_response(call: ModelToolCall) -> ModelResponse {
         text: String::new(),
         tool_calls: vec![call],
         stop_reason: ModelStopReason::ToolCalls,
+        usage: None,
     }
 }
 

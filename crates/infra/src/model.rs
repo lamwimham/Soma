@@ -9,13 +9,38 @@ use std::sync::Mutex;
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelRequestIssue,
     ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason, ModelStreamObserver,
-    ModelToolCall,
+    ModelToolCall, ModelUsage,
 };
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<Choice>,
+    usage: Option<ApiUsage>,
+}
+
+/// 供应商私有 usage 结构；仅归一化中性 token 数，不保留其它字段。
+#[derive(Deserialize)]
+struct ApiUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+}
+
+fn normalize_usage(usage: Option<ApiUsage>) -> Option<ModelUsage> {
+    let usage = usage?;
+    if usage.prompt_tokens.is_none() && usage.completion_tokens.is_none() {
+        return None;
+    }
+    Some(ModelUsage {
+        prompt_tokens: usage
+            .prompt_tokens
+            .map(|value| u32::try_from(value).unwrap_or(u32::MAX))
+            .unwrap_or(0),
+        completion_tokens: usage
+            .completion_tokens
+            .map(|value| u32::try_from(value).unwrap_or(u32::MAX))
+            .unwrap_or(0),
+    })
 }
 
 #[derive(Deserialize)]
@@ -48,6 +73,7 @@ struct StreamChunk {
     choices: Vec<StreamChoice>,
     #[serde(default)]
     error: Option<serde_json::Value>,
+    usage: Option<ApiUsage>,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +180,7 @@ pub fn normalize_chat_completion(body: &str) -> Result<ModelResponse, ModelProvi
         text,
         tool_calls,
         stop_reason,
+        usage: normalize_usage(envelope.usage),
     })
 }
 
@@ -168,6 +195,7 @@ struct StreamAccumulator {
     text: String,
     tool_calls: BTreeMap<usize, PartialToolCall>,
     finish_reason: Option<String>,
+    usage: Option<ModelUsage>,
     saw_event: bool,
     done: bool,
     failure: Option<ModelProviderError>,
@@ -182,6 +210,7 @@ impl StreamAccumulator {
             text: String::new(),
             tool_calls: BTreeMap::new(),
             finish_reason: None,
+            usage: None,
             saw_event: false,
             done: false,
             failure: None,
@@ -279,6 +308,7 @@ impl StreamAccumulator {
             text: self.text,
             tool_calls,
             stop_reason,
+            usage: self.usage,
         })
     }
 
@@ -331,6 +361,9 @@ impl StreamAccumulator {
         if chunk.error.is_some() {
             self.fail(ModelResponseIssue::MalformedProtocol);
             return;
+        }
+        if chunk.usage.is_some() {
+            self.usage = normalize_usage(chunk.usage);
         }
         for choice in chunk.choices {
             if let Some(reason) = choice.finish_reason {
@@ -393,6 +426,7 @@ fn map_transport_error(error: ModelTransportError) -> ModelProviderError {
     match error {
         ModelTransportError::Unavailable => ModelProviderError::ProviderUnavailable,
         ModelTransportError::CredentialUnavailable => ModelProviderError::CredentialUnavailable,
+        ModelTransportError::ContextOverflow => ModelProviderError::ContextOverflow,
     }
 }
 
@@ -403,6 +437,8 @@ pub enum ModelTransportError {
     Unavailable,
     #[error("the model credential is unavailable")]
     CredentialUnavailable,
+    #[error("the model context window is exhausted")]
+    ContextOverflow,
 }
 
 /// chat-completions 风格适配器：负责请求编码、传输调用与响应归一化。
@@ -651,6 +687,9 @@ fn encode_chat_completion_body(
     });
     if stream {
         body["stream"] = serde_json::Value::Bool(true);
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        body["max_tokens"] = serde_json::json!(max_tokens);
     }
     if !request.tools.is_empty() {
         body["tools"] = request
@@ -940,6 +979,7 @@ mod provider_tests {
                 description: "Echo".to_owned(),
                 input_schema: json!({"type": "object"}),
             }],
+            max_tokens: None,
         }
     }
 
@@ -954,6 +994,7 @@ mod provider_tests {
                 description: "Search memory".to_owned(),
                 input_schema: json!({"type": "object"}),
             }],
+            max_tokens: None,
         };
         let response = provider.generate(&context(), &request).await.unwrap();
         assert_eq!(response.text, "hi");
@@ -994,6 +1035,7 @@ mod provider_tests {
                 },
             ],
             tools: Vec::new(),
+            max_tokens: None,
         };
         provider.generate(&context(), &request).await.unwrap();
         let body: Value = serde_json::from_slice(&transport.sent()[0]).unwrap();
@@ -1026,6 +1068,7 @@ mod provider_tests {
                 tool_calls: Vec::new(),
             }],
             tools: Vec::new(),
+            max_tokens: None,
         };
         assert_eq!(
             provider.generate(&context(), &request).await.unwrap_err(),
@@ -1055,6 +1098,7 @@ mod provider_tests {
                     input_schema: json!({"type": "object"}),
                 },
             ],
+            max_tokens: None,
         };
         assert_eq!(
             provider.generate(&context(), &duplicate).await.unwrap_err(),
@@ -1069,6 +1113,7 @@ mod provider_tests {
                 tool_calls: Vec::new(),
             }],
             tools: Vec::new(),
+            max_tokens: None,
         };
         assert_eq!(
             provider.generate(&context(), &empty).await.unwrap_err(),
@@ -1083,6 +1128,7 @@ mod provider_tests {
                 tool_calls: Vec::new(),
             }],
             tools: Vec::new(),
+            max_tokens: None,
         };
         assert_eq!(
             provider
@@ -1106,7 +1152,8 @@ mod provider_tests {
                     &context(),
                     &ModelRequest {
                         messages: vec![user("hi")],
-                        tools: Vec::new()
+                        tools: Vec::new(),
+                        max_tokens: None,
                     }
                 )
                 .await
@@ -1122,7 +1169,8 @@ mod provider_tests {
                     &context(),
                     &ModelRequest {
                         messages: vec![user("hi")],
-                        tools: Vec::new()
+                        tools: Vec::new(),
+                        max_tokens: None,
                     }
                 )
                 .await
@@ -1151,6 +1199,7 @@ mod provider_tests {
                 &ModelRequest {
                     messages: vec![user("hi")],
                     tools: Vec::new(),
+                    max_tokens: None,
                 },
             )
             .await
@@ -1172,7 +1221,8 @@ mod provider_tests {
                     &context(),
                     &ModelRequest {
                         messages: vec![user("hi")],
-                        tools: Vec::new()
+                        tools: Vec::new(),
+                        max_tokens: None,
                     }
                 )
                 .await
@@ -1197,6 +1247,7 @@ mod provider_tests {
                 &ModelRequest {
                     messages: vec![user("hello")],
                     tools: Vec::new(),
+                    max_tokens: None,
                 },
                 &observer,
             )
@@ -1259,6 +1310,7 @@ mod provider_tests {
                 &ModelRequest {
                     messages: vec![user("hi")],
                     tools: Vec::new(),
+                    max_tokens: None,
                 },
                 &observer,
             )
@@ -1289,6 +1341,7 @@ mod provider_tests {
                 &ModelRequest {
                     messages: vec![user("hello")],
                     tools: Vec::new(),
+                    max_tokens: None,
                 },
                 &observer,
             )
@@ -1310,6 +1363,7 @@ mod provider_tests {
                 &ModelRequest {
                     messages: vec![user("hello")],
                     tools: Vec::new(),
+                    max_tokens: None,
                 },
                 &observer,
             )
@@ -1419,6 +1473,7 @@ mod provider_tests {
                     input_schema: json!({"type": "object"}),
                 },
             ],
+            max_tokens: None,
         };
         let aliases = ToolNameAliases::for_request(&request);
         let mcp_wire = aliases.wire_name("mcp/alpha/echo");
@@ -1433,5 +1488,107 @@ mod provider_tests {
     async fn exposes_tool_call_support() {
         let provider = ChatCompletionsProvider::new(FakeTransport::default(), "deepseek-chat");
         assert!(provider.supports_tool_calls());
+    }
+
+    #[tokio::test]
+    async fn normalizes_usage_and_sends_max_tokens_only_when_requested() {
+        let transport = FakeTransport::responding(json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 42, "completion_tokens": 7},
+        }));
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let response = provider
+            .generate(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hi")],
+                    tools: Vec::new(),
+                    max_tokens: Some(256),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.usage,
+            Some(ModelUsage {
+                prompt_tokens: 42,
+                completion_tokens: 7,
+            })
+        );
+        let body: Value = serde_json::from_slice(&transport.sent()[0]).unwrap();
+        assert_eq!(body["max_tokens"], 256);
+
+        let transport = FakeTransport::responding(chat_response(Some("ok"), None, "stop"));
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let response = provider
+            .generate(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hi")],
+                    tools: Vec::new(),
+                    max_tokens: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.usage, None);
+        let body: Value = serde_json::from_slice(&transport.sent()[0]).unwrap();
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn collects_streamed_usage_from_the_final_chunk() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let transport = ChunkedTransport::new(body, 5);
+        let provider = ChatCompletionsProvider::new(transport, "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hi")],
+                    tools: Vec::new(),
+                    max_tokens: None,
+                },
+                &observer,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.usage,
+            Some(ModelUsage {
+                prompt_tokens: 9,
+                completion_tokens: 2,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn maps_context_overflow_transport_errors_to_the_stable_provider_error() {
+        let provider = ChatCompletionsProvider::new(
+            FakeTransport::failing(ModelTransportError::ContextOverflow),
+            "deepseek-chat",
+        );
+        assert_eq!(
+            provider
+                .generate(
+                    &context(),
+                    &ModelRequest {
+                        messages: vec![user("hi")],
+                        tools: Vec::new(),
+                        max_tokens: None,
+                    },
+                )
+                .await
+                .unwrap_err(),
+            ModelProviderError::ContextOverflow
+        );
     }
 }
