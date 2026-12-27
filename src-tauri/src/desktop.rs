@@ -266,13 +266,19 @@ struct DesktopSeed {
     permission_mode: PermissionModeHandle,
 }
 
+/// 当前正在运行的回合；请求 ID 防止迟到的清理误删下一轮。
+pub struct ActiveTurn {
+    pub request_id: Uuid,
+    pub cancellation: Cancellation,
+}
+
 /// 前端命令共享的宿主状态。
 pub struct AppState {
     seed: DesktopSeed,
     runtime: RwLock<DesktopRuntime>,
     pub translator: Translator,
     pub conversation: ConversationScope,
-    pub active: Mutex<Option<Cancellation>>,
+    pub active: Mutex<Option<ActiveTurn>>,
     pub approvals: Arc<ApprovalCoordinator>,
 }
 

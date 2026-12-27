@@ -18,9 +18,12 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   Skill metadata, the non-secret `provider` status (`configured`, `development`, or
   `unconfigured`), and the current `permission_mode` (`read_only`, `workspace_write`, or
   `full_access`).
-- `send_message` / `retry_turn` run one bounded turn and return the committed timeline plus a
-  stable error code when the turn fails. `cancel_turn` cancels the active turn's cancellation
-  token; a pending approval is dropped and fails closed.
+- `send_message` / `retry_turn` run one bounded turn and return the committed timeline, a
+  stable error code when the turn fails, and trajectory stats (`model_rounds`, `tool_calls`,
+  `duration_ms`) for completed or stopped turns. `cancel_turn` returns whether it signalled the
+  active turn and cancels its token; a pending approval is dropped and fails closed. Active-turn
+  state is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer
+  turn and a dropped command future still releases the handle.
 - `history` returns committed messages and their tool-call summaries/bodies for the current
   conversation; the UI renders the thread and the Results shelf from it.
 - `configure_provider` validates and stores first-run model configuration; see

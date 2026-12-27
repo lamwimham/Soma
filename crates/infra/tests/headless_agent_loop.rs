@@ -307,6 +307,61 @@ impl ModelProvider for HangingProvider {
     }
 }
 
+/// 流式 provider 已开始输出但尚未结束；用于验证取消会释放其未完成 future。
+struct BlockingStreamProvider {
+    started: tokio::sync::Notify,
+    dropped: Arc<AtomicUsize>,
+    calls: AtomicUsize,
+}
+
+impl BlockingStreamProvider {
+    fn new() -> Self {
+        Self {
+            started: tokio::sync::Notify::new(),
+            dropped: Arc::new(AtomicUsize::new(0)),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+struct StreamFutureDrop(Arc<AtomicUsize>);
+
+impl Drop for StreamFutureDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl ModelProvider for BlockingStreamProvider {
+    async fn generate(
+        &self,
+        _context: &ModelContext,
+        _request: &ModelRequest,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        Err(ModelProviderError::ProviderUnavailable)
+    }
+
+    async fn generate_stream(
+        &self,
+        _context: &ModelContext,
+        _request: &ModelRequest,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let dropped = StreamFutureDrop(Arc::clone(&self.dropped));
+        observer.on_text_delta("partial");
+        self.started.notify_one();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        drop(dropped);
+        Ok(text_response("late"))
+    }
+
+    fn supports_tool_calls(&self) -> bool {
+        true
+    }
+}
+
 /// 首轮请求工具、次轮根据是否已有工具结果决定回复；用于性能基线等重复回合。
 struct MemoryThenReplyProvider {
     calls: AtomicUsize,
@@ -742,6 +797,8 @@ async fn streaming_observer_sees_a_reset_for_each_model_round() {
 
     assert_eq!(outcome.execution.state, ExecutionState::Completed);
     assert_eq!(outcome.reply.as_deref(), Some("You prefer tea."));
+    assert_eq!(outcome.stats.model_rounds, 2);
+    assert_eq!(outcome.stats.tool_calls, 1);
     assert_eq!(
         observer.events.lock().unwrap().clone(),
         vec![
@@ -1353,6 +1410,8 @@ async fn cancellation_records_cancelled_and_stops_dispatch() {
     );
     assert_eq!(provider.calls(), 1);
     assert_eq!(memory.searches(), 1);
+    assert_eq!(outcome.stats.model_rounds, 1);
+    assert_eq!(outcome.stats.tool_calls, 2);
     let codes = outcome
         .tool_calls
         .iter()
@@ -1739,6 +1798,61 @@ async fn pre_cancelled_turn_commits_cancelled_without_provider_call() {
         ExecutionState::Stopped(ExecutionStop::Cancelled)
     );
     assert_eq!(provider.calls(), 0);
+    assert_eq!(outcome.stats.model_rounds, 0);
+    assert_eq!(outcome.stats.tool_calls, 0);
+}
+
+#[tokio::test]
+async fn cancelling_streaming_generation_drops_the_provider_future() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = BlockingStreamProvider::new();
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let observer = RecordingStreamObserver::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_model_stream(&observer);
+    let scope = new_scope();
+    let cancellation = Cancellation::new();
+    let mut turn = Box::pin(run_turn_with_identity(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Stop this stream.".into()),
+        "",
+        Uuid::now_v7(),
+        &cancellation,
+    ));
+
+    tokio::select! {
+        biased;
+        _ = provider.started.notified() => cancellation.cancel(),
+        result = &mut turn => panic!("turn finished before cancellation: {result:?}"),
+    }
+    let outcome = tokio::time::timeout(Duration::from_secs(2), turn)
+        .await
+        .expect("cancelling a stream must release the provider future promptly")
+        .unwrap();
+
+    assert_eq!(
+        outcome.execution.state,
+        ExecutionState::Stopped(ExecutionStop::Cancelled)
+    );
+    assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(outcome.stats.model_rounds, 1);
+    assert_eq!(outcome.stats.tool_calls, 0);
+    assert_eq!(
+        observer.events.lock().unwrap().clone(),
+        vec!["round".to_owned(), "delta:partial".to_owned()]
+    );
 }
 
 // ---------------------------------------------------------------------------

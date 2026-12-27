@@ -341,6 +341,7 @@ body.has-messages .thread-wrap { display: block; }
 }
 .stop-btn:hover { color: var(--ink); border-color: var(--line-strong); }
 .note-text { max-width: 600px; margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--ink-soft); }
+.note-stats { color: var(--muted); font-size: 11px; }
 
 /* error */
 .error-card {

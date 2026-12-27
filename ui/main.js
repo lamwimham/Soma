@@ -379,13 +379,27 @@
     scrollThread();
   }
 
-  function appendNote(value) {
+  function appendNote(value, statsText) {
     const row = create('div', 'msg assistant');
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
-    row.append(create('p', 'note-text', value));
+    const note = create('p', 'note-text', value);
+    if (statsText) note.append(create('span', 'note-stats', ` · ${statsText}`));
+    row.append(note);
     $('thread').append(row);
     updateEmptyState();
     scrollThread();
+  }
+
+  function formatTurnStats(stats) {
+    if (!stats) return '';
+    const rounds = Math.max(0, Number(stats.model_rounds) || 0);
+    const tools = Math.max(0, Number(stats.tool_calls) || 0);
+    const totalMs = Math.max(0, Number(stats.duration_ms) || 0);
+    return formatText('ui.turn.stats', {
+      rounds: String(rounds),
+      tools: String(tools),
+      seconds: (totalMs / 1000).toFixed(1),
+    });
   }
 
   function appendErrorCard(message, withRetry) {
@@ -1754,11 +1768,27 @@
     if (!state.busy || state.cancelRequested) return;
     state.cancelRequested = true;
     const stop = document.querySelector('.working .stop-btn');
-    if (stop) stop.disabled = true;
-    try {
-      await invoke('cancel_turn');
-    } catch (_) {
-      // 取消失败时仍等待本轮自然结束；结果处理以服务端状态为准。
+    if (stop) {
+      stop.disabled = true;
+      stop.textContent = text('ui.turn.stopping');
+    }
+    // 发送与取消命令可能并发；若本轮尚未安装取消句柄，短暂重试而不是静默失败。
+    for (let attempt = 0; attempt < 20 && state.busy; attempt += 1) {
+      try {
+        if (await invoke('cancel_turn')) return;
+      } catch (_) {
+        // 重试结束后仍以服务端返回的回合状态为准。
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    if (state.busy) {
+      // 无法安装取消句柄时恢复按钮，允许再次尝试并继续显示后续输出。
+      state.cancelRequested = false;
+      const retry = document.querySelector('.working .stop-btn');
+      if (retry) {
+        retry.disabled = false;
+        retry.textContent = text('action.stop');
+      }
     }
   }
 
@@ -1823,7 +1853,7 @@
 
     if (cancelled) {
       const cardStopped = stopApprovalCards();
-      if (!cardStopped) appendNote(text('ui.turn.stopped'));
+      if (!cardStopped) appendNote(text('ui.turn.stopped'), formatTurnStats(turn.stats));
     } else {
       const outcome = state.approvalOutcome;
       const explainedByApproval = outcome === 'denied' || outcome === 'device_failed' || outcome === 'expired';

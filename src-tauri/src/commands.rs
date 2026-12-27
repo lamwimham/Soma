@@ -1,7 +1,7 @@
 //! Tauri IPC 命令：只做输入校验、用例调用与展示数据映射。
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::Translator;
@@ -26,7 +26,7 @@ use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 use crate::approval::ApprovalChoice;
-use crate::desktop::{AppState, ProviderInput, ProviderStatus};
+use crate::desktop::{ActiveTurn, AppState, ProviderInput, ProviderStatus};
 
 const UI_KEYS: &[&str] = &[
     "app.title",
@@ -185,6 +185,8 @@ const UI_KEYS: &[&str] = &[
     "ui.chat.hint.full_access",
     "ui.chat.send_hint",
     "ui.turn.stopped",
+    "ui.turn.stopping",
+    "ui.turn.stats",
     "ui.turn.not_run",
     "ui.error.retry_hint",
     "ui.provider.development",
@@ -406,12 +408,21 @@ pub struct UiError {
     pub message: String,
 }
 
+/// 本轮轨迹统计的 IPC 表示；与前端状态和结果一并返回。
+#[derive(Clone, Serialize)]
+pub struct TurnStatsView {
+    pub model_rounds: u32,
+    pub tool_calls: u32,
+    pub duration_ms: u64,
+}
+
 #[derive(Serialize)]
 pub struct TurnView {
     pub status: String,
     pub reply: Option<String>,
     pub error: Option<UiError>,
     pub messages: Vec<MessageView>,
+    pub stats: Option<TurnStatsView>,
 }
 
 #[tauri::command]
@@ -469,10 +480,14 @@ pub async fn retry_turn(state: State<'_, AppState>) -> Result<TurnView, UiError>
 }
 
 #[tauri::command]
-pub fn cancel_turn(state: State<'_, AppState>) {
-    if let Some(cancellation) = state.active.lock().ok().and_then(|active| active.clone()) {
-        cancellation.cancel();
+pub fn cancel_turn(state: State<'_, AppState>) -> bool {
+    if let Ok(active) = state.active.lock() {
+        if let Some(turn) = active.as_ref() {
+            turn.cancellation.cancel();
+            return true;
+        }
     }
+    false
 }
 
 /// 把模型读取路径中的文本增量转发给当前窗口；这里的文本只用于临时展示。
@@ -511,6 +526,25 @@ impl ModelStreamObserver for TauriModelStream {
     }
 }
 
+/// 函数提前返回或任务被丢弃时也释放活动回合，避免取消句柄滞留。
+struct ActiveTurnGuard<'a> {
+    active: &'a Mutex<Option<ActiveTurn>>,
+    request_id: Uuid,
+}
+
+impl Drop for ActiveTurnGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.active.lock() {
+            if active
+                .as_ref()
+                .is_some_and(|turn| turn.request_id == self.request_id)
+            {
+                *active = None;
+            }
+        }
+    }
+}
+
 async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnView, UiError> {
     if !state.provider().is_ready() {
         return Err(UiError {
@@ -518,39 +552,47 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
             message: state.translator.translate("error.setup_required", &[]),
         });
     }
+    let request_id = Uuid::now_v7();
     let cancellation = Cancellation::new();
     if let Ok(mut active) = state.active.lock() {
-        *active = Some(cancellation.clone());
+        *active = Some(ActiveTurn {
+            request_id,
+            cancellation: cancellation.clone(),
+        });
     }
+    let _active_guard = ActiveTurnGuard {
+        active: &state.active,
+        request_id,
+    };
     let host = state.host();
     let stream = TauriModelStream {
         app: state.app_handle(),
     };
     let outcome = host
-        .run_turn_streaming(
-            &state.scope(),
-            Uuid::now_v7(),
-            input,
-            &cancellation,
-            &stream,
-        )
+        .run_turn_streaming(&state.scope(), request_id, input, &cancellation, &stream)
         .await;
-    if let Ok(mut active) = state.active.lock() {
-        *active = None;
-    }
     let messages = history_views(&host, &state.scope(), &state.translator).await;
     Ok(match outcome {
-        Ok(outcome) => TurnView {
-            status: execution_status(outcome.execution.state),
-            reply: outcome.reply,
-            error: None,
-            messages,
-        },
+        Ok(outcome) => {
+            let stats = TurnStatsView {
+                model_rounds: outcome.stats.model_rounds,
+                tool_calls: outcome.stats.tool_calls,
+                duration_ms: outcome.stats.duration_ms,
+            };
+            TurnView {
+                status: execution_status(outcome.execution.state),
+                reply: outcome.reply,
+                error: None,
+                messages,
+                stats: Some(stats),
+            }
+        }
         Err(error) => TurnView {
             status: "failed".to_owned(),
             reply: None,
             error: Some(ui_error(&state, &error)),
             messages,
+            stats: None,
         },
     })
 }
@@ -1352,6 +1394,29 @@ mod tests {
             ),
             "Tool failed: permission_denied"
         );
+    }
+
+    #[test]
+    fn active_turn_guard_releases_only_its_own_turn() {
+        let first_request = Uuid::from_u128(1);
+        let active = Mutex::new(Some(ActiveTurn {
+            request_id: first_request,
+            cancellation: Cancellation::new(),
+        }));
+        {
+            let _guard = ActiveTurnGuard {
+                active: &active,
+                request_id: Uuid::from_u128(9),
+            };
+        }
+        assert!(active.lock().unwrap().is_some());
+        {
+            let _guard = ActiveTurnGuard {
+                active: &active,
+                request_id: first_request,
+            };
+        }
+        assert!(active.lock().unwrap().is_none());
     }
 }
 
