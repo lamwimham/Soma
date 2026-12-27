@@ -6,7 +6,11 @@ This roadmap orders delivery by dependency and defines how to verify each milest
 
 Build a local-first Personal Agent that understands user requests, recalls scoped local memory, loads task-specific Skills, uses approved model providers, and performs scoped actions through controlled tool calls. Distributed execution and settlement follow once the team has validated local security, device identity, and task recovery. See [Agent Memory, Skills, and Tool Integration](agent-capabilities.md).
 
-The macOS and Windows launch targets, packaging requirements, and desktop acceptance scenarios are recorded in the [desktop MVP scope](desktop-mvp.md). Current delivery status, open gaps, and the ordered critical path are tracked in [milestone alignment](milestone-alignment.md). Delivery priority (2026-12-26): macOS 14+ Apple silicon is the first end-to-end target; Windows 11 x64 is the lowest-priority launch target and follows macOS.
+The local macOS launch target, packaging requirements, and desktop acceptance scenarios are recorded
+in the [desktop MVP scope](desktop-mvp.md). Current delivery status and the next decision are tracked
+in [milestone alignment](milestone-alignment.md). Status (2026-12-27): the local macOS 14+ Apple
+silicon MVP is complete; Windows 11 x64, notarization, and MCP connection editing are post-MVP and
+must not block M0–M3 closure.
 
 ## Milestones
 
@@ -61,7 +65,7 @@ Ship a desktop Agent that can retain and retrieve local memory and use first-cla
 - Discover project and user `SKILL.md` sources, validate metadata and paths, expose Skill summaries, and load instructions on demand through a built-in Skill capability. Skills do not load executable code or create permissions.
 - Add bounded structured model tool calls for built-in `memory_search` and `load_skill` capabilities, so the Agent can select a relevant Skill and use memory in a conversation.
 - Add the first model provider adapter and store its credentials through the M1 credential boundary using the desktop local credential file.
-- Provide a conversation-first desktop UI (selected B · Rooms direction; the first Chat slice lives under `ui/`): first-run provider setup, three DeepSeek Harness-style permission modes (**Read Only** / **Workspace Write** / **Full Access**), real tool results in a Results shelf, Memory, Skills, and MCP drawers (state/catalog, connect/disconnect/enable/disable/remove over `mcp.json`, lazy `mcp.read` capability reads, and a generic configuration-load error), and a clear offline path when the configured provider is unreachable. All desktop L2 actions use automatic app-signed approval evidence with no approval card or OS presence check. A separate activity timeline and the remaining MCP connection configuration and credential-reference UI follow in the remaining UI slices; the Voice room, deliverables, and router/worker sessions are recorded as post-MVP milestones in [desktop UI direction](desktop-ui-rooms.md).
+- Provide a conversation-first desktop UI (selected B · Rooms direction; the first Chat slice lives under `ui/`): first-run provider setup, three DeepSeek Harness-style permission modes (**Read Only** / **Workspace Write** / **Full Access**), real tool results in a Results shelf, Memory, Skills, and MCP drawers (state/catalog, connect/disconnect/enable/disable/remove over `mcp.json`, lazy `mcp.read` capability reads, and a generic configuration-load error), and a clear offline path when the configured provider is unreachable. All desktop L2 actions use automatic app-signed approval evidence with no approval card or OS presence check. A separate activity timeline and the MCP connection configuration and credential-reference UI (#149) are post-MVP follow-ups; the Voice room, deliverables, and router/worker sessions are recorded as post-MVP milestones in [desktop UI direction](desktop-ui-rooms.md).
 - Treat data localization, context minimization, and redaction for cloud model sends as a separate follow-up topic: [data localization and redaction](backlog/data-localization-and-redaction.md).
 - Ship a catalog-backed English desktop UI. Resolve locale from the user's preference, then the platform, then English. Localize presentation of errors, accessibility labels, dates, and numbers. Keep storage, IPC codes, and action identifiers stable.
 

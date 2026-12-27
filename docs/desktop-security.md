@@ -1,6 +1,6 @@
 # Desktop MVP security decisions
 
-This record defines the desktop trust boundary for M1 policy and M3 tools. The launch targets are macOS on Apple silicon and Windows 11 on x64. The host treats the webview, model responses, plugin code, and remote services as untrusted input. [Desktop MVP scope](desktop-mvp.md) · [Security module plan](security-module-plan.md)
+This record defines the desktop trust boundary for M1 policy and M3 tools. The local MVP target is macOS on Apple silicon; Windows 11 on x64 is post-MVP. The host treats the webview, model responses, plugin code, and remote services as untrusted input. [Desktop MVP scope](desktop-mvp.md) · [Security module plan](security-module-plan.md)
 
 ## Trust boundaries
 

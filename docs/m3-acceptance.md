@@ -1,7 +1,7 @@
 # M3 controlled tool-calling and MCP workflow acceptance
 
-Maintained in English. Tracks issue #41: cross-layer evidence for the M3 desktop MVP and the
-remaining gaps before it can be declared complete.
+Maintained in English. Tracks issue #41 (closed 2026-12-27). **M3 is complete for the local macOS
+MVP.** Post-MVP follow-ups are recorded separately below.
 
 ## Supported scope
 
@@ -33,7 +33,7 @@ remaining gaps before it can be declared complete.
 | MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
 | M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
 | Desktop real-model MCP invocation and automatic approval | `docs/desktop-acceptance.md`: a configured desktop `mcp.json` stdio server connected through the MCP drawer, the real provider invoked `mcp/echo/echo`, and MCP reads execute with automatic app-signed approval evidence and no approval card. Earlier interactive-approval/deny evidence is historical after the 2026-12-27 removal. |
-| Platform coverage before MVP completion | **Open**: signed desktop host evidence for macOS Apple silicon and Windows x64 is tracked by #24/#30/#36; desktop interactive approval and the Windows Hello adapter were removed on 2026-12-27. The B · Rooms Chat first slice under `ui/` covers conversation, first-run provider setup, automatic approval evidence, the three-mode **Permissions** selector, Results shelf, Memory, Skills, MCP drawers, and Stop/Retry. The windowed runbook (`docs/desktop-acceptance.md`) is partially executed: A0–A8, B1/B2, C1/C2, E1, streaming, the MCP stdio probe, a windowed Stop/trajectory-stats probe, and signed-build enable/disable/remove plus configuration-error checks are recorded; notarization, remaining platform evidence, and Windows remain open. |
+| Local macOS MVP coverage | **Complete**: signed macOS 14+ Apple silicon app and DMG; desktop acceptance recorded A0–A8, B1/B2, C1/C2, E1, streaming, MCP tool invocation, MCP read/prompt/remote-Skill, Stop/trajectory-stats, and MCP lifecycle/config-error checks. Windows x64, notarization, and MCP connection editing are post-MVP and not required for #41. |
 
 ## Local verification
 
@@ -47,41 +47,22 @@ CARGO_TARGET_DIR=/tmp/soma-tauri-target cargo test --manifest-path src-tauri/Car
 ```
 
 Desktop manual sequence: `docs/desktop-acceptance.md` (run by the maintainer on the macOS host;
-results must be recorded before the desktop MVP is declared complete).
+results are recorded there).
 
-## Remaining gaps
+## Post-MVP follow-ups
 
-1. Platform evidence and distribution-ready desktop builds for macOS Apple silicon and
-   Windows x64 (#24/#30/#36/#113). macOS has a local Developer ID-signed app with hardened
-   runtime and the Wasm JIT entitlement; notarization/stapling and Windows x64 build/CI remain
-   open. Desktop interactive approval/OS-presence evidence was removed on 2026-12-27.
-2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
-   first-run provider setup, automatic approval evidence, the **Permissions** selector, Results
-   shelf, Memory, Skills, and MCP drawers, and Stop/Retry over the real Tauri IPC. A separate
-   activity timeline and the remaining MCP connection configuration and credential-reference UI
-   (#112) remain open follow-ups, as do the remaining windowed acceptance evidence and the
-   deferred Voice room, deliverables, router/worker sessions, compact window, and additional
-   locales recorded in [desktop UI direction](desktop-ui-rooms.md).
-3. MCP configuration/status/capability IPC/UI (#112): the desktop app now reads `mcp.json`,
-   appends per-server `mcp.invoke` and `mcp.read` policy rules, and shows server state/catalog with
-   Connect/Disconnect/Retry, Enable/Disable, and two-step Remove in the MCP drawer. The drawer
-   can lazily read advertised resources, prompts (with JSON arguments), remote Skills, and listed
-   Skill files through host `mcp.read`; windowed resource, prompt, remote-Skill, and Skill-file
-   reads are recorded in [desktop acceptance](desktop-acceptance.md). The earlier interactive
-   allow/deny probes are historical after the 2026-12-27 approval removal. Malformed configuration
-   is surfaced as a generic drawer error,
-   and enable/disable/remove persist by rewriting `mcp.json` before updating the runtime; these
-   paths were exercised on the signed app. MCP connection configuration/editing, credential
-   references and per-server environment, and event-driven refresh are not implemented.
-   #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect re-approval test).
-4. macOS manual acceptance is partially recorded in `docs/desktop-acceptance.md`; a local stdio
-   MCP echo server was exercised with the real provider in debug and signed builds for tool
-   invocation, and a windowed automatic-approval probe recorded resource, prompt, remote-Skill,
-   and listed-file reads. The earlier allow/deny and D3 device-confirmation probes are historical
-   after the 2026-12-27 approval removal. A real third-party MCP server has not been exercised
-   yet.
+1. Windows x64 build/CI and local acceptance (#113); Windows work is not required for the local
+   macOS MVP.
+2. Optional MCP connection configuration UI and credential references (#149). The local MVP reads
+   `mcp.json`, and the drawer can show state/catalog, connect/disconnect, enable/disable, remove,
+   and read resources, prompts, remote Skills, and listed Skill files. Editing connection entries
+   and credential references are not implemented.
+3. Desktop Wasm tools are supported by the host contracts/tests but no configured Wasm tool is
+   loaded by the local desktop app; adding a product Wasm plugin path is optional post-MVP work.
+4. A real third-party MCP server has not been exercised; the MVP used a configured local stdio
+   echo server with the real provider. Additional MCP validation is post-MVP.
+5. Activity timeline, Voice, deliverables, router/worker sessions, compact window, and additional
+   locales remain recorded follow-ups in [desktop UI direction](desktop-ui-rooms.md).
 
-Contract-level M3 implementation is covered by the test suites above; #41 remains open until the
-platform, desktop UI acceptance evidence and remaining MCP IPC gates are closed and the manual
-runbook evidence is recorded.
-Delivery order and non-goals are tracked in [milestone alignment](milestone-alignment.md).
+Contract-level M3 implementation is covered by the test suites above; #41 is closed for the
+local macOS MVP. Delivery order and non-goals are tracked in [milestone alignment](milestone-alignment.md).

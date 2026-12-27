@@ -1,12 +1,11 @@
 # M1 acceptance matrix
 
-This page records the M1 security-kernel acceptance evidence and the remaining gaps. It is the
-working record for [#30](https://github.com/lamwimham/Soma/issues/30). The implementation issues
-(#27, #28, #29) and their contract tests are complete. The desktop's OS-presence approval rows
-were retired on 2026-12-27; the kernel challenge, grant, credential, and audit contracts remain.
-macOS now has a local Developer ID-signed build with hardened runtime; notarization and Windows
-signed-host evidence remain M2/acceptance work. **The M1 milestone is not complete until the
-pending rows below have evidence.**
+This page records the M1 security-kernel acceptance evidence for [#30](https://github.com/lamwimham/Soma/issues/30)
+(closed 2026-12-27). The implementation issues (#27, #28, #29) and their contract tests are
+complete. The desktop's interactive approval and OS-presence rows were retired on 2026-12-27;
+app-signed evidence, the kernel challenge, grant, credential, and audit contracts remain.
+**M1 is complete for the local macOS MVP.** Windows and notarization are post-MVP and do not
+reopen M1.
 
 ## Scope
 
@@ -70,20 +69,18 @@ path) with instrumented local stores and fake external effects.
 
 | Platform | Host | Status |
 | --- | --- | --- |
-| macOS 14+ Apple silicon | Developer ID-signed macOS host (hardened runtime; notarization pending) | Approval evidence pending #24 |
-| macOS 14+ Apple silicon | Production-signed and notarized host (M2 packaging) | Pending #36 |
-| Windows 11 x64 | Locally signed M1 harness (local test certificate) | Pending #24/#113 |
-| Windows 11 x64 | Production-signed host (M2 packaging) | Pending #36/#113 |
-| Windows 11 x64 | Signed desktop host | Pending #24 |
+| macOS 14+ Apple silicon | Local Developer ID-signed desktop host (hardened runtime) | Complete for the local macOS MVP: automatic app-signed evidence is covered by Tauri approval tests and windowed acceptance; no OS presence check remains |
+| Windows 11 x64 | Desktop host | Post-MVP (#113); not an M1 blocker for the local macOS MVP |
+| Distribution | Notarized production packaging | Post-MVP; intentionally not required for the local macOS MVP |
 
 
-## Evidence that stays open
+## Post-MVP follow-ups
 
-- The desktop composition root's remaining provider and credential-vault evidence (#36). Desktop
-  automatic approval evidence is covered by the Tauri approval tests; OS-backed user verification
-  and interactive cancellation is no longer a desktop surface.
-- Localized security prompts and tool results that preserve structured action details (M3).
-- Wasm/MCP external effects through the same gateway (M3).
+- Windows 11 x64 host, build/CI, and platform acceptance (#113).
+- Notarization/stapling and distribution packaging, which the owner explicitly excluded from the
+  local macOS MVP.
+- M3 external-tool evidence was completed separately in the local macOS acceptance; see
+  [M3 acceptance](m3-acceptance.md).
 
 ## Reproduction
 
@@ -103,8 +100,8 @@ and [#58](https://github.com/lamwimham/Soma/pull/58) all passed both checks befo
 
 ## Completion rule
 
-M1 can be marked complete only after the remaining rows in this matrix have evidence. Desktop
-interactive approval was removed on 2026-12-27, so OS user-verification rows are no longer part
-of that requirement.
+M1 is complete for the local macOS MVP. Desktop interactive approval was removed on 2026-12-27,
+so OS user-verification rows are not part of the requirement. Windows and notarization are
+post-MVP and do not reopen M1.
 
-M3 acceptance tracking and current gaps are recorded in [M3 acceptance](m3-acceptance.md).
+M3 acceptance evidence is recorded in [M3 acceptance](m3-acceptance.md).

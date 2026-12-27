@@ -124,8 +124,8 @@ require a restart because policy rules are generated at runtime build.
 If `mcp.json` failed validation when the runtime was built, the drawer displays a generic load
 error and the detailed diagnostic goes to stderr; file contents are never echoed in the UI.
 
-Remaining desktop gaps: adding or editing server definitions in the UI, credential references and
-per-server environment, and event-driven catalog refresh.
+Post-MVP desktop follow-ups (#149): adding or editing MCP connection entries in the UI, credential
+references and per-server environment, and event-driven catalog refresh.
 
 ## Tool calls (#39 slice)
 
@@ -223,6 +223,6 @@ second skill load requires fresh approval evidence (the earlier single-use appro
 
 - The desktop MCP drawer can list, connect, disconnect, retry, enable/disable, remove, read
   advertised resources, prompts, remote Skills, and listed Skill files, and show a generic load
-  error for malformed configuration, but it cannot add or edit server definitions or manage
-  credential references. M3 end-to-end verification is tracked by #41; see
-  [desktop acceptance](desktop-acceptance.md) for the first windowed stdio-server probe.
+  error for malformed configuration, but it cannot add or edit connection entries or manage
+  credential references. Those are post-MVP follow-ups in #149. M3 is complete for the local macOS
+  MVP (#41 closed); see [desktop acceptance](desktop-acceptance.md) for the windowed probes.

@@ -53,21 +53,18 @@ provider when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present. In the
 policy-gated L2 action uses the automatic `AutoApprover` with app-key evidence and no approval
 card or OS presence check; the credential/grant/audit path is unchanged.
 
-## Remaining integration (#36)
+## M2 integration (complete, #36 closed)
 
-1. ~~Replace `StaticCredentialStore` with the platform secret store.~~ The desktop host now
-   uses `LocalCredentialStore` with a 0600 app-data file; the OS Keychain and in-process store
-   are not used for desktop credentials. The in-process store remains only for tests and
-   development examples.
-2. Desktop model sends, external tools, and MCP actions now use app-key `AutoApprover`
-   evidence with no card or OS prompt; no interactive platform approval adapter remains.
-3. Record the configured-provider and automatic-approval acceptance evidence against the #36
-   criteria.
+1. The desktop host uses `LocalCredentialStore` with a 0600 app-data file; the OS Keychain and
+   in-process store are not used for desktop credentials. The in-process store remains only for
+   tests and development examples.
+2. Desktop model sends, external tools, and MCP actions use app-key `AutoApprover` evidence with
+   no card or OS prompt; no interactive platform approval adapter remains.
+3. Configured-provider and automatic-approval acceptance evidence is recorded in
+   [desktop acceptance](desktop-acceptance.md). The local macOS M2 acceptance is complete.
 
-Until those steps land, no release may claim a configured provider or signed-host platform
-evidence.
-Data localization, minimization, and redaction are a separate follow-up:
-[data localization and redaction](backlog/data-localization-and-redaction.md).
+Windows and notarization are post-MVP. Data localization, minimization, and redaction are a
+separate follow-up: [data localization and redaction](backlog/data-localization-and-redaction.md).
 
 
 ## Model authorization boundary

@@ -4,6 +4,11 @@ This runbook records the windowed acceptance evidence for the M2 desktop workflo
 M1 desktop rows of the acceptance matrix. It is executed on the user's machine; CI builds,
 headless tests, and the browser mock of the Tauri boundary cannot replace it.
 
+> **Completion status (2026-12-27):** the local macOS MVP acceptance is complete. A0–A8,
+> B1/B2, C1/C2, E1, streaming, MCP tool/read/prompt/remote-Skill, Stop/trajectory-stats, and
+> lifecycle/configuration-error evidence are recorded. Windows x64, notarization, and MCP
+> connection editing are post-MVP and not required for this MVP.
+
 ## Preconditions
 
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
@@ -12,10 +17,10 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers.
 - MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, retry,
   enable/disable, remove, and lazily read advertised resources, prompts, and remote Skills. The
-  windowed MCP read, prompt, and remote-Skill probes are recorded below; adding or editing server
-  definitions or credentials remains deferred.
-- macOS 14+ Apple silicon is run first. Windows 11 x64 is the lowest-priority follow-up
-  (Windows build/CI is tracked in #113).
+  windowed MCP read, prompt, and remote-Skill probes are recorded below; editing connection
+  entries or credential references is post-MVP (#149).
+- macOS 14+ Apple silicon is the local MVP target. Windows 11 x64 is post-MVP (#113) and is not
+  required for local macOS acceptance.
 - A configured provider endpoint and API key (for the configured-provider scenarios), or the
   development echo provider for UI-only checks. Use a test key; never paste a real key into
   screenshots, logs, or issue comments.
@@ -81,7 +86,9 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots (debug and packaged build) + host test |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
 
-## Evidence to record on #36
+## Evidence recorded for #36
+
+- **Status:** recorded and closed 2026-12-27; this is the local macOS MVP acceptance record.
 
 - Platform and app version, permission mode, and provider used (no API key).
 - Pass/fail for A0–A8, B1/B2, C1/C2, and E1; screenshots or captured error codes.
@@ -117,8 +124,8 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
     extent stated there.
 - Evidence captured locally: screenshots of the reply/Results/preview, workspace file content,
   conversation rows 45-47, and the audit records above. No API key is recorded.
-- This does not close #36; packaging, the remaining runnable rows, signed M1 evidence, and the
-  deferred UI slices remain open.
+- At the time, this did not close #36; packaging, the remaining runnable rows, signed M1 evidence,
+  and the deferred UI slices remained open.
 
 ## macOS local-secret and permission-mode probe - 2026-12-26 (partial)
 
@@ -144,7 +151,7 @@ This was a follow-up probe after removing OS Keychain access.
 - Evidence captured locally: screenshots of the setup card and empty-key validation, permission
   mode selection and restart, and the mode hints; `settings.json`, `provider.json` (no key), and
   `credentials.json` (0600) excerpts without secrets.
-- This does not close #36.
+- At the time, this did not close #36; later probes completed the local macOS acceptance.
 
 ## macOS first-run setup probe - 2026-12-26 (A0 pass)
 
@@ -251,8 +258,9 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   `permission_denied` and no `real-readonly.txt`.
 - **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
   thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
-- Remaining: MCP connection configuration and credential references, and notarization/stapling.
-  Temporary profiles from this probe were deleted.
+- Post-MVP follow-ups at the time of this probe: MCP connection configuration and credential
+  references. Notarization is not required for the local MVP. Temporary profiles from this probe
+  were deleted.
 
 ## macOS signed-package probe - 2026-12-26
 
@@ -269,9 +277,10 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   listed `cite`, **Inspect** loaded its body, an edit after discovery produced the stale-Skill
   error, and **Refresh** followed by **Inspect** loaded the updated body in the same window.
   The DMG SHA-256 is `b33b08aaa30b3055780d7c2470c6d243d2dceb1af0600d6b9fa76591bdc97584`.
-- **Open:** Gatekeeper reports `source=Unnotarized Developer ID`, and `stapler validate` reports
-  no ticket. Notarization credentials (`APPLE_ID`/`APPLE_PASSWORD`/`APPLE_TEAM_ID` or an App Store
-  Connect API key) are not configured, so the notarization and stapling step remains open.
+- **Not part of this MVP:** Gatekeeper reports `source=Unnotarized Developer ID`, and
+  `stapler validate` reports no ticket. Notarization credentials (`APPLE_ID`/`APPLE_PASSWORD`/
+  `APPLE_TEAM_ID` or an App Store Connect API key) are not configured. Notarization/stapling are
+  post-MVP and are not required for the local macOS MVP.
 
 ## macOS streaming output probe - 2026-12-27
 
@@ -285,7 +294,8 @@ profiles were deleted afterwards.
   Developer ID-signed `.app` with the same signing configuration. The rebuilt app's timestamp is
   2026-12-27 00:01:59; `codesign --verify --deep --strict` reports it valid and satisfying its
   Designated Requirement, `hdiutil verify` passes, and the DMG SHA-256 is
-  `d4adaced4858690872300e6b955453052d1081963c33182a3ffe2d5e6da51ad6`. Notarization/stapling
+  `d4adaced4858690872300e6b955453052d1081963c33182a3ffe2d5e6da51ad6`. Notarization/stapling were not
+required for the local MVP.
   remain open.
 - **Streaming text pass** - at roughly 0.6 seconds after sending a prompt for a multi-paragraph
   Chinese answer, the window showed a partial assistant draft with a caret while the working row
@@ -313,7 +323,8 @@ recorded in the repository or screenshots. The temporary profile was removed aft
   Developer ID-signed `.app`. The signed app's timestamp is 2026-12-27 04:06:50;
   `codesign --verify --deep --strict` reports it valid and satisfying its Designated
   Requirement, `hdiutil verify` passes, and the DMG SHA-256 is
-  `2ce28a48f6894dd42dcdb6caf3af0db13cfe9cc53d059dc85d888340a7d06949`. Notarization/stapling
+  `2ce28a48f6894dd42dcdb6caf3af0db13cfe9cc53d059dc85d888340a7d06949`. Notarization/stapling were not
+required for the local MVP.
   remain open.
 - **MCP drawer pass** - `mcp.json` configured one stdio server (`echo`). The **MCP** drawer
   listed it as Configured; **Connect** produced Ready with server name `soma-echo-mcp`, version
@@ -342,7 +353,8 @@ after the probe; no key or profile data is recorded here.
   configuration-error checks used a later signed `.app` timestamp 2026-12-27 09:23:29, with the
   same signing/verify results and DMG SHA-256
   `054d8df1ea02f7bd32d9caaa8f59d763673342d419c334a73950c7cbac725493`; it includes the
-  configuration-error and enable/disable/remove commits. Notarization/stapling remain open.
+  configuration-error and enable/disable/remove commits. Notarization/stapling were not required
+  for the local MVP.
 - **Connect pass** - `mcp.json` configured one stdio server (`echo`). Under **Workspace Write**,
   **Connect** produced Ready with the `echo` tool and the `doc://guide`, `doc://blob`, `summarize`,
   and remote Skill `notes` capabilities.
@@ -376,8 +388,8 @@ after the probe; no key or profile data is recorded here.
   placeholder-bearing catalog keys with empty arguments. Bootstrap now preserves the
   placeholder template for frontend formatting, which also fixes `ui.mcp.binary_item`. The final
   build above shows the rendered stats.
-- Remaining: MCP connection configuration and credential references, notarization, and the
-  remaining platform rows stay open.
+- Post-MVP follow-ups: MCP connection configuration and credential references. Notarization and
+  Windows are not required for the local macOS MVP.
 
 ## macOS automatic MCP read windowed probe - 2026-12-27
 
@@ -415,12 +427,14 @@ after the probe; no key or profile data is recorded here.
 
 ## Out of scope for this run
 
-- Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
+- Notarization/stapling and production distribution packaging (post-MVP); Windows platform checks
+  (#113, post-MVP).
 - Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, and MCP
   connection configuration and credential-reference UI (later slices; see
   [desktop UI direction](desktop-ui-rooms.md)).
 
 ## After the run
 
-Update this file's evidence table in the PR that closes the remaining #36 rows, then update
-`docs/m1-acceptance.md` platform rows together with #24's signed evidence.
+The local macOS acceptance rows are complete. #36 closed on 2026-12-27; M1, M2, and M3 milestone
+status is tracked in [milestone alignment](milestone-alignment.md). Post-MVP work is tracked
+there separately.
