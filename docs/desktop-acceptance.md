@@ -12,7 +12,7 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers.
 - MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, retry,
   enable/disable, remove, and lazily read advertised resources, prompts, and remote Skills. The
-  windowed automatic-approval/MCP read probe is recorded below; adding or editing server
+  windowed MCP read, prompt, and remote-Skill probes are recorded below; adding or editing server
   definitions or credentials remains deferred.
 - macOS 14+ Apple silicon is run first. Windows 11 x64 is the lowest-priority follow-up
   (Windows build/CI is tracked in #113).
@@ -73,6 +73,8 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | A4 | Results shelf | After a turn that used a tool (for example `memory_search`), open **Results**; select the item; close the preview with the button, backdrop, and Escape | Shelf lists real tool outcomes only; the preview shows tool, call id, outcome, summary, and raw body; no fabricated deliverables; focus returns to the trigger | Screenshot |
 | A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; no mode shows an approval card or OS prompt | Screenshot + `settings.json` excerpt |
 | A6 | Automatic external/MCP approval | Under **Workspace Write**, connect a configured stdio MCP server and read an advertised resource; inspect the server log and audit | The read returns with no Allow/Deny card, no OS presence prompt, and no session chip; the server receives `resources/read`; audit records policy, app-signed approval, grant, and execution; the composer re-enables | Screenshot + server log + audit query |
+| A7 | MCP prompt read | Under **Workspace Write**, connect a server advertising a prompt; submit JSON arguments and press **Get prompt** | Prompt messages render in the drawer with no approval card, OS presence prompt, or session chip; the server records `prompts/get`; audit records `mcp.read` policy/approval/grant events | Screenshot + server log + audit query |
+| A8 | MCP remote Skill/file read | Load an advertised remote Skill and read a listed Skill file | Version, instructions, and file text render in the drawer with no approval card or OS prompt; the server records `skills/get` and `skills/read`; audit records `mcp.read`; an unlisted path remains rejected by host validation | Screenshot + server log + audit query |
 | B1 | Memory retained across restart | Open **Memory**, save a fact, quit, relaunch, open **Memory**, and search for it | The saved item is present after restart and scoped to the current agent; **Inspect** shows memory ID, source, and updated time | Screenshots + memory search result |
 | B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
 | C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Results count includes the `load_skill` call | Screenshot + tool call record |
@@ -82,7 +84,7 @@ provider and are not substitutes for configured-provider acceptance evidence:
 ## Evidence to record on #36
 
 - Platform and app version, permission mode, and provider used (no API key).
-- Pass/fail for A0–A6, B1/B2, C1/C2, and E1; screenshots or captured error codes. The interactive approval rows D1–D3 and E2 were retired on 2026-12-27.
+- Pass/fail for A0–A8, B1/B2, C1/C2, and E1; screenshots or captured error codes. The interactive approval rows D1–D3 and E2 were retired on 2026-12-27.
 - Any deviation with the exact stable error code and whether the input was preserved.
 - Confirm the M1 policy/grant path is the one used (audit records exist for each L2 request).
 - The last browser-mock run is recorded in [desktop UI direction](desktop-ui-rooms.md); it is
@@ -417,8 +419,8 @@ is recorded here.
   placeholder-bearing catalog keys with empty arguments. Bootstrap now preserves the
   placeholder template for frontend formatting, which also fixes `ui.mcp.binary_item`. The final
   build above shows the rendered stats.
-- Remaining: windowed MCP prompt and remote Skill/file reads, MCP credentials and server
-  creation/editing, notarization, and the remaining platform rows stay open.
+- Remaining: MCP credentials and server creation/editing, notarization, and the remaining
+  platform rows stay open.
 
 ## macOS automatic MCP read windowed probe - 2026-12-27
 
@@ -436,6 +438,24 @@ is recorded here.
   `policy_decision`, `approval_outcome`, `grant_issued`, `grant_used`, and `mcp_capability` for
   `mcp.read` under the same request id. No approval UI command/event is registered in the built
   UI or Tauri command list.
+
+## macOS MCP prompt and remote-skill windowed probe - 2026-12-27
+
+- Host: macOS 15.5 (24F74), Apple silicon. Build: the same Developer ID-signed app at
+  2026-12-27 12:17:01 (DMG SHA-256
+  `d4231ff0f7acf4da80d6b99b0f3a3be22689d489886a6fc9e36b32b678cbdcee`).
+- Setup: a temporary clean HOME with the configured provider (not called in this probe),
+  Workspace Write mode, and `mcp.json` pointing at a stdio server advertising tools, resources,
+  prompts, and remote Skills. The temporary profile was removed after the probe.
+- **A7 prompt pass** - The drawer listed prompt `summarize`; **Get prompt** with `{}` arguments
+  sent `prompts/get` and rendered "Please summarize:". No approval card, OS presence prompt, or
+  session chip appeared.
+- **A8 remote Skill pass** - **Load skill** sent `skills/get` for `notes` version 1.0.0 and
+  rendered its instructions. **Read file** on `SKILL.md` and then `notes.txt` sent two
+  `skills/read` requests and rendered the returned file text. No approval UI appeared.
+- The server log recorded `prompts/get` once, `skills/get` once, and `skills/read` twice. The
+  audit recorded four `mcp.read` groups, each with `policy_decision`, `approval_outcome`,
+  `grant_issued`, `grant_used`, and `mcp_capability`.
 
 ## Out of scope for this run
 

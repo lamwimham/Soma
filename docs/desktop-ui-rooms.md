@@ -244,9 +244,9 @@ installed.
   was committed. It also caught and fixed bootstrap rendering of placeholder-bearing catalog keys
   (`ui.turn.stats.missing_argument`, also affecting `ui.mcp.binary_item`). See
   [desktop acceptance](desktop-acceptance.md).
-- A real windowed automatic-approval probe on the signed app connected a stdio MCP server,
-  pressed **Read**, and returned the resource text with no approval card, OS presence prompt, or
-  session chip; the server log and audit recorded the read. See
+- A real windowed automatic-approval probe on the signed app connected a stdio MCP server and
+  returned its resource, prompt, remote Skill, and remote Skill-file content with no approval
+  card, OS presence prompt, or session chip; the server log and audit recorded the reads. See
   [desktop acceptance](desktop-acceptance.md).
 - A temporary process-only browser mock for the MCP drawer exercised resource text and binary
   display, prompt JSON argument validation and message rendering, remote Skill and listed-file
@@ -254,7 +254,8 @@ installed.
   the generic MCP configuration-load error, and disable/enable plus two-step remove. The real
   windowed capability-read probe recorded before 2026-12-27 exercised the now-removed approval
   path; enable/disable/remove and the configuration-load error were also exercised on a later
-  signed build. Prompt and Skill/file read paths remain mock/unit-test verified.
+  signed build. The later automatic-approval probe covered prompt and remote Skill/file reads
+  as well.
 - Not yet verified on the real windowed host: notarization and the remaining platform
   acceptance rows. Interactive approval, session delegation, and locked-device rows were removed
   from the desktop on 2026-12-27.

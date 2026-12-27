@@ -33,7 +33,7 @@ remaining gaps before it can be declared complete.
 | MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
 | M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
 | Desktop real-model MCP invocation and automatic approval | `docs/desktop-acceptance.md`: a configured desktop `mcp.json` stdio server connected through the MCP drawer, the real provider invoked `mcp/echo/echo`, and MCP reads execute with automatic app-signed approval evidence and no approval card. Earlier interactive-approval/deny evidence is historical after the 2026-12-27 removal. |
-| Platform coverage before MVP completion | **Open**: signed desktop host evidence for macOS Apple silicon and Windows x64 is tracked by #24/#30/#36; desktop interactive approval and the Windows Hello adapter were removed on 2026-12-27. The B · Rooms Chat first slice under `ui/` covers conversation, first-run provider setup, automatic approval evidence, the three-mode **Permissions** selector, Results shelf, Memory, Skills, MCP drawers, and Stop/Retry. The windowed runbook (`docs/desktop-acceptance.md`) is partially executed: A0–A5, B1/B2, C1/C2, E1, streaming, the MCP stdio probe, an automatic MCP read, a windowed Stop/trajectory-stats probe, and signed-build enable/disable/remove plus configuration-error checks are recorded; notarization, remaining platform evidence, and Windows remain open. |
+| Platform coverage before MVP completion | **Open**: signed desktop host evidence for macOS Apple silicon and Windows x64 is tracked by #24/#30/#36; desktop interactive approval and the Windows Hello adapter were removed on 2026-12-27. The B · Rooms Chat first slice under `ui/` covers conversation, first-run provider setup, automatic approval evidence, the three-mode **Permissions** selector, Results shelf, Memory, Skills, MCP drawers, and Stop/Retry. The windowed runbook (`docs/desktop-acceptance.md`) is partially executed: A0–A8, B1/B2, C1/C2, E1, streaming, the MCP stdio probe, a windowed Stop/trajectory-stats probe, and signed-build enable/disable/remove plus configuration-error checks are recorded; notarization, remaining platform evidence, and Windows remain open. |
 
 ## Local verification
 
@@ -66,9 +66,10 @@ results must be recorded before the desktop MVP is declared complete).
    appends per-server `mcp.invoke` and `mcp.read` policy rules, and shows server state/catalog with
    Connect/Disconnect/Retry, Enable/Disable, and two-step Remove in the MCP drawer. The drawer
    can lazily read advertised resources, prompts (with JSON arguments), remote Skills, and listed
-   Skill files through host `mcp.read`; a windowed resource read allow/deny probe is recorded in
-   [desktop acceptance](desktop-acceptance.md), while prompt, remote Skill, and Skill-file reads
-   remain mock/unit-test verified. Malformed configuration is surfaced as a generic drawer error,
+   Skill files through host `mcp.read`; windowed resource, prompt, remote-Skill, and Skill-file
+   reads are recorded in [desktop acceptance](desktop-acceptance.md). The earlier interactive
+   allow/deny probes are historical after the 2026-12-27 approval removal. Malformed configuration
+   is surfaced as a generic drawer error,
    and enable/disable/remove persist by rewriting `mcp.json` before updating the runtime; these
    paths were exercised on the signed app. Server
    creation/editing, credential references and per-server environment, and event-driven refresh
@@ -76,9 +77,10 @@ results must be recorded before the desktop MVP is declared complete).
    #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect re-approval test).
 4. macOS manual acceptance is partially recorded in `docs/desktop-acceptance.md`; a local stdio
    MCP echo server was exercised with the real provider in debug and signed builds for tool
-   invocation; a windowed resource capability-read allow/deny probe and D3 device-confirmation
-   failure are now recorded. Prompt and Skill-file reads remain mock/unit-test verified, and a
-   real third-party MCP server has not been exercised yet.
+   invocation, and a windowed automatic-approval probe recorded resource, prompt, remote-Skill,
+   and listed-file reads. The earlier allow/deny and D3 device-confirmation probes are historical
+   after the 2026-12-27 approval removal. A real third-party MCP server has not been exercised
+   yet.
 
 Contract-level M3 implementation is covered by the test suites above; #41 remains open until the
 platform, desktop UI acceptance evidence and remaining MCP IPC gates are closed and the manual
