@@ -16,12 +16,11 @@ remaining gaps before it can be declared complete.
   on-demand loading, listed-path and digest validation, cache invalidation on reconnect/credential
   change, `mcp_capability` audit reference events carrying server origin/version without URLs,
   headers or content.
-- Desktop approval for approval-gated L2 actions: platform confirmation on macOS with
-  local 0600 file-backed HMAC challenge signing; other platforms fail closed until a native
-  adapter exists. The app-bar **Permissions** mode modeled on DeepSeek Harness controls the
-  remaining L2 actions: **Read Only** and **Workspace Write** prompt, while **Full Access**
-  auto-approves without a card or OS presence; user-initiated model sends are always
-  auto-approved. Evidence for signing/platform checks is tracked with #24/#30/#36.
+- Desktop approval for policy-gated L2 actions: `AutoApprover` in `src-tauri/src/approval.rs`
+  issues and verifies app-key approval evidence automatically for model sends, external tools,
+  and MCP calls/reads. There is no approval card, session delegation, or OS presence prompt.
+  The app-bar **Permissions** mode controls workspace writes only: **Read Only** refuses them;
+  **Workspace Write** (default) and the retained **Full Access** compatibility mode allow them.
 
 ## Acceptance evidence
 
@@ -33,8 +32,8 @@ remaining gaps before it can be declared complete.
 | Interrupted external call has an explicit unknown outcome on restart; unresolved requests await explicit resolution | `crates/host/tests/desktop_host.rs` restart/retry and dispatch tests; `crates/infra/tests/` attempt recovery suites; desktop IPC `dispatches` / `resolve_dispatch` (crates/host dispatches/resolve tests, src-tauri commands). |
 | MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
 | M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
-| Desktop real-model MCP invocation and windowed approval | `docs/desktop-acceptance.md` MCP probe: a configured desktop `mcp.json` stdio server connected through the MCP drawer, the real provider invoked `mcp/echo/echo` (Full Access and Workspace Write), and Deny produced `permission_denied` without dispatch. |
-| Platform coverage before MVP completion | **Open**: signed desktop host and approval mechanism evidence for macOS Apple silicon and Windows x64 are tracked by #24/#30/#36; the Windows Hello adapter is not implemented (non-macOS fails closed). The B · Rooms Chat first slice of the desktop UI (#115) now exists under `ui/` and covers conversation, first-run provider setup, approval-gated L2 inline approval with the three-mode **Permissions** selector, Results shelf, Memory, Skills, and MCP drawers, and Stop/Retry. The windowed runbook (`docs/desktop-acceptance.md`) is partially executed: A0–A5, B1/B2, C1/C2, E1, D1, D3, streaming, the MCP stdio probe, a windowed MCP resource-read probe, a windowed Stop/trajectory-stats probe, and signed-build enable/disable/remove plus configuration-error checks are recorded; D2/E2, notarization, M1 platform evidence, and Windows remain open. |
+| Desktop real-model MCP invocation and automatic approval | `docs/desktop-acceptance.md`: a configured desktop `mcp.json` stdio server connected through the MCP drawer, the real provider invoked `mcp/echo/echo`, and MCP reads execute with automatic app-signed approval evidence and no approval card. Earlier interactive-approval/deny evidence is historical after the 2026-12-27 removal. |
+| Platform coverage before MVP completion | **Open**: signed desktop host evidence for macOS Apple silicon and Windows x64 is tracked by #24/#30/#36; desktop interactive approval and the Windows Hello adapter were removed on 2026-12-27. The B · Rooms Chat first slice under `ui/` covers conversation, first-run provider setup, automatic approval evidence, the three-mode **Permissions** selector, Results shelf, Memory, Skills, MCP drawers, and Stop/Retry. The windowed runbook (`docs/desktop-acceptance.md`) is partially executed: A0–A5, B1/B2, C1/C2, E1, streaming, the MCP stdio probe, an automatic MCP read, a windowed Stop/trajectory-stats probe, and signed-build enable/disable/remove plus configuration-error checks are recorded; notarization, remaining platform evidence, and Windows remain open. |
 
 ## Local verification
 
@@ -54,12 +53,12 @@ results must be recorded before the desktop MVP is declared complete).
 
 1. Platform evidence and distribution-ready desktop builds for macOS Apple silicon and
    Windows x64 (#24/#30/#36/#113). macOS has a local Developer ID-signed app with hardened
-   runtime and the Wasm JIT entitlement; notarization/stapling, M1 platform approval evidence,
-   and Windows x64 build/CI plus the Windows approval adapter remain open.
+   runtime and the Wasm JIT entitlement; notarization/stapling and Windows x64 build/CI remain
+   open. Desktop interactive approval/OS-presence evidence was removed on 2026-12-27.
 2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
-   first-run provider setup, external-L2 approval card + session chip with the **Permissions**
-   selector, Results shelf, Memory, Skills, and MCP drawers, and Stop/Retry over the real Tauri
-   IPC. A separate activity timeline and the remaining MCP credentials and server-creation/editing
+   first-run provider setup, automatic approval evidence, the **Permissions** selector, Results
+   shelf, Memory, Skills, and MCP drawers, and Stop/Retry over the real Tauri IPC. A separate
+   activity timeline and the remaining MCP credentials and server-creation/editing
    UI (#112) remain open follow-ups, as do the remaining windowed acceptance
    evidence and the deferred Voice room, deliverables, router/worker sessions, compact window,
    and additional locales recorded in [desktop UI direction](desktop-ui-rooms.md).

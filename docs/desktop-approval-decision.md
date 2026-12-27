@@ -1,9 +1,17 @@
 # Desktop approval mechanism decision
 
-- Status: **Proposed** (the mechanism is selected; signed platform evidence is pending)
+- Status: **Superseded for desktop interactive approval (2026-12-27)**; the challenge, binding,
+  grant, and audit contract below remains in use
 - Date: 2026-12-20
 - Scope: M1 trusted L2 approval on macOS 14+ Apple silicon and Windows 11 x64
 - Related: [Desktop security decisions](desktop-security.md), [#24](https://github.com/lamwimham/Soma/issues/24), [#30](https://github.com/lamwimham/Soma/issues/30), [#36](https://github.com/lamwimham/Soma/issues/36)
+
+> **Current status (2026-12-27):** The desktop shell no longer shows approval cards, approval
+> sessions, or macOS LocalAuthentication/Windows Hello presence prompts. `AutoApprover` issues
+> app-signed evidence automatically for every policy-gated L2 action. `SOMA_APPROVAL_MODE`, the
+> approval UI commands/events, and the platform presence adapters were removed. The OS-presence
+> and interactive-mode sections below describe a retired design and are not current desktop
+> behavior. See [desktop approval experience](desktop-approval-ux.md).
 
 This record names the approval mechanism, its prerequisites, and the plan to validate it locally
 before the final signed verification. It does not claim platform support: only evidence from the
@@ -60,14 +68,15 @@ modes selected by `SOMA_APPROVAL_MODE`:
 | `session:<seconds>` | First confirmation delegates the same action scope (action, destination, data scope) for up to 86400 seconds; restart or expiry clears it | Opt-in convenience |
 | `auto` | No platform verification; development only and logged as such | Local debugging |
 
-User-initiated model sends are auto-approved by the desktop `ApprovalRouter` with app-key
-evidence and do not consult these modes. The app-bar **Permissions** mode (modeled on DeepSeek
+Historically, user-initiated model sends were auto-approved by the desktop `ApprovalRouter` with
+app-key evidence and did not consult these modes. The app-bar **Permissions** mode (modeled on DeepSeek
 Harness) controls the remaining L2 actions: **Read Only** and **Workspace Write** (default) use
 the approval modes above, while **Full Access** auto-approves them with app-key evidence.
 **Read Only** additionally blocks workspace file writes. Every path still runs challenge
 binding, policy evaluation, single-use grant issuance, and audit; session delegation only
-replaces repeated user verification for the same scope. The session cache is in memory, per
-process, and is cleared on restart.
+replaced repeated user verification for the same scope. The session cache was in memory, per
+process, and cleared on restart. As of 2026-12-27, the desktop `AutoApprover` replaces this
+router and removes approval modes, session delegation, cards, and OS presence prompts.
 
 ## Platform prerequisites and limitations
 

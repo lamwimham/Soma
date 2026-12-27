@@ -61,7 +61,7 @@ Ship a desktop Agent that can retain and retrieve local memory and use first-cla
 - Discover project and user `SKILL.md` sources, validate metadata and paths, expose Skill summaries, and load instructions on demand through a built-in Skill capability. Skills do not load executable code or create permissions.
 - Add bounded structured model tool calls for built-in `memory_search` and `load_skill` capabilities, so the Agent can select a relevant Skill and use memory in a conversation.
 - Add the first model provider adapter and store its credentials through the M1 credential boundary using the desktop local credential file.
-- Provide a conversation-first desktop UI (selected B · Rooms direction; the first Chat slice lives under `ui/`): first-run provider setup, three DeepSeek Harness-style permission modes (**Read Only** / **Workspace Write** / **Full Access**), real tool results in a Results shelf, Memory, Skills, and MCP drawers (state/catalog, connect/disconnect/enable/disable/remove over `mcp.json`, lazy `mcp.read` capability reads, and a generic configuration-load error), and a clear offline path when the configured provider is unreachable. User-initiated model sends do not require an approval card or OS presence check. A separate activity timeline and the remaining MCP credentials and server-creation/editing UI follow in the remaining UI slices; the Voice room, deliverables, and router/worker sessions are recorded as post-MVP milestones in [desktop UI direction](desktop-ui-rooms.md).
+- Provide a conversation-first desktop UI (selected B · Rooms direction; the first Chat slice lives under `ui/`): first-run provider setup, three DeepSeek Harness-style permission modes (**Read Only** / **Workspace Write** / **Full Access**), real tool results in a Results shelf, Memory, Skills, and MCP drawers (state/catalog, connect/disconnect/enable/disable/remove over `mcp.json`, lazy `mcp.read` capability reads, and a generic configuration-load error), and a clear offline path when the configured provider is unreachable. All desktop L2 actions use automatic app-signed approval evidence with no approval card or OS presence check. A separate activity timeline and the remaining MCP credentials and server-creation/editing UI follow in the remaining UI slices; the Voice room, deliverables, and router/worker sessions are recorded as post-MVP milestones in [desktop UI direction](desktop-ui-rooms.md).
 - Treat data localization, context minimization, and redaction for cloud model sends as a separate follow-up topic: [data localization and redaction](backlog/data-localization-and-redaction.md).
 - Ship a catalog-backed English desktop UI. Resolve locale from the user's preference, then the platform, then English. Localize presentation of errors, accessibility labels, dates, and numbers. Keep storage, IPC codes, and action identifiers stable.
 
@@ -84,7 +84,7 @@ Extend the bounded M2 tool loop to external tools that operate within host-enfor
 - Validate plugin identity, version, runtime, artifact digest, and requested capabilities at installation and execution.
 - Run Wasm with network, filesystem, and process access denied by default. Expose narrow host calls with per-action authorization and CPU, memory, time, and invocation limits.
 - Add a configured MCP client and connection state lifecycle. Discover tools under stable server namespaces and route each call through the M1 authorization gateway. Expose MCP resources, prompts, and Skills only when the connected server advertises them, with server origin and content version retained.
-- Implement one low-risk tool workflow and one external action that requires approval. Render approval and result messages from the catalog with structured action details.
+- Implement one low-risk tool workflow and one external action with automatic app-signed approval evidence. Render result messages and errors from the catalog with structured action details.
 - Limit in-process native loading to built-in or explicitly trusted code pending a process isolation design.
 
 **Exit criteria**
@@ -92,7 +92,7 @@ Extend the bounded M2 tool loop to external tools that operate within host-enfor
 - Unauthorized Wasm modules cannot access the network, filesystem, processes, credentials, or audit storage.
 - A model-selected external tool call returns one correlated result through the M1 security gateway. Denied, changed-scope, timed-out, and stale catalog calls do not cause unauthorized effects.
 - An MCP server's available capabilities are separately cataloged with server origin and lifecycle state. Optional MCP Skills remain content, not executable authority.
-- Approval binds the exact action and plugin artifact digest. Changing the locale preserves the action details shown to the user and the approval binding.
+- Approval binds the exact action and plugin artifact digest. Changing the locale preserves structured action details and the approval binding.
 - Plugin crashes, timeouts, and host restarts leave tasks and grants consistent.
 
 ### M4. Device identity and synchronization

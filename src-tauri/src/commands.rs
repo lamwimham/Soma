@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
-use crate::approval::ApprovalChoice;
 use crate::desktop::{ActiveTurn, AppState, ProviderInput, ProviderStatus};
 
 const UI_KEYS: &[&str] = &[
@@ -132,9 +131,6 @@ const UI_KEYS: &[&str] = &[
     "error.credential_unavailable",
     "error.storage_unavailable",
     "error.policy_denied",
-    "error.approval_required",
-    "error.approval_rejected",
-    "error.approval_expired",
     "error.changed_scope",
     "error.stale_policy",
     "error.timeout",
@@ -152,9 +148,6 @@ const UI_KEYS: &[&str] = &[
     "error.setup_required",
     "error.interrupted",
     "action.stop",
-    "data_scope.public",
-    "data_scope.agent_private",
-    "data_scope.sensitive",
     "ui.setup.aside_eyebrow",
     "ui.setup.aside_title",
     "ui.setup.aside_body",
@@ -187,7 +180,6 @@ const UI_KEYS: &[&str] = &[
     "ui.turn.stopped",
     "ui.turn.stopping",
     "ui.turn.stats",
-    "ui.turn.not_run",
     "ui.error.retry_hint",
     "ui.provider.development",
     "ui.provider.unconfigured",
@@ -207,33 +199,6 @@ const UI_KEYS: &[&str] = &[
     "ui.results.body",
     "ui.results.close",
     "ui.results.view",
-    "ui.approval.kicker",
-    "ui.approval.generic_title",
-    "ui.approval.local_destination",
-    "ui.approval.action",
-    "ui.approval.destination",
-    "ui.approval.scope",
-    "ui.approval.plugin",
-    "ui.approval.artifact",
-    "ui.approval.note",
-    "ui.approval.allow_once",
-    "ui.approval.allow_session",
-    "ui.approval.deny",
-    "ui.approval.details_summary",
-    "ui.approval.waiting",
-    "ui.approval.approved_once",
-    "ui.approval.approved_session",
-    "ui.approval.denied_title",
-    "ui.approval.denied_body",
-    "ui.approval.device_failed_title",
-    "ui.approval.device_failed_body",
-    "ui.approval.expired_title",
-    "ui.approval.expired_body",
-    "ui.approval.try_again",
-    "ui.approval.allowed_once",
-    "ui.approval.allowed_session",
-    "ui.approval.session_chip",
-    "ui.approval.session_revoke",
     "a11y.message_input",
     "a11y.message_list",
     "a11y.send",
@@ -242,7 +207,6 @@ const UI_KEYS: &[&str] = &[
     "a11y.provider",
     "a11y.close",
     "a11y.setup",
-    "a11y.approval",
     "a11y.result_preview",
     "a11y.stop",
     "a11y.memory",
@@ -931,46 +895,6 @@ pub async fn use_development_provider(state: State<'_, AppState>) -> Result<Boot
     Ok(bootstrap_view(&state))
 }
 
-fn approval_choice(decision: &str) -> Option<ApprovalChoice> {
-    match decision.trim() {
-        "deny" => Some(ApprovalChoice::Deny),
-        "once" => Some(ApprovalChoice::Once),
-        "session" => Some(ApprovalChoice::Session),
-        _ => None,
-    }
-}
-
-/// 界面把用户选择的审批范围送回等待中的审批；随后才进行系统在场确认。
-#[tauri::command(rename_all = "snake_case")]
-pub fn respond_approval(
-    state: State<'_, AppState>,
-    request_id: String,
-    decision: String,
-) -> Result<(), UiError> {
-    let choice = approval_choice(&decision).ok_or_else(|| invalid_input(&state))?;
-    if request_id.trim().is_empty() || !state.approvals.resolve(request_id.trim(), choice) {
-        return Err(UiError {
-            code: "approval_expired".to_owned(),
-            message: state.translator.translate("error.approval_expired", &[]),
-        });
-    }
-    Ok(())
-}
-
-/// 返回当前仍在有效期的会话审批到期时间（RFC 3339）；未开启时为 None。
-#[tauri::command]
-pub fn approval_session(state: State<'_, AppState>) -> Option<String> {
-    state
-        .approval_session_until()
-        .map(|until| until.to_rfc3339())
-}
-
-/// 撤销当前宿主内存中的会话审批；之后相同动作需要重新审批。
-#[tauri::command]
-pub fn revoke_approval_session(state: State<'_, AppState>) {
-    state.revoke_approval_session();
-}
-
 fn parse_memory_id(state: &AppState, value: &str) -> Result<MemoryId, UiError> {
     Uuid::parse_str(value)
         .map(MemoryId::from)
@@ -1396,15 +1320,6 @@ mod tests {
             ),
             "File written: notes/todo.txt"
         );
-    }
-
-    #[test]
-    fn parses_only_known_approval_decisions() {
-        assert_eq!(approval_choice("deny"), Some(ApprovalChoice::Deny));
-        assert_eq!(approval_choice("once"), Some(ApprovalChoice::Once));
-        assert_eq!(approval_choice("session"), Some(ApprovalChoice::Session));
-        assert_eq!(approval_choice(" allow "), None);
-        assert_eq!(approval_choice(""), None);
     }
 
     #[test]

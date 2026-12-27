@@ -8,26 +8,23 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
 
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
   [desktop UI direction](desktop-ui-rooms.md)). The shell supports the first-run setup card,
-  chat, the three-mode **Permissions** selector, inline approval for approval-gated L2 actions,
-  Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers, and the session approval chip.
+  chat, the three-mode **Permissions** selector, automatic app-signed approval evidence,
+  Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers.
 - MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, retry,
   enable/disable, remove, and lazily read advertised resources, prompts, and remote Skills. The
-  windowed `mcp.read` probe is recorded below; adding or editing server definitions or
-  credentials, and the D2/E2 session-delegation rows below, remain deferred.
-- macOS 14+ Apple silicon with Touch ID (or device password fallback) is run first. Windows 11 x64
-  is the lowest-priority follow-up (Windows build/CI is tracked in #113; non-macOS approval
-  currently fails closed).
+  windowed automatic-approval/MCP read probe is recorded below; adding or editing server
+  definitions or credentials remains deferred.
+- macOS 14+ Apple silicon is run first. Windows 11 x64 is the lowest-priority follow-up
+  (Windows build/CI is tracked in #113).
 - A configured provider endpoint and API key (for the configured-provider scenarios), or the
   development echo provider for UI-only checks. Use a test key; never paste a real key into
   screenshots, logs, or issue comments.
-- Approval mode `prompt` for the per-card approval rows (Deny, Allow once, Allow for 5 min),
-  or `session:900` for the session-mode rows. `auto` is a development mode and must be excluded
-  from acceptance evidence. Model sends do not prompt; approval-gated L2 actions other than
-  model sends use the interactive flow in **Read Only** and **Workspace Write**, and auto-approve
-  in **Full Access**.
+- There is no approval mode, card, session chip, or OS presence prompt. Model sends, external
+  tools, and MCP actions receive app-signed approval evidence automatically after policy checks.
+  `SOMA_APPROVAL_MODE` and the interactive approval commands/events were removed on 2026-12-27.
 - The app-bar **Permissions** selector defaults to **Workspace Write** and offers **Read Only**,
-  **Workspace Write**, and **Full Access**. The mode is stored in `settings.json` as
-  `permission_mode`; **Full Access** removes approval prompts.
+  **Workspace Write**, and the retained **Full Access** compatibility choice. The mode is stored
+  in `settings.json` as `permission_mode`; modes only affect workspace file writes now.
 - Use a throwaway app-data directory when possible, or back up/remove `provider.json`,
   `credentials.json`, `approval-signing-key`, and `settings.json` before testing first run.
   Record the platform, app version, and permission mode.
@@ -46,12 +43,9 @@ SOMA_MODEL_API_KEY=sk-<test-key> \
 cargo run --manifest-path src-tauri/Cargo.toml
 ```
 
-Model sends do not prompt for approval in any mode. In **Read Only** and **Workspace Write**,
-approval-gated L2 actions other than model sends use the interactive card; with `prompt` the
-first of those asks for platform verification, and session mode delegates the same scope for
-the configured TTL. In **Full Access** those actions auto-approve through the app-key path. The
-Chat slice currently has no external tool configured, so these interactions are exercised by
-the external-tool tests and deferred runbook rows below.
+Model sends, external tools, and MCP reads execute with automatic app-signed approval evidence
+in every permission mode. There is no approval card or OS presence prompt to exercise; the
+external-tool and MCP rows below verify the direct path.
 
 ### Development echo-provider controls
 
@@ -77,29 +71,29 @@ provider and are not substitutes for configured-provider acceptance evidence:
 | A2 | Provider unavailable and retry | Use an invalid endpoint or disconnect the network; send a prompt; restore connectivity and press **Retry** | Inline error card with stable code; input remains in the conversation; Retry resumes without duplicating the user message; a successful retry renders the reply | Screenshot |
 | A3 | Stop/cancel | Send a prompt and press **Stop** while the streaming draft or working row is visible | "Stopped. Nothing was sent." note plus trajectory stats (`Rounds`, `Tool calls`, `Time`); no reply; the composer re-enables; the next send works | Screenshot |
 | A4 | Results shelf | After a turn that used a tool (for example `memory_search`), open **Results**; select the item; close the preview with the button, backdrop, and Escape | Shelf lists real tool outcomes only; the preview shows tool, call id, outcome, summary, and raw body; no fabricated deliverables; focus returns to the trigger | Screenshot |
-| A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; **Full Access** shows no approval card | Screenshot + `settings.json` excerpt |
+| A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; no mode shows an approval card or OS prompt | Screenshot + `settings.json` excerpt |
+| A6 | Automatic external/MCP approval | Under **Workspace Write**, connect a configured stdio MCP server and read an advertised resource; inspect the server log and audit | The read returns with no Allow/Deny card, no OS presence prompt, and no session chip; the server receives `resources/read`; audit records policy, app-signed approval, grant, and execution; the composer re-enables | Screenshot + server log + audit query |
 | B1 | Memory retained across restart | Open **Memory**, save a fact, quit, relaunch, open **Memory**, and search for it | The saved item is present after restart and scoped to the current agent; **Inspect** shows memory ID, source, and updated time | Screenshots + memory search result |
 | B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
 | C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Results count includes the `load_skill` call | Screenshot + tool call record |
 | C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots (debug and packaged build) + host test |
-| D3 | External device verification failure | Under **Workspace Write**, request an external `mcp.read`; approve once and let the OS device-confirmation prompt fail | The card reports "Not run — device confirmation failed"; no grant, approval outcome, or execution follows; the MCP server receives no read | Signed app + OS prompt capture + server call log + audit query |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
-
-Rows still awaiting manual OS-presence checks (D2/E2):
-
-| # | Scenario | Why deferred |
-| --- | --- | --- |
-| D2 | External approval once/session chip | Requires a successful OS device verification to create a session delegation; not run in this probe |
-| E2 | External session expiry/revoke | Requires a successful session delegation; not run in this probe |
 
 ## Evidence to record on #36
 
 - Platform and app version, permission mode, and provider used (no API key).
-- Pass/fail for A0–E2 and the deferred rows; screenshots or captured error codes.
+- Pass/fail for A0–A6, B1/B2, C1/C2, and E1; screenshots or captured error codes. The interactive approval rows D1–D3 and E2 were retired on 2026-12-27.
 - Any deviation with the exact stable error code and whether the input was preserved.
 - Confirm the M1 policy/grant path is the one used (audit records exist for each L2 request).
 - The last browser-mock run is recorded in [desktop UI direction](desktop-ui-rooms.md); it is
   not windowed acceptance evidence.
+
+> **Retired approval rows (2026-12-27):** The desktop now receives app-signed approval evidence
+> automatically for every policy-gated L2 action. Approval cards, Allow/Deny choices, session
+> chips, macOS LocalAuthentication/Windows Hello prompts, and the former D1–D3/E2 interactive
+> approval rows were removed. Evidence sections below that mention those UI elements are
+> historical records of earlier builds, not current runbook expectations. The automatic approval
+> path is covered by A6 and the agent-loop/Tauri tests.
 
 ## macOS windowed run - 2026-12-26 (partial)
 
@@ -423,15 +417,29 @@ is recorded here.
   placeholder-bearing catalog keys with empty arguments. Bootstrap now preserves the
   placeholder template for frontend formatting, which also fixes `ui.mcp.binary_item`. The final
   build above shows the rendered stats.
-- Remaining: D2/E2 session delegation and expiry/revoke, windowed MCP prompt and remote
-  Skill/file reads, MCP credentials and server creation/editing, notarization, and the remaining
-  platform rows stay open.
+- Remaining: windowed MCP prompt and remote Skill/file reads, MCP credentials and server
+  creation/editing, notarization, and the remaining platform rows stay open.
+
+## macOS automatic MCP read windowed probe - 2026-12-27
+
+- Host: macOS 15.5 (24F74), Apple silicon. Build: Developer ID-signed app at
+  2026-12-27 12:17:01; `codesign --verify --deep --strict` passed, `hdiutil verify` passed,
+  DMG SHA-256 `d4231ff0f7acf4da80d6b99b0f3a3be22689d489886a6fc9e36b32b678cbdcee`. This build
+  removes the desktop approval-card, session, and OS-presence paths.
+- Setup: a temporary clean HOME with the configured `deepseek-chat` provider (not called in
+  this probe), Workspace Write mode, and `mcp.json` pointing at a stdio echo server. The
+  temporary profile was removed after the probe.
+- **A6 pass** - The MCP drawer connected `echo` as `soma-echo-mcp` version 0.1.0 with the `echo`
+  tool and `doc://guide` resource. Pressing **Read** returned "Hello from the MCP resource."
+  with no Allow/Deny card, no LocalAuthentication prompt, and no session chip; the composer
+  re-enabled. The server log recorded `resources/read` for `doc://guide`. The audit recorded
+  `policy_decision`, `approval_outcome`, `grant_issued`, `grant_used`, and `mcp_capability` for
+  `mcp.read` under the same request id. No approval UI command/event is registered in the built
+  UI or Tauri command list.
 
 ## Out of scope for this run
 
 - Production notarized packaging (M2) and the M1 locally signed platform checks (#24).
-- Windows Hello approval evidence (a Windows x64 machine is required).
-- `SOMA_APPROVAL_MODE=auto` (development only).
 - Voice room, deliverables/artifacts, router/worker sessions, compact/separate window, and MCP
   credentials and server-creation/editing UI (later slices; see
   [desktop UI direction](desktop-ui-rooms.md)).

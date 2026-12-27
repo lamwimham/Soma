@@ -2,8 +2,8 @@
 
 This page records the M1 security-kernel acceptance evidence and the remaining gaps. It is the
 working record for [#30](https://github.com/lamwimham/Soma/issues/30). The implementation issues
-(#27, #28, #29) and their contract tests are complete; the platform-evidence rows stay open
-until [#24](https://github.com/lamwimham/Soma/issues/24) runs on signed macOS and Windows hosts.
+(#27, #28, #29) and their contract tests are complete. The desktop's OS-presence approval rows
+were retired on 2026-12-27; the kernel challenge, grant, credential, and audit contracts remain.
 macOS now has a local Developer ID-signed build with hardened runtime; notarization and Windows
 signed-host evidence remain M2/acceptance work. **The M1 milestone is not complete until the
 pending rows below have evidence.**
@@ -14,9 +14,10 @@ pending rows below have evidence.**
   `AgentAuthorizer` port, the credential boundary, the grant store, and the local audit log.
 - External effects, model transports, and platform approval are fakes in the local suite; real
   provider, credential, and OS-backed verification evidence is called out separately.
-- Since 2026-12-24, user-initiated model sends are auto-approved by the desktop without an
-  approval card or OS presence check; the approval evidence rows below apply to approval-gated
-  external L2 actions. See [desktop approval experience](desktop-approval-ux.md).
+- Since 2026-12-27, all desktop L2 actions — model sends, external tools, and MCP calls/reads —
+  receive app-signed approval evidence automatically without an approval card, session choice,
+  or OS presence check. The matrix below covers the kernel evidence contract; see
+  [desktop approval experience](desktop-approval-ux.md) for the current desktop behavior.
 - The matrix maps roadmap M1 deliverables and exit criteria to tests, documents, and CI runs.
 
 ## Implementation evidence
@@ -30,7 +31,7 @@ pending rows below have evidence.**
 | 5 | One authorization path for sensitive execution, including audit evidence before L2 side effects | `crates/host/src/lib.rs` (`authorize_action`); `crates/host/tests/desktop_host.rs`; `crates/core/tests/policy_contract.rs`, `crates/infra/tests/grant_store.rs`, `crates/infra/tests/audit_log.rs`; `crates/app/src/authorization.rs` (loop port) | Implemented: the host authorizes tools and model transport through one shared function, writes decision/approval/grant/execution-outcome audit for both, and treats the loop model check as a deliberate non-decision precheck. The unused app gateway was retired in the architecture review |
 | 6 | Append-only local audit events with integrity checking and documented guarantees | `crates/core/src/audit.rs`; `crates/infra/src/audit.rs`; `crates/infra/tests/audit_log.rs`; [audit log contract](audit-log.md) | Implemented and test-verified |
 | 7 | Audit retention, removal, and scoped export decisions and behavior | [audit retention decision](audit-retention.md); `crates/app/src/audit_maintenance.rs`; `crates/infra/tests/audit_lifecycle.rs` | Implemented and test-verified |
-| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `authorize_action` approval step in `crates/host/src/lib.rs`; desktop `PlatformApprover` with prompt/session/auto modes and app-key signing (macOS LocalAuthentication); host approval tests | Contract complete and macOS adapter compile-verified; signed platform evidence pending |
+| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `authorize_action` approval step in `crates/host/src/lib.rs`; desktop `AutoApprover` with app-key signing; host approval tests | Contract complete; the desktop uses automatic app-signed evidence and no longer wires an OS presence adapter |
 
 ## Business acceptance scenarios
 
@@ -81,10 +82,9 @@ signing prerequisites, and the planned local-then-signed verification order.
 
 ## Evidence that stays open
 
-- OS-backed user verification, cancellation, locked-device behavior, and changed-challenge
-  rejection on both launch platforms (#24).
-- The desktop composition root wiring the gateway with real platform verification, the provider
-  adapter, and the credential vault (#36).
+- The desktop composition root's remaining provider and credential-vault evidence (#36). Desktop
+  automatic approval evidence is covered by the Tauri approval tests; OS-backed user verification
+  and interactive cancellation is no longer a desktop surface.
 - Localized security prompts and tool results that preserve structured action details (M3).
 - Wasm/MCP external effects through the same gateway (M3).
 
@@ -106,8 +106,8 @@ and [#58](https://github.com/lamwimham/Soma/pull/58) all passed both checks befo
 
 ## Completion rule
 
-M1 can be marked complete only after the platform rows have signed evidence and this matrix is
-updated with that evidence. Until then the implementation work is complete but the milestone stays
-open.
+M1 can be marked complete only after the remaining rows in this matrix have evidence. Desktop
+interactive approval was removed on 2026-12-27, so OS user-verification rows are no longer part
+of that requirement.
 
 M3 acceptance tracking and current gaps are recorded in [M3 acceptance](m3-acceptance.md).

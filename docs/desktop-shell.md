@@ -21,19 +21,18 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 - `send_message` / `retry_turn` run one bounded turn and return the committed timeline, a
   stable error code when the turn fails, and trajectory stats (`model_rounds`, `tool_calls`,
   `duration_ms`) for completed or stopped turns. `cancel_turn` returns whether it signalled the
-  active turn and cancels its token; a pending approval is dropped and fails closed. Active-turn
-  state is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer
-  turn and a dropped command future still releases the handle.
+  active turn and cancels its token; the in-flight provider future is dropped. Active-turn state
+  is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer turn
+  and a dropped command future still releases the handle.
 - `history` returns committed messages and their tool-call summaries/bodies for the current
   conversation; the UI renders the thread and the Results shelf from it.
 - `configure_provider` validates and stores first-run model configuration; see
   [Provider configuration](#provider-configuration). `use_development_provider` switches the
   current process to the local echo provider without overwriting saved configuration.
-- `respond_approval`, `approval_session`, and `revoke_approval_session` connect the inline
-  approval card and session chip to the host approval path; see [Approval](#approval).
 - `set_permission_mode` persists the **Permissions** choice (`read_only`, `workspace_write`, or
-  `full_access`) in `settings.json` and clears active approval sessions; it is rejected while a
-  turn is active. The app-bar selector reads the initial value from `bootstrap`.
+  `full_access`) in `settings.json`; it is rejected while a turn is active. The app-bar selector
+  reads the initial value from `bootstrap`. It does not manage approval sessions because the
+  desktop has none.
 - `memory_search`, `memory_capture`, `memory_inspect`, and `memory_delete` back the **Memory**
   drawer (search, save, inspect, delete). `list_skills`, `refresh_skills`, and `skill_content`
   back the **Skills** drawer (discovery, refresh, on-demand inspection). `mcp_servers`,
@@ -50,8 +49,8 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 ## UI direction
 
 The selected direction is **B · Rooms**: a calm, conversation-first shell with warm paper
-surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, editorial inline
-approval cards, and a split first-run setup card. The Chat room is the only room in this slice;
+surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, and a split
+first-run setup card. The Chat room is the only room in this slice;
 the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
 router/worker sessions, a compact/separate window, and MCP credentials and server-creation/editing
 UI are deliberately out of this slice. See
@@ -62,7 +61,7 @@ UI are deliberately out of this slice. See
 The UI renders only catalog output and structured values. Tool outcome summaries are rendered
 from catalog keys (memory match count, loaded Skill id, or a stable error code); the raw
 structured result stays in the result preview. Error messages carry a stable code and a
-translated message; action identities and approval facts stay locale-independent. Timestamps
+translated message; action identities and structured facts stay locale-independent. Timestamps
 are stored in UTC and rendered at the presentation boundary when shown. Model output, tool
 bodies, and user text are inserted as text, never as HTML; fixed icon markup is the only HTML
 source in the script.
@@ -95,90 +94,43 @@ provider and endpoint. A changed provider/endpoint derives a new local credentia
 old entry is not deleted automatically. Legacy OS keychain entries are not read or migrated;
 an existing provider without a local credential requires the API key to be entered again.
 
-## Approval
+## Automatic approval
 
-### Scope
+The desktop issues app-signed approval evidence for every policy-gated L2 action through
+`AutoApprover` in `src-tauri/src/approval.rs`. This includes user-initiated `model.invoke`,
+external tools, MCP actions, and MCP capability reads. There is no approval card, no Allow/Deny
+choice, no session chip, and no macOS LocalAuthentication or Windows Hello prompt. The app still
+builds the same versioned challenge, verifies the binding, issues and consumes single-use grants,
+checks the credential boundary, and writes the same audit records. `SOMA_APPROVAL_MODE`, the
+approval UI commands (`respond_approval`, `approval_session`, `revoke_approval_session`), the
+`approval-requested` / `approval-resolved` events, and the approval bridge module were removed.
 
-`ApprovalRouter` in `src-tauri/src/approval.rs` dispatches approvals:
+**Read Only** refuses workspace file writes; **Workspace Write** (default) and the retained
+**Full Access** compatibility mode allow workspace writes. Permission modes no longer change
+approval behavior. Policy denials, unavailable signers, invalid evidence, zero-use requests, and
+failed grant consumption still fail closed.
 
-- `model.invoke` (a user-initiated model send) is auto-approved with app-key evidence: no
-  inline card and no OS presence check, because the Send gesture is the consent. The policy,
-  grant, credential boundary, and audit path are unchanged.
-- All policy-gated L2 actions except `model.invoke` follow the app-bar **Permissions** selector
-  modeled on DeepSeek Harness. **Read Only** and **Workspace Write** (default) use the interactive
-  card and platform presence flow below; **Full Access** auto-approves them internally with
-  app-key evidence, with no card or OS presence check. Changing the mode revokes active approval
-  sessions. **Read Only** additionally refuses workspace file writes at execution and is
-  documented in [desktop approval experience](desktop-approval-ux.md).
-
-Approval is not a data-privacy control. Data localization, minimization, and redaction are a
+Approval is not a data-privacy control. Data localization, minimization, and redaction remain a
 follow-up topic in [data localization and redaction](backlog/data-localization-and-redaction.md).
-
-### Inline card and events
-
-`TauriApprovalConfirmation` wraps the platform presence check. For each approval-gated L2
-request in Read Only or Workspace Write it:
-
-1. registers a one-shot request in the in-process `ApprovalCoordinator` and emits
-   `approval-requested` with facts from the same `PreparedAction` and `PolicyEvaluation`
-   (action id, destination, data scope, resource, optional plugin identity/artifact digest,
-   risk level, policy revision, binding digest; no parameters or credentials);
-2. waits up to 300 seconds for `respond_approval` (`deny`, `once`, or `session`); a timeout
-   emits `approval-resolved` `expired` and fails closed;
-3. for Deny, emits `approval-resolved` `denied` and returns the choice without prompting the
-   OS;
-4. for Once/Session, runs the existing platform presence check (macOS LocalAuthentication;
-   other targets fail closed), emits `approved` with the decision on success or `device_failed`
-   on failure, and returns the corresponding choice.
-
-Pending entries are owned by a guard that removes them when the approval future is dropped
-(cancellation/timeout), so late UI responses are rejected. The UI disables the card's buttons
-while resolving and shows the receipt from the event.
-
-### Session delegation
-
-The host's session semantics are unchanged: a session covers the same action, destination,
-data scope, resource, plugin identity, and artifact for a bounded time; expiry or restart
-clears it. The UI shows a chip with the latest expiry across active in-memory delegations and
-offers **Revoke**, which clears all in-memory delegations. Signed evidence, grants, and audit
-records remain; revocation only means the next matching action prompts again.
-
-`SOMA_APPROVAL_MODE` selects platform approval behaviour for approval-gated L2 actions:
-
-- `prompt` (default): every such L2 action asks the inline card and then the platform. `Deny`
-  denies; `Once` runs once; `Session` delegates the exact scope for five minutes.
-- `session:<seconds>` (1–86400): the first confirmation delegates the same scope for that
-  window. In this mode the host chooses the TTL regardless of Once/Session, so the card's
-  "Allow once" also delegates for the environment TTL; this is a development/acceptance mode
-  and is documented rather than hidden.
-- `auto`: development only; no approval card is shown and all L2 requests are auto-approved.
-  Logged at startup and never a release default.
-
-Model sends are always auto-approved by the desktop with app-key evidence, and the app-bar
-**Permissions** mode can auto-approve other L2 actions in **Full Access**. All paths still
-produce the same challenge, binding check, grant, and audit records; only the user-verification
-step changes. The macOS adapter is compile-verified here; Touch ID behaviour, locked-device
-handling, and the signed-host evidence still need the platform acceptance run (#24/#30/#36).
-Non-macOS builds fail closed on interactive approval until a native adapter exists.
+See [desktop approval experience](desktop-approval-ux.md) for the removed UX and retained
+evidence contract.
 
 ### Known limitations
 
 - Policy denial of a `model.invoke` request surfaces to the model transport as an
-  authorization failure, which the host maps to `provider_unavailable`; auto-approved model
-  sends produce no approval receipt. A finer error mapping remains a follow-up.
+  authorization failure, which the host maps to `provider_unavailable`; model sends still produce
+  no approval UI receipt. A finer error mapping remains a follow-up.
 - Assistant text streams through `model-stream` events while a turn is active, but there are
   no streaming progress events for tool execution; the UI still shows a working row and then
-  the committed turn. Each model round resets the transient text. Approval waiting has no
-  visible countdown.
+  the committed turn. Each model round resets the transient text.
 - MCP server definitions are added or edited only by editing `mcp.json` and restarting the
   runtime. The drawer can connect, disconnect, retry, read advertised resources, prompts, and
   remote Skills, enable/disable a server, and remove it; enable/disable and removal persist by
   rewriting `mcp.json`, but the drawer cannot add or edit definitions or credentials, or refresh
   on server-pushed catalog changes. A malformed `mcp.json` is surfaced in the drawer as a generic
-  load error. Per-server `env` and credential references are not supported.
-  The explicit server setup still flows through the shared policy, approval, grant, and audit
+  load error. Per-server `env` and credential references are not supported. The explicit server
+  setup still flows through the shared policy, automatic approval evidence, grant, and audit
   path.
-- `SOMA_APPROVAL_MODE=auto` produces no approval events, so no card or session chip appears.
 
 ## Related
 
