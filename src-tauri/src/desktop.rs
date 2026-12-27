@@ -247,6 +247,8 @@ pub struct DesktopRuntime {
     pub host: Arc<DesktopHost>,
     pub approver: Arc<PlatformApprover>,
     pub provider: ProviderStatus,
+    /// 启动时 `mcp.json` 未通过校验；服务器被禁用，界面只显示通用错误。
+    pub mcp_config_error: bool,
 }
 
 struct DesktopSeed {
@@ -291,12 +293,24 @@ impl AppState {
         self.seed.app.clone()
     }
 
+    pub fn data_directory(&self) -> &Path {
+        &self.seed.data_directory
+    }
+
     pub fn provider(&self) -> ProviderStatus {
         self.runtime
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .provider
             .clone()
+    }
+
+    /// 当前运行时是否因 `mcp.json` 无效而禁用了 MCP。
+    pub fn mcp_config_error(&self) -> bool {
+        self.runtime
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .mcp_config_error
     }
 
     /// 当前宿主的会话审批到期时间；用于界面展示可撤销的授权状态。
@@ -425,11 +439,11 @@ fn build_runtime(
     let assembly =
         agent_host::assemble_model(setup, seed.owner, &seed.agent_did, Arc::clone(&seed.clock))?;
     let fell_back = assembly.fell_back_to_development;
-    let mcp_servers = match crate::mcp_config::load(&seed.data_directory) {
-        Ok(servers) => servers,
+    let (mcp_servers, mcp_config_error) = match crate::mcp_config::load(&seed.data_directory) {
+        Ok(servers) => (servers, false),
         Err(error) => {
             eprintln!("Soma {error}; MCP servers are disabled for this launch.");
-            Vec::new()
+            (Vec::new(), true)
         }
     };
     let policy_document =
@@ -502,6 +516,7 @@ fn build_runtime(
             host: Arc::new(host),
             approver,
             provider,
+            mcp_config_error,
         },
         fell_back,
     ))

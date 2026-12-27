@@ -50,6 +50,11 @@
     mcpOpen: false,
     mcpServers: [],
     mcpBusy: false,
+    mcpReading: false,
+    mcpConfirmRemove: null,
+    mcpOutputs: {},
+    mcpSkillFiles: {},
+    mcpPromptArgs: {},
     sessionUntil: 0,
     sessionTimer: null,
     previewTrigger: null,
@@ -60,6 +65,12 @@
   function text(key, fallback) {
     const value = state.messages[key];
     return typeof value === 'string' && value.length > 0 ? value : fallback || key;
+  }
+
+  function formatText(key, args) {
+    return text(key).replace(/\{(\w+)\}/g, (match, name) =>
+      Object.prototype.hasOwnProperty.call(args || {}, name) ? String(args[name]) : match,
+    );
   }
 
   async function translate(key, args) {
@@ -163,6 +174,7 @@
   function setBusy(busy) {
     state.busy = !!busy;
     updateComposer();
+    updateMcpBusy();
   }
 
   function focusComposer() {
@@ -860,9 +872,11 @@
   }
 
   function updateMcpBusy() {
-    $('mcpRefreshBtn').disabled = state.mcpBusy;
-    document.querySelectorAll('.mcp-action').forEach((button) => {
-      button.disabled = state.mcpBusy;
+    const disabled = state.mcpBusy || state.busy;
+    const refresh = $('mcpRefreshBtn');
+    if (refresh) refresh.disabled = disabled;
+    document.querySelectorAll('.mcp-action, .mcp-read, .mcp-file').forEach((button) => {
+      button.disabled = disabled;
     });
   }
 
@@ -877,6 +891,132 @@
 
   function mcpKindLabel(value) {
     return text(`ui.mcp.kind.${value}`, value || '—');
+  }
+
+  function mcpOutputKey(serverId, kind, name) {
+    return JSON.stringify([serverId, kind, name]);
+  }
+
+  function mcpPromptArgsKey(serverId, name) {
+    return JSON.stringify([serverId, 'prompt-args', name]);
+  }
+
+  function mcpSkillFileKey(serverId, skill, path) {
+    return JSON.stringify([serverId, 'skill-file', skill, path]);
+  }
+
+  function pruneMcpOutputs() {
+    const valid = new Set();
+    const skills = new Set();
+    state.mcpServers.forEach((server) => {
+      const capabilities =
+        server.catalog && Array.isArray(server.catalog.capabilities)
+          ? server.catalog.capabilities
+          : [];
+      capabilities.forEach((capability) => {
+        valid.add(mcpOutputKey(server.id, capability.kind, capability.name));
+        if (capability.kind === 'skill') skills.add(JSON.stringify([server.id, capability.name]));
+      });
+    });
+    Object.keys(state.mcpOutputs).forEach((key) => {
+      if (!valid.has(key)) delete state.mcpOutputs[key];
+    });
+    Object.keys(state.mcpSkillFiles).forEach((key) => {
+      try {
+        const parts = JSON.parse(key);
+        if (!skills.has(JSON.stringify([parts[0], parts[2]]))) delete state.mcpSkillFiles[key];
+      } catch (_) {
+        delete state.mcpSkillFiles[key];
+      }
+    });
+    Object.keys(state.mcpPromptArgs).forEach((key) => {
+      try {
+        const parts = JSON.parse(key);
+        if (!valid.has(mcpOutputKey(parts[0], 'prompt', parts[2]))) {
+          delete state.mcpPromptArgs[key];
+        }
+      } catch (_) {
+        delete state.mcpPromptArgs[key];
+      }
+    });
+  }
+
+  async function finishMcpRead() {
+    state.mcpReading = false;
+    state.mcpBusy = false;
+    state.approvalOutcome = null;
+    setBusy(false);
+    finalizeApprovalCards();
+    updateMcpBusy();
+    await refreshSession();
+  }
+
+  async function readMcpCapability(server, capability, actions) {
+    if (state.busy || state.mcpBusy) return;
+    let args = {};
+    if (capability.kind === 'prompt') {
+      const input = actions ? actions.querySelector('.mcp-args') : null;
+      const raw = input ? input.value.trim() : '{}';
+      try {
+        args = raw ? JSON.parse(raw) : {};
+      } catch (_) {
+        showMcpError(text('ui.mcp.arguments_invalid'));
+        return;
+      }
+      if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        showMcpError(text('ui.mcp.arguments_invalid'));
+        return;
+      }
+    }
+    let command = null;
+    let payload = null;
+    if (capability.kind === 'resource') {
+      command = 'mcp_read_resource';
+      payload = { serverId: server.id, uri: capability.name };
+    } else if (capability.kind === 'prompt') {
+      command = 'mcp_get_prompt';
+      payload = { serverId: server.id, name: capability.name, arguments: args };
+    } else if (capability.kind === 'skill') {
+      command = 'mcp_load_remote_skill';
+      payload = { serverId: server.id, name: capability.name };
+    }
+    if (!command) return;
+    state.mcpBusy = true;
+    state.mcpReading = true;
+    state.approvalOutcome = null;
+    showMcpError('');
+    setBusy(true);
+    try {
+      const result = await invoke(command, payload);
+      state.mcpOutputs[mcpOutputKey(server.id, capability.kind, capability.name)] = result;
+      renderMcpList();
+    } catch (error) {
+      showMcpError(mcpErrorText(error));
+    } finally {
+      await finishMcpRead();
+    }
+  }
+
+  async function readMcpSkillFile(server, skill, path) {
+    if (state.busy || state.mcpBusy) return;
+    state.mcpBusy = true;
+    state.mcpReading = true;
+    state.approvalOutcome = null;
+    showMcpError('');
+    setBusy(true);
+    try {
+      const result = await invoke('mcp_read_remote_skill_file', {
+        serverId: server.id,
+        name: skill,
+        path,
+      });
+      state.mcpSkillFiles[mcpSkillFileKey(server.id, skill, path)] = result;
+      renderMcpList();
+    } catch (error) {
+      showMcpError(mcpErrorText(error));
+    } finally {
+      await finishMcpRead();
+    }
   }
 
   function mcpServerMeta(catalog) {
@@ -897,7 +1037,124 @@
     return meta;
   }
 
-  function mcpCapabilities(catalog) {
+  function mcpCapabilityOutput(server, capability) {
+    const output = state.mcpOutputs[mcpOutputKey(server.id, capability.kind, capability.name)];
+    if (!output) return null;
+    const wrap = create('div', 'mcp-output');
+    if (capability.kind === 'resource') {
+      const items = Array.isArray(output.items) ? output.items : [];
+      if (!items.length) wrap.append(create('p', 'mcp-no-caps', text('ui.mcp.no_content')));
+      items.forEach((item) => {
+        if (item.kind === 'text') {
+          const meta = [item.uri, item.mime_type].filter(Boolean).join(' · ');
+          if (meta) wrap.append(create('div', 'mcp-output-meta', meta));
+          wrap.append(create('pre', 'mcp-output-text', item.text || ''));
+        } else if (item.kind === 'binary') {
+          wrap.append(
+            create(
+              'p',
+              'mcp-output-note',
+              formatText('ui.mcp.binary_item', { bytes: item.bytes || 0 }),
+            ),
+          );
+        } else {
+          wrap.append(create('p', 'mcp-output-note', text('ui.mcp.unsupported_item')));
+        }
+      });
+      if (output.truncated) wrap.append(create('p', 'mcp-output-note', text('ui.mcp.truncated')));
+      return wrap;
+    }
+    if (capability.kind === 'prompt') {
+      const messages = Array.isArray(output.messages) ? output.messages : [];
+      wrap.append(create('div', 'mcp-output-title', text('ui.mcp.messages')));
+      if (!messages.length) wrap.append(create('p', 'mcp-no-caps', text('ui.mcp.no_content')));
+      messages.forEach((message) => {
+        const block = create('div', 'mcp-message');
+        block.append(
+          create('span', 'mcp-message-role', message.role || '—'),
+          create('pre', 'mcp-output-text', message.text || ''),
+        );
+        wrap.append(block);
+      });
+      if (output.truncated) wrap.append(create('p', 'mcp-output-note', text('ui.mcp.truncated')));
+      return wrap;
+    }
+    if (capability.kind === 'skill') {
+      const skill = output.skill || {};
+      const skillName = skill.name || capability.name;
+      wrap.append(
+        create(
+          'div',
+          'mcp-output-title',
+          `${skillName} · ${text('ui.mcp.version')} ${skill.version || '—'}`,
+        ),
+      );
+      if (skill.description) wrap.append(create('p', 'mcp-cap-desc', skill.description));
+      wrap.append(
+        create('div', 'mcp-output-title', text('ui.mcp.instructions')),
+        create('pre', 'mcp-output-text', output.instructions || ''),
+      );
+      if (output.truncated) wrap.append(create('p', 'mcp-output-note', text('ui.mcp.truncated')));
+      wrap.append(create('div', 'mcp-output-title', text('ui.mcp.files')));
+      const files = Array.isArray(skill.files) ? skill.files : [];
+      if (!files.length) wrap.append(create('p', 'mcp-no-caps', text('ui.mcp.no_content')));
+      files.forEach((file) => {
+        const fileRow = create('div', 'mcp-skill-file');
+        const button = create('button', 'mcp-file', text('ui.mcp.read_file'));
+        button.type = 'button';
+        button.disabled = state.mcpBusy || state.busy;
+        button.addEventListener('click', () => readMcpSkillFile(server, skillName, file.path));
+        fileRow.append(button, create('span', 'mcp-file-path', file.path || '—'));
+        wrap.append(fileRow);
+        const fileOutput = state.mcpSkillFiles[mcpSkillFileKey(server.id, skillName, file.path)];
+        if (fileOutput) {
+          if (fileOutput.truncated) {
+            wrap.append(create('p', 'mcp-output-note', text('ui.mcp.truncated')));
+          }
+          wrap.append(create('pre', 'mcp-output-text', fileOutput.text || ''));
+        }
+      });
+      return wrap;
+    }
+    return null;
+  }
+
+  function mcpCapabilityAction(server, capability) {
+    if (capability.kind === 'prompt') {
+      const actionBox = create('div', 'mcp-cap-actions');
+      const label = create('label', 'mcp-args-label');
+      label.append(create('span', 'mcp-args-title', text('ui.mcp.arguments')));
+      const input = create('textarea', 'mcp-args');
+      input.rows = 2;
+      input.spellcheck = false;
+      input.setAttribute('aria-label', text('ui.mcp.arguments'));
+      input.value = state.mcpPromptArgs[mcpPromptArgsKey(server.id, capability.name)] || '{}';
+      input.addEventListener('input', () => {
+        state.mcpPromptArgs[mcpPromptArgsKey(server.id, capability.name)] = input.value;
+      });
+      label.append(input);
+      actionBox.append(label);
+      const button = create('button', 'mcp-read', text('ui.mcp.get_prompt'));
+      button.type = 'button';
+      button.disabled = state.mcpBusy || state.busy;
+      button.addEventListener('click', () => readMcpCapability(server, capability, actionBox));
+      actionBox.append(button);
+      return actionBox;
+    }
+    let label = null;
+    if (capability.kind === 'resource') label = text('ui.mcp.read');
+    else if (capability.kind === 'skill') label = text('ui.mcp.load_skill');
+    if (!label) return null;
+    const actions = create('div', 'mcp-cap-actions');
+    const button = create('button', 'mcp-read', label);
+    button.type = 'button';
+    button.disabled = state.mcpBusy || state.busy;
+    button.addEventListener('click', () => readMcpCapability(server, capability, actions));
+    actions.append(button);
+    return actions;
+  }
+
+  function mcpCapabilities(server, catalog) {
     const capabilities = Array.isArray(catalog.capabilities) ? catalog.capabilities : [];
     if (!capabilities.length) return create('p', 'mcp-no-caps', text('ui.mcp.no_capabilities'));
     const section = create('div', 'mcp-capabilities');
@@ -909,6 +1166,10 @@
         create('span', 'mcp-cap-name', capability.name || '—'),
       );
       if (capability.description) row.append(create('p', 'mcp-cap-desc', capability.description));
+      const action = mcpCapabilityAction(server, capability);
+      if (action) row.append(action);
+      const output = mcpCapabilityOutput(server, capability);
+      if (output) row.append(output);
       section.append(row);
     });
     return section;
@@ -916,6 +1177,22 @@
 
   function mcpAction(server) {
     const actions = create('div', 'mcp-actions');
+    if (state.mcpConfirmRemove === server.id) {
+      const confirm = create('button', 'mcp-action danger', text('ui.mcp.confirm_remove'));
+      confirm.type = 'button';
+      confirm.addEventListener('click', () => {
+        state.mcpConfirmRemove = null;
+        changeMcp(server.id, 'remove');
+      });
+      const cancel = create('button', 'mcp-action', text('ui.mcp.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        state.mcpConfirmRemove = null;
+        renderMcpList();
+      });
+      actions.append(confirm, cancel);
+      return actions;
+    }
     let label = null;
     let command = null;
     if (server.state === 'configured') {
@@ -928,11 +1205,30 @@
       label = text('ui.mcp.retry');
       command = 'reconnect';
     }
-    if (!label || !command) return actions;
-    const button = create('button', 'mcp-action', label);
-    button.type = 'button';
-    button.addEventListener('click', () => changeMcp(server.id, command));
-    actions.append(button);
+    if (label && command) {
+      const button = create('button', 'mcp-action', label);
+      button.type = 'button';
+      button.addEventListener('click', () => changeMcp(server.id, command));
+      actions.append(button);
+    }
+    const toggle = create(
+      'button',
+      'mcp-action',
+      text(server.state === 'disabled' ? 'ui.mcp.enable' : 'ui.mcp.disable'),
+    );
+    toggle.type = 'button';
+    toggle.addEventListener('click', () => {
+      state.mcpConfirmRemove = null;
+      changeMcp(server.id, server.state === 'disabled' ? 'enable' : 'disable');
+    });
+    actions.append(toggle);
+    const remove = create('button', 'mcp-action danger', text('ui.mcp.remove'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      state.mcpConfirmRemove = server.id;
+      renderMcpList();
+    });
+    actions.append(remove);
     return actions;
   }
 
@@ -953,7 +1249,7 @@
       article.append(head);
       if (server.catalog) {
         article.append(mcpServerMeta(server.catalog));
-        article.append(mcpCapabilities(server.catalog));
+        article.append(mcpCapabilities(server, server.catalog));
       }
       article.append(mcpAction(server));
       list.append(article);
@@ -968,7 +1264,10 @@
     try {
       const items = await invoke('mcp_servers');
       state.mcpServers = Array.isArray(items) ? items : [];
+      pruneMcpOutputs();
       renderMcpList();
+      const configError = await invoke('mcp_config_error').catch(() => false);
+      if (configError) showMcpError(text('ui.mcp.config_error'));
     } catch (error) {
       showMcpError(mcpErrorText(error));
     } finally {
@@ -978,33 +1277,49 @@
   }
 
   async function changeMcp(serverId, action) {
-    if (state.mcpBusy) return;
+    if (state.mcpBusy || state.busy) return;
     state.mcpBusy = true;
     updateMcpBusy();
     showMcpError('');
     const command =
-      action === 'connect' ? 'mcp_connect' : action === 'disconnect' ? 'mcp_disconnect' : 'mcp_reconnect';
+      action === 'connect'
+        ? 'mcp_connect'
+        : action === 'disconnect'
+          ? 'mcp_disconnect'
+          : action === 'enable'
+            ? 'mcp_enable'
+            : action === 'disable'
+              ? 'mcp_disable'
+              : action === 'remove'
+                ? 'mcp_remove'
+                : 'mcp_reconnect';
     try {
       const items = await invoke(command, { serverId });
       state.mcpServers = Array.isArray(items) ? items : [];
+      state.mcpOutputs = {};
+      state.mcpSkillFiles = {};
+      state.mcpPromptArgs = {};
       renderMcpList();
     } catch (error) {
       showMcpError(mcpErrorText(error));
       try {
         const items = await invoke('mcp_servers');
         state.mcpServers = Array.isArray(items) ? items : [];
+        pruneMcpOutputs();
         renderMcpList();
       } catch (_) {
         // 状态刷新失败时保留原列表，错误消息已经展示。
       }
     } finally {
       state.mcpBusy = false;
+      state.mcpConfirmRemove = null;
       updateMcpBusy();
     }
   }
 
   function setMcpOpen(open) {
     state.mcpOpen = !!open;
+    state.mcpConfirmRemove = null;
     if (state.mcpOpen) {
       state.resultsOpen = false;
       $('resultsDrawer').classList.remove('open');
@@ -1157,7 +1472,7 @@
       iconClass: 'error',
       title: text(titleKey),
       body: text(bodyKey),
-      action: tryAgainButton(),
+      action: card.dataset.mcpRead ? undefined : tryAgainButton(),
     });
   }
 
@@ -1329,6 +1644,7 @@
     removeStreamingDraft();
     removeWorking();
     const card = await buildApprovalCard(view);
+    if (state.mcpReading) card.dataset.mcpRead = 'true';
     if (state.cancelRequested || !state.busy) {
       // 用户在卡片构建期间已经停止本轮：不显示过期的审批请求。
       await dismissApprovalRequest(view.request_id);
@@ -1599,6 +1915,11 @@
     state.mcpOpen = false;
     state.mcpServers = [];
     state.mcpBusy = false;
+    state.mcpReading = false;
+    state.mcpConfirmRemove = null;
+    state.mcpOutputs = {};
+    state.mcpSkillFiles = {};
+    state.mcpPromptArgs = {};
     showMcpError('');
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');

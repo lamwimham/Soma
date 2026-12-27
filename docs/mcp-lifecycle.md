@@ -102,17 +102,30 @@ with bounded timeouts and at most 32 unique server ids. Per-server `env` and cre
 references are not accepted yet; the file is configuration, not a credential store, and secrets
 must not be placed in program arguments.
 
-For every configured server the desktop appends one `mcp.invoke` rule to the host policy, scoped
-to resource `mcp/<server>` (and the HTTPS destination for HTTP). The shared policy, approval,
-grant, and audit path still evaluates each call: Full Access auto-approves, while Read Only and
-Workspace Write require the existing interactive approval. Servers do not auto-connect. The
-**MCP** drawer shows state plus catalog origin/version and capability kinds, and offers
-Connect, Disconnect, and Retry. Connect/reconnect refreshes the `mcp/<server>/<tool>` namespace
-in the model tool catalog; disconnect removes it.
+For every configured server the desktop appends `mcp.invoke` and `mcp.read` rules to the host
+policy, scoped to resource `mcp/<server>` (and the HTTPS destination for HTTP). The shared policy,
+approval, grant, and audit path still evaluates each call: Full Access auto-approves, while Read
+Only and Workspace Write require the existing interactive approval. Servers do not auto-connect.
+The **MCP** drawer shows state plus catalog origin/version and capability kinds, offers Connect,
+Disconnect, and Retry, and lets the user lazily read resources, prompts (with JSON arguments),
+remote Skills, and listed Skill files. Each read calls the host `mcp.read` methods with the
+current conversation scope and a fresh request id; the approval card is the same inline card used
+by L2 tool calls, and the returned content is rendered as text in the drawer. Connect,
+disconnect, and reconnect operations are disabled while a read is in flight, and refreshing the
+list prunes output for capabilities that are no longer present. Connect/reconnect refreshes the
+`mcp/<server>/<tool>` namespace in the model tool catalog; disconnect removes it.
 
-Remaining desktop gaps: editing servers and credentials in the UI, per-server environment and
-credential references, resource/prompt/remote-Skill reads, event-driven catalog refresh, and
-surfacing `mcp.json` parse errors in the drawer (they currently go to stderr).
+The drawer also offers Disable/Enable and a two-step Remove. Disable closes any connection and
+clears tools; Enable moves a disabled server to Configured, after which it still needs an
+explicit Connect. Both changes, and removal, are persisted by validating and atomically rewriting
+`mcp.json` (0600 temporary file plus rename) before updating the host runtime. New servers still
+require a restart because policy rules are generated at runtime build.
+
+If `mcp.json` failed validation when the runtime was built, the drawer displays a generic load
+error and the detailed diagnostic goes to stderr; file contents are never echoed in the UI.
+
+Remaining desktop gaps: adding or editing server definitions in the UI, credential references and
+per-server environment, and event-driven catalog refresh.
 
 ## Tool calls (#39 slice)
 
@@ -208,7 +221,8 @@ second skill load requires a fresh approval cycle (the earlier single-use approv
 
 ## Not yet implemented
 
-- The desktop MCP drawer can list, connect, disconnect, and retry configured servers, but it
-  cannot edit `mcp.json`, manage credential references, or read resources/prompts/remote Skills
-  yet. M3 end-to-end verification is tracked by #41; see
+- The desktop MCP drawer can list, connect, disconnect, retry, enable/disable, remove, read
+  advertised resources, prompts, remote Skills, and listed Skill files, and show a generic load
+  error for malformed configuration, but it cannot add or edit server definitions or manage
+  credential references. M3 end-to-end verification is tracked by #41; see
   [desktop acceptance](desktop-acceptance.md) for the first windowed stdio-server probe.

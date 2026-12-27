@@ -157,12 +157,23 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
   It is mutually exclusive with Results, Memory, and Skills and follows the same
   in-flow/overlay behaviour. Servers are not connected automatically at launch.
 - Each row shows the server id, connection state, and, when ready, the server name/version,
-  transport, and advertised capabilities grouped by kind. **Connect**, **Disconnect**, and
-  **Retry** call the MCP lifecycle commands; a disconnected or disabled server contributes no
-  tools to the model catalog. The drawer closes with Escape or its Close button.
-- The config file is loaded by the desktop composition root and policy rules for each configured
-  server are appended at runtime build. Secrets, credential references, per-server environment,
-  server editing, capability reads, and event-driven refresh are not exposed in this slice.
+  transport, and advertised capabilities grouped by kind. **Connect**, **Disconnect**, **Retry**,
+  **Disable**/**Enable**, and **Remove** call the MCP lifecycle commands; a disconnected or
+  disabled server contributes no tools to the model catalog. Remove requires a second confirmation.
+  Enable returns a disabled server to Configured and still needs an explicit Connect. The drawer
+  closes with Escape or its Close button.
+- Resources offer **Read**, prompts offer a JSON arguments field and **Get prompt**, remote Skills
+  offer **Load skill** and then per-file **Read file**. While a read waits for authorization the
+  composer and MCP controls are disabled and the normal inline L2 approval card appears in the
+  thread (Full Access skips the card). Returned text, binary metadata, prompt messages, Skill
+  instructions, and file text are rendered in the drawer with `textContent`; output is pruned
+  when a capability disappears and cleared on connect/disconnect/reconnect.
+- The config file is loaded by the desktop composition root and `mcp.invoke`/`mcp.read` policy
+  rules for each configured server are appended at runtime build. Enable/disable and remove
+  validate and atomically rewrite `mcp.json` before updating the running host. A configuration
+  load failure is shown as a generic drawer error. Adding or editing server definitions, secrets,
+  credential references, per-server environment, and event-driven refresh are not exposed in this
+  slice.
 
 ### Deferred from the UI (explicitly not in this slice)
 
@@ -175,7 +186,7 @@ mode is persisted in `settings.json` and changing it revokes active approval ses
   The Results shelf only lists tool outcomes.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
-- **MCP capability reads, credential/server editing** (#112), activity timeline, and additional
+- **MCP server creation/editing and credentials** (#112), activity timeline, and additional
   locales remain follow-ups.
 
 ## IPC and event contract
@@ -196,9 +207,17 @@ New or extended Tauri commands:
 | `refresh_skills` | — | Re-discovers both Skill roots and returns the updated `SkillView` list. |
 | `skill_content` | `skillId`, `scope?` (`user` or `project`) | On-demand `SkillContentView` with metadata and body; source/digest validation errors use `skill_changed` or `skill_unavailable`. |
 | `mcp_servers` | — | Configured MCP server views with id, state, and ready catalog origin/version/capabilities. |
+| `mcp_config_error` | — | Whether startup validation disabled MCP for this runtime; the UI maps it to a generic message. |
 | `mcp_connect` | `serverId` | Connects a configured server and returns the updated MCP server views; errors use `mcp_error`. |
 | `mcp_disconnect` | `serverId` | Closes the server, clears its catalog, and returns the updated views. |
 | `mcp_reconnect` | `serverId` | Re-establishes and rediscovers a failed or needs-auth server. |
+| `mcp_enable` | `serverId` | Persists `enabled: true`, moves the host to Configured, and returns the updated views. |
+| `mcp_disable` | `serverId` | Persists `enabled: false`, closes the connection, clears tools, and returns the updated views. |
+| `mcp_remove` | `serverId` | Removes the server from `mcp.json` and the running host, then returns the updated views. |
+| `mcp_read_resource` | `serverId`, `uri` | Reads an advertised resource through host `mcp.read`; returns bounded text items or binary metadata. |
+| `mcp_get_prompt` | `serverId`, `name`, `arguments?` | Gets an advertised prompt through host `mcp.read`; arguments must be a JSON object. |
+| `mcp_load_remote_skill` | `serverId`, `name` | Loads an advertised remote Skill and its instructions through host `mcp.read`. |
+| `mcp_read_remote_skill_file` | `serverId`, `name`, `path` | Reads a manifest-listed remote Skill file through host `mcp.read`; unlisted paths fail closed. |
 | `respond_approval` | `request_id`, `decision: "deny" \| "once" \| "session"` | `Ok(())`; unknown/late requests fail with `approval_expired`. |
 | `approval_session` | — | RFC 3339 expiry of the latest active in-memory delegation, or `null`. |
 | `revoke_approval_session` | — | Clears the host's in-memory delegations. |
@@ -236,18 +255,28 @@ installed.
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --locked -- -D warnings`,
   `cargo test --workspace --locked` pass with the catalog additions.
 - `cargo check --manifest-path src-tauri/Cargo.toml --locked` and
-  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (29 tests, including the approval
-  router, bridge view/coordinator/timeout cleanup, provider validation, the persisted permission
-  mode, the local credential/signer files, and the bootstrap UI-key catalog guard).
+  `cargo test --manifest-path src-tauri/Cargo.toml --lib` pass (including the approval router,
+  bridge view/coordinator/timeout cleanup, provider validation, the persisted permission mode,
+  the local credential/signer files, the bootstrap UI-key catalog guard, MCP configuration/policy
+  validation, and MCP capability-read view mapping).
 - A process-only browser mock of the Tauri commands/events (not committed; kept under the
   ignored `.oil-ui/` workspace) was screenshotted at 1440×900 and 1100×760 for: first-run
   setup and validation, empty state, approval card, waiting for device confirmation, allowed
   answer, denied receipt + Try again, offline error + retry, Stop, session chip + reuse +
   revoke, echo provider, Results shelf, and result preview. No console errors or horizontal
   overflow were reported.
-- Not yet verified on the real windowed host: OS presence prompts, real provider calls, event
-  ordering in the packaged app, and platform acceptance rows. Those remain in
-  `docs/desktop-acceptance.md` and #24/#30/#36.
+- A temporary process-only browser mock for the MCP drawer exercised resource text and binary
+  display, prompt JSON argument validation and message rendering, remote Skill and listed-file
+  rendering, the inline `mcp.read` approval card outside a turn, allow/deny outcomes, disabled
+  controls while waiting, error display without a stale turn-retry action, the generic MCP
+  configuration-load error, and disable/enable plus two-step remove. A real windowed
+  capability-read probe is recorded in [desktop acceptance](desktop-acceptance.md) (allow once,
+  deny, and device-confirmation failure for a resource read); enable/disable/remove and the
+  configuration-load error were also exercised on a later signed build. Prompt and Skill/file
+  read paths remain mock/unit-test verified.
+- Not yet verified on the real windowed host: D2/E2 session delegation and expiry/revoke,
+  locked-device behavior, notarization, and the remaining platform acceptance rows. Those remain
+  in `docs/desktop-acceptance.md` and #24/#30/#36.
 
 ## Related
 
