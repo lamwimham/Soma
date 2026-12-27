@@ -88,9 +88,12 @@
           <header class="wb-head">
             <div class="wb-tabs" role="tablist" aria-label="Workbench tabs" data-i18n-aria-label="a11y.workbench_tabs">
               <button class="wb-tab" id="workbenchTabGuide" type="button" role="tab" aria-selected="true" aria-controls="workbenchGuide" data-workbench-tab="guide" data-i18n="ui.workbench.guide">Guide</button>
+              <button class="wb-tab" id="workbenchTabFiles" type="button" role="tab" aria-selected="false" aria-controls="workbenchFiles" data-workbench-tab="files" data-i18n="ui.workbench.files">Files</button>
               <button class="wb-tab" id="workbenchTabResults" type="button" role="tab" aria-selected="false" aria-controls="workbenchResults" data-workbench-tab="results">
                 <span data-i18n="ui.results.title">Results</span><span class="count" id="workbenchResultsCount">0</span>
               </button>
+              <button class="wb-tab" id="workbenchTabActivity" type="button" role="tab" aria-selected="false" aria-controls="workbenchActivity" data-workbench-tab="activity" data-i18n="ui.workbench.activity">Activity</button>
+              <button class="wb-tab" id="workbenchTabPreview" type="button" role="tab" aria-selected="false" aria-controls="workbenchPreview" data-workbench-tab="preview" data-i18n="ui.workbench.preview" hidden>Preview</button>
             </div>
             <button class="icon-btn" id="workbenchClose" type="button" aria-label="Close workbench" data-i18n-aria-label="ui.workbench.close">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -105,6 +108,33 @@
             </section>
             <section class="wb-panel" id="workbenchResults" role="tabpanel" aria-labelledby="workbenchTabResults" hidden>
               <div class="drawer-body" id="resultsBody"></div>
+            </section>
+            <section class="wb-panel" id="workbenchFiles" role="tabpanel" aria-labelledby="workbenchTabFiles" hidden>
+              <div class="wb-files-toolbar">
+                <p class="eyebrow" data-i18n="ui.workbench.files">Files</p>
+                <button class="wb-tool-btn" id="workspaceRefreshBtn" type="button" data-i18n="ui.workbench.files_refresh">Refresh</button>
+              </div>
+              <p class="memory-error" id="workspaceError" role="alert" hidden></p>
+              <p class="memory-status" id="workspaceStatus" role="status" hidden></p>
+              <div class="files-tree" id="workspaceTree" role="tree"></div>
+            </section>
+            <section class="wb-panel" id="workbenchActivity" role="tabpanel" aria-labelledby="workbenchTabActivity" hidden>
+              <p class="eyebrow" data-i18n="ui.workbench.activity">Activity</p>
+              <div class="activity-list" id="activityBody"></div>
+            </section>
+            <section class="wb-panel" id="workbenchPreview" role="tabpanel" aria-labelledby="workbenchTabPreview" hidden>
+              <div class="wb-preview-head">
+                <div>
+                  <p class="eyebrow" data-i18n="ui.workbench.preview">Preview</p>
+                  <h2 id="workbenchPreviewTitle">—</h2>
+                  <p class="wb-preview-meta" id="previewMeta"></p>
+                </div>
+                <button class="icon-btn" id="previewTabClose" type="button" aria-label="Close preview" data-i18n-aria-label="ui.workbench.close">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+                </button>
+              </div>
+              <p class="memory-error" id="previewError" role="alert" hidden></p>
+              <div class="preview-content" id="previewContent"></div>
             </section>
           </div>
         </aside>
@@ -126,6 +156,7 @@
       </header>
       <div class="cc-layout">
         <nav class="cc-nav" aria-label="Control Center sections" data-i18n-aria-label="ui.control.sections">
+          <input class="cc-filter" id="controlFilter" type="search" placeholder="Filter settings" data-i18n-placeholder="ui.control.filter" aria-label="Filter settings" data-i18n-aria-label="ui.control.filter">
           <button class="cc-nav-btn" type="button" data-control-section="memory" data-i18n="ui.control.nav.memory">Memory</button>
           <button class="cc-nav-btn" type="button" data-control-section="skills" data-i18n="ui.control.nav.skills">Skills</button>
           <button class="cc-nav-btn" type="button" data-control-section="connections" data-i18n="ui.control.nav.connections">Connections</button>
