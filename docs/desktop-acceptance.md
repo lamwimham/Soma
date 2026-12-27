@@ -29,7 +29,8 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   `SOMA_APPROVAL_MODE` and the interactive approval commands/events were removed on 2026-12-27.
 - The app-bar **Permissions** selector defaults to **Workspace Write** and offers **Read Only**,
   **Workspace Write**, and the retained **Full Access** compatibility choice. The mode is stored
-  in `settings.json` as `permission_mode`; modes only affect workspace file writes now.
+  in `settings.json` as `permission_mode`; modes gate workspace writes and scripts and do
+  not control approval behavior.
 - Use a throwaway app-data directory when possible, or back up/remove `provider.json`,
   `credentials.json`, `approval-signing-key`, and `settings.json` before testing first run.
   Record the platform, app version, and permission mode.
