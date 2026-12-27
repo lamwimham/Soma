@@ -293,6 +293,42 @@ mod tests {
     use agent_core::model::{ModelMessage, ModelToolDefinition};
     use serde_json::json;
 
+    #[test]
+    fn development_policy_carries_the_workspace_script_action() {
+        use agent_core::security::policy::{LocalPolicy, RiskLevel, SubjectTrust};
+        use agent_core::security::{
+            ActionContext, ActionDestination, ActionFacts, ActionResource, ActionTarget, DataScope,
+            PolicyDecision, PolicyReason, PreparedAction,
+        };
+
+        let policy = LocalPolicy::load(Some(DEV_POLICY));
+        assert_eq!(policy.revision().unwrap().get(), 3);
+        let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
+        let facts = ActionFacts {
+            action_id: ActionId::try_from("workspace.script".to_owned()).unwrap(),
+            context: ActionContext {
+                owner: Uuid::from_u128(1).into(),
+                agent_did: agent_did.clone(),
+                device: DeviceId::from(Uuid::from_u128(2)),
+                task: TaskId::from(Uuid::from_u128(3)),
+                request_id: Uuid::from_u128(4),
+                attempt_id: Uuid::from_u128(5),
+            },
+            target: ActionTarget {
+                resource: ActionResource::new(agent_did, "workspace/script".to_owned()).unwrap(),
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Local,
+                plugin: None,
+            },
+            policy_revision: 3.try_into().unwrap(),
+        };
+        let action = PreparedAction::new(facts, json!({})).unwrap();
+        let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
+        assert_eq!(evaluation.decision(), PolicyDecision::RequireApproval);
+        assert_eq!(evaluation.reason(), PolicyReason::ApprovalRequiredByPolicy);
+        assert_eq!(evaluation.risk(), Some(RiskLevel::L2));
+    }
+
     #[derive(Default)]
     struct RecordingObserver {
         deltas: Mutex<Vec<String>>,
