@@ -525,15 +525,15 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.chat.placeholder", "Message Soma…"),
     (
         "ui.chat.hint.read_only",
-        "Read Only: no workspace edits",
+        "Read Only: no workspace edits or scripts",
     ),
     (
         "ui.chat.hint.workspace_write",
-        "Workspace Write: workspace edits allowed",
+        "Workspace Write: workspace edits and scripts allowed",
     ),
     (
         "ui.chat.hint.full_access",
-        "Full Access: workspace and tools allowed",
+        "Full Access: workspace, scripts, and tools allowed",
     ),
     ("ui.chat.send_hint", "Enter to send"),
     ("ui.permissions.label", "Permissions"),

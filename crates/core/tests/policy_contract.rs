@@ -98,6 +98,13 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
             Some(L1),
         ),
         (
+            "workspace.script",
+            ActionDestination::Local,
+            RequireApproval,
+            ApprovalRequiredByPolicy,
+            Some(L2),
+        ),
+        (
             "model.invoke",
             endpoint("chat"),
             RequireApproval,

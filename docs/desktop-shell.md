@@ -43,7 +43,7 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   current limitations are described in [MCP lifecycle](mcp-lifecycle.md). `dispatches` and
   `resolve_dispatch` remain available for
   later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
-  `load_skill`, or an MCP tool) also appear in the thread and Results shelf.
+  `load_skill`, `run_script`, or an MCP tool) also appear in the thread and Results shelf.
 - `translate` renders a catalog key with named arguments for dynamic copy.
 
 ## UI direction
@@ -105,9 +105,10 @@ checks the credential boundary, and writes the same audit records. `SOMA_APPROVA
 approval UI commands (`respond_approval`, `approval_session`, `revoke_approval_session`), the
 `approval-requested` / `approval-resolved` events, and the approval bridge module were removed.
 
-**Read Only** refuses workspace file writes; **Workspace Write** (default) and the retained
-**Full Access** compatibility mode allow workspace writes. Permission modes no longer change
-approval behavior. Policy denials, unavailable signers, invalid evidence, zero-use requests, and
+**Read Only** refuses workspace file writes and scripts; **Workspace Write** (default) allows
+workspace writes and runs workspace scripts under Seatbelt; **Full Access** runs scripts
+directly. Permission modes no longer change approval behavior. `workspace.script` is an L2
+action with automatic signed evidence. Policy denials, unavailable signers, invalid evidence, zero-use requests, and
 failed grant consumption still fail closed.
 
 Approval is not a data-privacy control. Data localization, minimization, and redaction remain a

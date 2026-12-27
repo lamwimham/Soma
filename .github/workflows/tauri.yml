@@ -21,3 +21,5 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - name: Check the locked desktop host
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked
+      - name: Run macOS workspace script sandbox tests
+        run: cargo test --locked -p agent-host --test desktop_host run_script_

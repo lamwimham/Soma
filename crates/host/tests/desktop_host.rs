@@ -51,6 +51,7 @@ const POLICY: &str = r#"{
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "destination": "https://provider.example/chat",
@@ -1962,4 +1963,421 @@ async fn write_file_rejects_a_path_outside_the_workspace() {
         }
     );
     assert!(!directory.path().join("escape.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+fn run_script(call_id: &str, path: &str, args: &[&str]) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "run_script".to_owned(),
+        arguments: json!({"path": path, "args": args}),
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct TestEnvGuard(&'static str);
+
+#[cfg(target_os = "macos")]
+impl Drop for TestEnvGuard {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_rejects_script_execution_in_read_only_mode() {
+    let directory = TempDirectory::new("script-readonly");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("denied.py"),
+        "open('should-not-exist.txt', 'w').write('bad')",
+    )
+    .unwrap();
+    let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = permission_mode.clone();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_denied",
+            "denied.py",
+            &[],
+        ))),
+        Ok(text_response("Denied.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    permission_mode.set(PermissionMode::ReadOnly);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run it.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_denied")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
+    assert!(!workspace.join("should-not-exist.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_sandboxes_workspace_writes_reads_and_network() {
+    let directory = TempDirectory::new("script-sandbox");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    std::fs::write(
+        workspace.join("probe.py"),
+        r#"import json, os, pathlib, socket, sys
+workspace = pathlib.Path(os.getcwd())
+outside = pathlib.Path(sys.argv[1])
+report = {"env_secret": "SOMA_SCRIPT_TEST_SECRET" in os.environ}
+try:
+    (workspace / "inside.txt").write_text("inside")
+    report["workspace_write"] = True
+except OSError:
+    report["workspace_write"] = False
+try:
+    (outside / "secret.txt").read_text()
+    report["outside_read"] = True
+except OSError:
+    report["outside_read"] = False
+try:
+    (outside / "escape.txt").write_text("bad")
+    report["outside_write"] = True
+except OSError:
+    report["outside_write"] = False
+try:
+    socket.create_connection(("127.0.0.1", 9), timeout=1).close()
+    report["network_blocked"] = False
+except OSError:
+    report["network_blocked"] = True
+print(json.dumps(report))
+"#,
+    )
+    .unwrap();
+    std::env::set_var("SOMA_SCRIPT_TEST_SECRET", "must-not-leak");
+    let _env = TestEnvGuard("SOMA_SCRIPT_TEST_SECRET");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_probe",
+            "probe.py",
+            &[outside.to_str().unwrap()],
+        ))),
+        Ok(text_response("Probe complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run the probe.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_probe")
+        .expect("run_script tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected script result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["exit_code"], 0);
+    let report: serde_json::Value =
+        serde_json::from_str(value["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(report["workspace_write"], true);
+    assert_eq!(report["env_secret"], false);
+    assert_eq!(report["outside_read"], false);
+    assert_eq!(report["outside_write"], false);
+    assert_eq!(report["network_blocked"], true);
+    assert!(workspace.join("inside.txt").exists());
+    assert!(!outside.join("escape.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_full_access_runs_without_seatbelt() {
+    let directory = TempDirectory::new("script-full-access");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    std::fs::write(
+        workspace.join("read_outside.py"),
+        "import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text(), end='')",
+    )
+    .unwrap();
+    let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    config.permission_mode = permission_mode.clone();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_full",
+            "read_outside.py",
+            &[outside.join("secret.txt").to_str().unwrap()],
+        ))),
+        Ok(text_response("Full access complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    permission_mode.set(PermissionMode::FullAccess);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Read it.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_full")
+        .expect("run_script tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected script result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["exit_code"], 0);
+    assert_eq!(value["stdout"], "outside-secret");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_timeout_kills_descendant_processes() {
+    let directory = TempDirectory::new("script-timeout");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("slow.py"),
+        r#"import pathlib, subprocess, sys, time
+child = subprocess.Popen([
+    sys.executable,
+    "-c",
+    "import pathlib, time; time.sleep(2); pathlib.Path('escaped-marker').write_text('alive')",
+])
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.loop_config.tool_call_timeout = std::time::Duration::from_millis(500);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_slow",
+            "slow.py",
+            &[],
+        ))),
+        Ok(text_response("Timed out.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run slowly.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_slow")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
+        }
+    );
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    assert!(!workspace.join("escaped-marker").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_cancellation_kills_descendant_processes() {
+    let directory = TempDirectory::new("script-cancel");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("slow.py"),
+        r#"import pathlib, subprocess, sys, time
+child = subprocess.Popen([
+    sys.executable,
+    "-c",
+    "import pathlib, time; time.sleep(2); pathlib.Path('escaped-marker').write_text('alive')",
+])
+pathlib.Path('started.txt').write_text('started')
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![Ok(tool_response(run_script(
+        "call_script_cancel",
+        "slow.py",
+        &[],
+    )))]);
+    let host = open_host(config, provider, &clock);
+    let cancellation = Cancellation::new();
+    let cancel = cancellation.clone();
+    let started = workspace.join("started.txt");
+    let scope = scope();
+    let (outcome, ()) = tokio::join!(
+        host.run_turn(
+            &scope,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("Run and cancel.".to_owned()),
+            &cancellation,
+        ),
+        async {
+            for _ in 0..200 {
+                if started.exists() {
+                    cancel.cancel();
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("script did not start");
+        }
+    );
+    let outcome = outcome.unwrap();
+    assert_eq!(
+        outcome.execution.state,
+        ExecutionState::Stopped(ExecutionStop::Cancelled)
+    );
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_cancel")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
+        }
+    );
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    assert!(!workspace.join("escaped-marker").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_runs_posix_shell_scripts() {
+    let directory = TempDirectory::new("script-shell");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("hello.sh"),
+        "printf 'shell-ok\\n' > shell.txt\ncat shell.txt\n",
+    )
+    .unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script("call_script_sh", "hello.sh", &[]))),
+        Ok(text_response("Shell complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Run the shell script.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_sh")
+        .expect("run_script tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected script result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["exit_code"], 0);
+    assert_eq!(value["stdout"], "shell-ok\n");
+    assert!(workspace.join("shell.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_returns_nonzero_exit_codes_and_bounds_output() {
+    let directory = TempDirectory::new("script-exit");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("fail.py"),
+        "import sys; print('failed', file=sys.stderr); sys.exit(3)",
+    )
+    .unwrap();
+    let config = {
+        let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+        config.workspace_root = Some(workspace.clone());
+        config
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_fail",
+            "fail.py",
+            &[],
+        ))),
+        Ok(text_response("Script failed.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Run failing script.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_fail")
+        .expect("run_script tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected script result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["exit_code"], 3);
+    assert_eq!(value["stderr"], "failed\n");
+
+    std::fs::write(workspace.join("big.py"), "print('x' * 512)").unwrap();
+    let config = {
+        let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+        config.workspace_root = Some(workspace);
+        config.loop_config.max_tool_output_bytes = 64;
+        config
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script("call_script_big", "big.py", &[]))),
+        Ok(text_response("Output was too large.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Print too much.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_big")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "output_too_large".to_owned()
+        }
+    );
 }

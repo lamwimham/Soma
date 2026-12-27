@@ -8,7 +8,7 @@ The user-facing L2 approval card and system-presence check were removed on 2026-
 Approving a send does not reduce what leaves the device, and system authentication answers
 "who is at the device", not "which data may leave". The desktop now issues app-signed approval
 evidence automatically for every policy-gated L2 action: model sends, external tools, and MCP
-calls/reads. Policy and grants still apply; permission modes only govern workspace writes. The
+calls/reads. Policy and grants still apply; permission modes govern workspace writes and scripts. The
 permission mode and automatic approval evidence are not privacy controls.
 
 Privacy for cloud model use is a separate topic: keep the data local where possible, send the

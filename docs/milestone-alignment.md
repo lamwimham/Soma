@@ -29,7 +29,7 @@ product decision.
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI deferred | #51, #114 | Not scheduled |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit later |
 | M7 Distributed compute | Compute routing, budgets, settlement | Deferred; no concrete issues | — | Revisit after M5/M6 |
-| Post-MVP | Optional platform and client follow-ups | Not started; explicitly outside M0–M3 closure | Windows x64 (#113); MCP connection editing and credential references (#149); distribution/notarization; recorded Voice, deliverables, router/worker, compact-window, and activity-timeline backlog | Tracked for later; none blocks the local macOS MVP |
+| Post-MVP | Optional platform and client follow-ups | Workspace script execution (#151) implemented for macOS; other items not started | Windows x64 (#113); MCP connection editing and credential references (#149); sandboxed workspace script execution (#151, macOS); distribution/notarization; recorded Voice, deliverables, router/worker, compact-window, and activity-timeline backlog | Tracked for later; none blocks the local macOS MVP |
 
 ## Requirement-to-issue map
 
@@ -47,11 +47,12 @@ product decision.
 
 ## Next decision
 
-There are no open M0–M3 requirement items. M4 (#50) is the roadmap's next declared milestone,
-but it is not auto-started: device pairing and encrypted sync are not needed for local use. Choose
-the next product increment explicitly after validating the local MVP in use. Until then, do not
-open parallel work on M4/M5, Windows (#113), MCP connection configuration (#149), notarization,
-or the deferred UI rooms.
+There are no open M0–M3 requirement items. The selected post-MVP increment, sandboxed
+workspace script execution (#151), is implemented for macOS. M4 (#50) remains the roadmap's next
+declared milestone but has not been started; device pairing and encrypted sync are not needed for
+local use. The next increment should still be chosen explicitly. Do not open parallel work on
+M4/M5, Windows (#113), MCP connection configuration (#149), notarization, or the deferred UI
+rooms.
 
 ## Deferred / non-goals
 

@@ -109,6 +109,7 @@ struct Rule {
 
 enum ActionClass {
     Local,
+    Script,
     Model,
     WasmRead,
     WasmOutbound,
@@ -121,6 +122,7 @@ impl ActionClass {
         Some(match action_id.as_str() {
             "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
             | "memory.write" | "skill.load" | "workspace.write" => Self::Local,
+            "workspace.script" => Self::Script,
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,
@@ -139,7 +141,7 @@ impl ActionClass {
     fn risk(&self) -> RiskLevel {
         match self {
             Self::Local | Self::WasmRead => RiskLevel::L1,
-            Self::Model | Self::WasmOutbound | Self::Mcp => RiskLevel::L2,
+            Self::Script | Self::Model | Self::WasmOutbound | Self::Mcp => RiskLevel::L2,
             Self::UserOperated => RiskLevel::L3,
         }
     }
@@ -147,7 +149,7 @@ impl ActionClass {
     fn accepts_destination(&self, destination: &ActionDestination) -> bool {
         matches!(
             (self, destination),
-            (Self::Local | Self::WasmRead, ActionDestination::Local)
+            (Self::Local | Self::Script | Self::WasmRead, ActionDestination::Local)
                 | (Self::Model | Self::WasmOutbound, ActionDestination::Https(_))
                 // stdio MCP servers run locally; HTTP MCP servers stay bound to their HTTPS endpoint.
                 | (Self::Mcp, ActionDestination::Https(_) | ActionDestination::Local)

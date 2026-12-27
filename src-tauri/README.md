@@ -45,10 +45,13 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and authoriza
 - The **Permissions** selector persists `permission_mode` in `settings.json`. Old
   `external_tools_trusted` settings migrate (`true` -> **Full Access**, `false`/absent ->
   **Workspace Write**):
-  - **Read Only** refuses workspace file writes.
-  - **Workspace Write** (default) allows writes inside the workspace.
-  - **Full Access** is retained as a compatibility mode and currently allows the same workspace
-    writes.
+  - **Read Only** refuses workspace file writes and script execution.
+  - **Workspace Write** (default) allows writes inside the workspace and runs workspace scripts
+    under a Seatbelt sandbox.
+  - **Full Access** is retained as a compatibility mode, allows the same workspace writes, and
+    runs scripts directly.
+  Scripts are `.py`, `.sh`, or `.bash` files inside the workspace; arbitrary shell command
+  strings are not exposed.
   Permission modes do not gate approvals. User-initiated model sends, external tools, and MCP
   actions receive app-signed approval evidence automatically after policy checks; no approval
   card or OS presence prompt is shown. `SOMA_APPROVAL_MODE` and the interactive approval UI

@@ -26,8 +26,8 @@
   declared identity fail closed.
 - Built-in `memory_search` and `load_skill` are registered through the same API as external
   executors, so the loop has one dispatch path. When `HostConfig.workspace_root` is set, the
-  desktop host registers `write_file` through that same API with action `workspace.write` and
-  side-effecting execution confined to the workspace root.
+  macOS desktop host registers `write_file` with action `workspace.write` and `run_script` with
+  action `workspace.script`; both are side-effecting and confined to the workspace root.
 
 ## Current integration
 
@@ -50,6 +50,16 @@ authorization now evaluates the Wasm action with a `VerifiedPlugin` (artifact + 
 `wasm.memory_read` follows the normal policy path (`plugin` rule, L1 risk) and a missing rule
 denies without executing the module. Integration tests cover the allowed echo tool and the
 denied-no-dispatch case.
+
+## Workspace script execution
+
+When `HostConfig.workspace_root` is set on macOS, `agent-host` registers `run_script` as a
+side-effecting tool with the L2 action `workspace.script` and resource `workspace/script`.
+`Read Only` rejects it; `Workspace Write` invokes the interpreter through the macOS Seatbelt
+profile; `Full Access` invokes it directly. The tool rejects absolute paths, traversal, symlinks,
+unknown extensions, and unbounded arguments. It returns the exit code and bounded stdout/stderr,
+and has a scrubbed environment plus process-group cleanup. See
+[script execution](script-execution.md).
 
 ## Remaining #37 work
 

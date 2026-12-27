@@ -11,7 +11,7 @@ Tauri or webview code; the desktop shell depends on it.
 - `SkillCatalog` over host-supplied user and project roots.
 - `LocalPolicy` from the host policy document.
 - The optional `workspace_root` configuration, which registers the workspace-scoped
-  `write_file` tool and confines it to that directory.
+  `write_file` and `run_script` tools and confines them to that directory.
 - The injected `ModelProvider` adapter.
 - `AgentLoop` and `PolicyAuthorizer` for the bounded turn.
 
@@ -21,7 +21,8 @@ Tauri or webview code; the desktop shell depends on it.
 history, and runs the agent loop. Every model request and tool call passes through
 `PolicyAuthorizer`, which:
 
-1. Builds a prepared action for `model.invoke`, `memory.read`, `skill.load`, or `workspace.write`
+1. Builds a prepared action for `model.invoke`, `memory.read`, `skill.load`, `workspace.write`, or
+   `workspace.script`
    with host-owned facts and the current policy revision.
 2. Evaluates the local policy and appends the decision to the audit chain (a failed audit
    denies the request).
@@ -35,9 +36,13 @@ history, and runs the agent loop. Every model request and tool call passes throu
 or OS presence prompt. Tests implement the port with a local fake. Every route still produces
 the same challenge, grant, credential, and audit records.
 
-`HostConfig.permission_mode` is shared with the workspace `write_file` executor: **Read Only**
-returns `permission_denied` for workspace writes, while **Workspace Write** and **Full Access**
-allow the existing workspace-contained write path.
+`HostConfig.permission_mode` is shared with the workspace `write_file` and `run_script`
+executors. **Read Only** returns `permission_denied` for workspace writes and scripts;
+**Workspace Write** allows workspace writes and runs scripts under a macOS Seatbelt profile with
+network access disabled; **Full Access** runs scripts directly. Script execution is an L2
+`workspace.script` action with automatic signed evidence, grant, dispatch journal, and audit.
+The execution environment is scrubbed, output is bounded, and the process group is killed when a
+turn times out or is cancelled. See [script execution](../docs/script-execution.md).
 
 ## Host operations
 
@@ -45,7 +50,8 @@ allow the existing workspace-contained write path.
 - `capture_memory`, `search_memory`, `inspect_memory`, `delete_memory` for retained memory; all
   operations are scoped to the host agent DID.
 - `skill_summaries` for the catalog. Skill bodies load only through the `load_skill` tool.
-- `write_file` for workspace-scoped UTF-8 text writes. The desktop host defaults the workspace to
+- `write_file` for workspace-scoped UTF-8 text writes and `run_script` for workspace `.py`,
+  `.sh`, and `.bash` files with explicit arguments. The desktop host defaults the workspace to
   `~/SomaWorkspace`; an absolute `workspace_root` in `settings.json` overrides it.
 
 ## Boundaries

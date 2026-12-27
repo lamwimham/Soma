@@ -29,7 +29,8 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
   `SOMA_APPROVAL_MODE` and the interactive approval commands/events were removed on 2026-12-27.
 - The app-bar **Permissions** selector defaults to **Workspace Write** and offers **Read Only**,
   **Workspace Write**, and the retained **Full Access** compatibility choice. The mode is stored
-  in `settings.json` as `permission_mode`; modes only affect workspace file writes now.
+  in `settings.json` as `permission_mode`; modes gate workspace writes and scripts and do
+  not control approval behavior.
 - Use a throwaway app-data directory when possible, or back up/remove `provider.json`,
   `credentials.json`, `approval-signing-key`, and `settings.json` before testing first run.
   Record the platform, app version, and permission mode.
@@ -438,3 +439,32 @@ after the probe; no key or profile data is recorded here.
 The local macOS acceptance rows are complete. #36 closed on 2026-12-27; M1, M2, and M3 milestone
 status is tracked in [milestone alignment](milestone-alignment.md). Post-MVP work is tracked
 there separately.
+
+## Post-MVP macOS workspace script execution probe - 2026-12-27
+
+This probe covers post-MVP #151. It does not change the M0–M3 completion record above.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- Build: Developer ID-signed app bundle built 2026-12-27 20:07:00, version 0.1.0.
+  `codesign --verify --deep --strict` reports it valid and satisfying its Designated
+  Requirement. The bundle contains the `run_script` host integration and the updated
+  permission-mode hint.
+- Setup: temporary clean HOME with the configured `deepseek-chat` provider, **Workspace
+  Write**, and workspace `~/SomaWorkspace` under that temporary HOME. The temporary profile
+  is removed after the probe; no API key is recorded here.
+- **Windowed launch check** - The user-captured Soma window showed
+  `deepseek-chat · ready`, the **Workspace Write** selector, and the updated hint
+  "Workspace Write: workspace edits and scripts allowed". The conversation was empty at that
+  point and no approval card or OS presence prompt was shown.
+- **Host verification** - `cargo test --locked -p agent-host --test desktop_host run_script_`
+  passes seven tests on this host: Read Only rejection, sandboxed workspace writes with
+  outside reads/writes and network blocked, scrubbed environment, Full Access direct
+  execution, non-zero exit codes plus output budget, timeout descendant cleanup, and
+  cooperative-cancellation descendant cleanup. `cargo test -p agent-host --lib` also covers
+  the desktop development policy's L2 `workspace.script` rule and the script argument/path
+  validation.
+- **Scope and limitation** - The final windowed `run_script` invocation and result screenshot
+  were not completed: the automation host lacked macOS ScreenCapture and synthetic input
+  permissions, and the user could not perform the manual input. This record therefore covers
+  the signed-app windowed launch plus the macOS host execution tests above; it does not claim
+  a windowed tool-call result. The temporary profile was removed after the probe.
