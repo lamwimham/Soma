@@ -28,6 +28,34 @@ The UI remains static HTML/CSS/JS under `ui/` (`src-tauri/tauri.conf.json` point
 `frontendDist` at `../ui`) with no Node build step. The CSP allows only self-hosted scripts
 and styles (`style-src` also allows inline styles for script-driven presentation).
 
+## Desktop IA revision: Control Center and three-column workspace (P0)
+
+The desktop shell now follows a conversation-first three-column information architecture so
+consumer workflows stay on the conversation while global configuration moves out of the primary
+surface:
+
+- **Floating rail:** a slim 56px utility rail (collapsible to a bottom-left floating button,
+  persisted in `soma.layout.v1`) toggles the Workbench and opens the Control Center. It is window
+  chrome, not a content column; the future Workers entry is reserved and hidden.
+- **Column 1 Conversation:** the existing chat room, streaming draft, Stop/Retry, errors, setup
+  flow and permission hint. Topbar now keeps only brand, room and provider status; Memory,
+  Skills, MCP, Results and Permissions buttons were removed from the primary surface.
+- **Column 2 Workbench:** session-scoped artifacts only, starting with `Guide` and `Results`
+  tabs. It pushes the conversation (keeping at least 480px at the default 1100px window), becomes
+  an in-window overlay at ≤980px, and persists per-session state in `soma.dock.v1.<sessionId>`.
+  Memory/Skills/MCP are intentionally absent here.
+- **Control Center second screen:** an in-window full-workspace screen (`data-screen="control"`,
+  back to chat, `Cmd/Ctrl+,`, Escape) with sections for Memory, Skills, Connections (MCP), Model
+  (provider), Permissions & data, and Diagnostics. It reuses the existing IPC commands (`memory_*`,
+  `skill*`, `mcp_*`, `configure_provider`, `set_permission_mode`, `mcp_config_error`) and keeps
+  conversation/Workbench DOM state mounted while open.
+- **Column 3 Workers:** reserved and width 0 until the multi-worker capability lands; no fake
+  worker affordances are shown.
+- **Modules:** the UI is static native ES modules (`ui/app.js`, `ui/shell.js`, `ui/dom.js`) with no
+  Node build step; `ui/main.js` was renamed to `app.js`. Catalog keys were added for all new labels.
+
+The original Chat slice below remains the record of the MVP scope that preceded this IA revision.
+
 ## Scope shipped in the Chat first slice (#115 and follow-ups)
 
 ### Chat room

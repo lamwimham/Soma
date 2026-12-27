@@ -1,24 +1,15 @@
-/* Soma desktop UI — Rooms (Chat) first slice.
+/* Soma desktop UI — conversation-first workspace with Workbench and Control Center.
    All application copy comes from the Rust message catalog; the UI only renders
    structured values from IPC and events. Model output, tool bodies, and user
    text are inserted with textContent, never as HTML. */
-(() => {
-  const tauri = window.__TAURI__ || {};
-  const invoke = (command, args = {}) => tauri.core.invoke(command, args);
-  const listen = (event, handler) => tauri.event.listen(event, handler);
+import { create, setIcon } from './dom.js';
+import { createShell } from './shell.js';
 
-  const ICONS = {
-    check:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7"/></svg>',
-    alert:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17h.01"/></svg>',
-    arrow:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
-    tool:
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6.5 17 4l3 3-2.5 2.5"/><path d="m11 10 3 3"/><path d="M4 20l6.5-6.5"/><path d="M8 4l5 5"/></svg>',
-  };
+const tauri = window.__TAURI__ || {};
+const invoke = (command, args = {}) => tauri.core.invoke(command, args);
+const listen = (event, handler) => tauri.event.listen(event, handler);
 
-  const state = {
+const state = {
     messages: {},
     locale: 'en',
     provider: null,
@@ -31,15 +22,11 @@
     workingEl: null,
     streamEl: null,
     streamText: '',
-    resultsOpen: false,
-    memoryOpen: false,
     memoryItems: [],
     memoryQuery: '',
     memoryBusy: false,
-    skillsOpen: false,
     skills: [],
     skillsBusy: false,
-    mcpOpen: false,
     mcpServers: [],
     mcpBusy: false,
     mcpConfirmRemove: null,
@@ -70,6 +57,16 @@
     }
   }
 
+  const shell = createShell({
+    text,
+    onWorkbenchTab: () => {
+      renderResults(collectTools());
+    },
+    onControlSection: (section) => {
+      activateControlSection(section);
+    },
+  });
+
   const PERMISSION_HINT_KEYS = {
     read_only: 'ui.chat.hint.read_only',
     workspace_write: 'ui.chat.hint.workspace_write',
@@ -83,22 +80,6 @@
     if (hint) {
       hint.textContent = text(PERMISSION_HINT_KEYS[state.permissionMode] || PERMISSION_HINT_KEYS.workspace_write);
     }
-  }
-
-  function create(tag, className, value) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (value !== undefined && value !== null) node.textContent = value;
-    return node;
-  }
-
-  function setIcon(node, name) {
-    node.innerHTML = ICONS[name] || '';
-    return node;
-  }
-
-  function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   function scrollThread() {
@@ -122,6 +103,10 @@
     document.querySelectorAll('[data-i18n-aria-label]').forEach((element) => {
       const key = element.dataset.i18nAriaLabel;
       if (typeof state.messages[key] === 'string') element.setAttribute('aria-label', state.messages[key]);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((element) => {
+      const key = element.dataset.i18nTitle;
+      if (typeof state.messages[key] === 'string') element.setAttribute('title', state.messages[key]);
     });
     document.querySelectorAll('[data-i18n-placeholder]').forEach((element) => {
       const key = element.dataset.i18nPlaceholder;
@@ -152,6 +137,8 @@
     $('sendBtn').disabled = disabled;
     const permissions = $('permissionMode');
     if (permissions) permissions.disabled = state.busy;
+    const modelSubmit = $('modelSubmit');
+    if (modelSubmit) modelSubmit.disabled = state.busy;
     $('composerForm').classList.toggle('busy', state.busy);
   }
 
@@ -469,27 +456,123 @@
 
   function updateResults() {
     const tools = collectTools();
-    $('resultsCount').textContent = String(tools.length);
-    $('resultsBtn').setAttribute('aria-label', `${text('a11y.results', 'Results')} · ${tools.length}`);
+    const count = $('workbenchResultsCount');
+    if (count) count.textContent = String(tools.length);
+    const tab = $('workbenchTabResults');
+    if (tab) tab.setAttribute('aria-label', `${text('a11y.results', 'Results')} · ${tools.length}`);
     renderResults(tools);
   }
 
-  function setResultsOpen(open) {
-    state.resultsOpen = !!open;
-    if (state.resultsOpen) {
-      state.memoryOpen = false;
-      $('memoryDrawer').classList.remove('open');
-      $('memoryDrawer').setAttribute('aria-hidden', 'true');
-      $('memoryBtn').setAttribute('aria-expanded', 'false');
-      state.skillsOpen = false;
-      $('skillsDrawer').classList.remove('open');
-      $('skillsDrawer').setAttribute('aria-hidden', 'true');
-      $('skillsBtn').setAttribute('aria-expanded', 'false');
-      closeMcpDrawer();
+  /* ---------- control center navigation ---------- */
+
+  function setModelStatus(message) {
+    const node = $('modelStatus');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function setModelError(message) {
+    const node = $('modelError');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function populateModelForm() {
+    const provider = state.provider || {};
+    const select = $('modelProvider');
+    if (select) select.value = provider.provider_id || 'deepseek';
+    if ($('modelEndpoint')) $('modelEndpoint').value = provider.endpoint || '';
+    if ($('modelNameInput')) $('modelNameInput').value = provider.model_name || '';
+    if ($('modelKeyInput')) $('modelKeyInput').value = '';
+    const current = $('modelCurrent');
+    if (current) {
+      if (provider.mode === 'configured') {
+        current.textContent = formatText('ui.provider.configured', {
+          model: provider.model_name || provider.provider_id || '',
+        });
+      } else if (provider.mode === 'development') {
+        current.textContent = text('ui.provider.development');
+      } else {
+        current.textContent = text('ui.provider.unconfigured');
+      }
     }
-    $('resultsDrawer').classList.toggle('open', state.resultsOpen);
-    $('resultsDrawer').setAttribute('aria-hidden', state.resultsOpen ? 'false' : 'true');
-    $('resultsBtn').setAttribute('aria-expanded', state.resultsOpen ? 'true' : 'false');
+    setModelStatus('');
+    setModelError('');
+  }
+
+  async function updateModel(event) {
+    event.preventDefault();
+    if (state.busy) return;
+    const endpoint = $('modelEndpoint').value.trim();
+    const modelName = $('modelNameInput').value.trim();
+    const providerId = $('modelProvider').value;
+    const apiKey = $('modelKeyInput').value.trim();
+    if (!apiKey) {
+      setModelError(text('ui.setup.error_key'));
+      $('modelKeyInput').focus({ preventScroll: true });
+      return;
+    }
+    if (!endpoint || !modelName) {
+      setModelError(text('ui.setup.error_connect'));
+      return;
+    }
+    setModelError('');
+    setModelStatus('');
+    const submit = $('modelSubmit');
+    if (submit) submit.disabled = true;
+    try {
+      const bootstrap = await invoke('configure_provider', {
+        input: {
+          endpoint,
+          model_name: modelName,
+          provider_id: providerId,
+          api_key: apiKey,
+        },
+      });
+      applyBootstrap(bootstrap);
+      await renderProvider();
+      await loadHistory();
+      populateModelForm();
+      setModelStatus(text('ui.control.model.updated'));
+    } catch (_) {
+      setModelError(text('ui.setup.error_connect'));
+    } finally {
+      if (submit) submit.disabled = false;
+    }
+  }
+
+  async function loadDiagnostics() {
+    const status = $('diagnosticsStatus');
+    if (!status) return;
+    try {
+      const configError = await invoke('mcp_config_error').catch(() => false);
+      status.textContent = configError ? text('ui.mcp.config_error') : text('ui.control.diagnostics.ok');
+    } catch (_) {
+      status.textContent = text('ui.control.diagnostics.ok');
+    }
+  }
+
+  function activateControlSection(section) {
+    if (section === 'memory') {
+      renderMemoryList();
+      const input = $('memorySearchInput');
+      if (input) input.focus({ preventScroll: true });
+    } else if (section === 'skills') {
+      showSkillsStatus('');
+      renderSkillsList();
+      loadSkills(false);
+    } else if (section === 'connections') {
+      renderMcpList();
+      loadMcp();
+    } else if (section === 'model') {
+      populateModelForm();
+    } else if (section === 'permissions') {
+      renderPermissionMode();
+    } else if (section === 'diagnostics') {
+      loadDiagnostics();
+    }
   }
 
   /* ---------- memory ---------- */
@@ -682,28 +765,6 @@
     }
   }
 
-  function setMemoryOpen(open) {
-    state.memoryOpen = !!open;
-    if (state.memoryOpen) {
-      state.resultsOpen = false;
-      $('resultsDrawer').classList.remove('open');
-      $('resultsDrawer').setAttribute('aria-hidden', 'true');
-      $('resultsBtn').setAttribute('aria-expanded', 'false');
-      state.skillsOpen = false;
-      $('skillsDrawer').classList.remove('open');
-      $('skillsDrawer').setAttribute('aria-hidden', 'true');
-      $('skillsBtn').setAttribute('aria-expanded', 'false');
-      closeMcpDrawer();
-    }
-    $('memoryDrawer').classList.toggle('open', state.memoryOpen);
-    $('memoryDrawer').setAttribute('aria-hidden', state.memoryOpen ? 'false' : 'true');
-    $('memoryBtn').setAttribute('aria-expanded', state.memoryOpen ? 'true' : 'false');
-    if (state.memoryOpen) {
-      renderMemoryList();
-      $('memorySearchInput').focus({ preventScroll: true });
-    }
-  }
-
   /* ---------- skills ---------- */
 
   function showSkillsError(message) {
@@ -830,38 +891,7 @@
     }
   }
 
-  function setSkillsOpen(open) {
-    state.skillsOpen = !!open;
-    if (state.skillsOpen) {
-      state.resultsOpen = false;
-      $('resultsDrawer').classList.remove('open');
-      $('resultsDrawer').setAttribute('aria-hidden', 'true');
-      $('resultsBtn').setAttribute('aria-expanded', 'false');
-      state.memoryOpen = false;
-      $('memoryDrawer').classList.remove('open');
-      $('memoryDrawer').setAttribute('aria-hidden', 'true');
-      $('memoryBtn').setAttribute('aria-expanded', 'false');
-      closeMcpDrawer();
-    }
-    $('skillsDrawer').classList.toggle('open', state.skillsOpen);
-    $('skillsDrawer').setAttribute('aria-hidden', state.skillsOpen ? 'false' : 'true');
-    $('skillsBtn').setAttribute('aria-expanded', state.skillsOpen ? 'true' : 'false');
-    if (state.skillsOpen) {
-      showSkillsStatus('');
-      renderSkillsList();
-      loadSkills(false);
-      $('skillsClose').focus({ preventScroll: true });
-    }
-  }
-
   /* ---------- MCP ---------- */
-
-  function closeMcpDrawer() {
-    state.mcpOpen = false;
-    $('mcpDrawer').classList.remove('open');
-    $('mcpDrawer').setAttribute('aria-hidden', 'true');
-    $('mcpBtn').setAttribute('aria-expanded', 'false');
-  }
 
   function showMcpError(message) {
     const node = $('mcpError');
@@ -1307,33 +1337,6 @@
     }
   }
 
-  function setMcpOpen(open) {
-    state.mcpOpen = !!open;
-    state.mcpConfirmRemove = null;
-    if (state.mcpOpen) {
-      state.resultsOpen = false;
-      $('resultsDrawer').classList.remove('open');
-      $('resultsDrawer').setAttribute('aria-hidden', 'true');
-      $('resultsBtn').setAttribute('aria-expanded', 'false');
-      state.memoryOpen = false;
-      $('memoryDrawer').classList.remove('open');
-      $('memoryDrawer').setAttribute('aria-hidden', 'true');
-      $('memoryBtn').setAttribute('aria-expanded', 'false');
-      state.skillsOpen = false;
-      $('skillsDrawer').classList.remove('open');
-      $('skillsDrawer').setAttribute('aria-hidden', 'true');
-      $('skillsBtn').setAttribute('aria-expanded', 'false');
-    }
-    $('mcpDrawer').classList.toggle('open', state.mcpOpen);
-    $('mcpDrawer').setAttribute('aria-hidden', state.mcpOpen ? 'false' : 'true');
-    $('mcpBtn').setAttribute('aria-expanded', state.mcpOpen ? 'true' : 'false');
-    if (state.mcpOpen) {
-      renderMcpList();
-      loadMcp();
-      $('mcpClose').focus({ preventScroll: true });
-    }
-  }
-
   function openPreview(tool, trigger) {
     const body = $('previewBody');
     body.replaceChildren();
@@ -1489,6 +1492,7 @@
     state.permissionMode = bootstrap && bootstrap.permission_mode ? bootstrap.permission_mode : 'workspace_write';
     applyStaticCopy();
     renderPermissionMode();
+    shell.useSession(bootstrap && bootstrap.conversation_id ? bootstrap.conversation_id : null);
     document.body.classList.remove('booting');
   }
 
@@ -1525,19 +1529,16 @@
     state.memoryItems = [];
     state.memoryQuery = '';
     state.memoryBusy = false;
-    state.memoryOpen = false;
     $('memorySearchInput').value = '';
     $('memoryCaptureInput').value = '';
     showMemoryError('');
     showMemoryStatus('');
     updateMemoryBusy();
-    state.skillsOpen = false;
     state.skills = [];
     state.skillsBusy = false;
     showSkillsError('');
     showSkillsStatus('');
     updateSkillsBusy();
-    state.mcpOpen = false;
     state.mcpServers = [];
     state.mcpBusy = false;
     state.mcpConfirmRemove = null;
@@ -1545,12 +1546,11 @@
     state.mcpSkillFiles = {};
     state.mcpPromptArgs = {};
     showMcpError('');
+    if ($('modelKeyInput')) $('modelKeyInput').value = '';
+    setModelStatus('');
+    setModelError('');
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
-    setResultsOpen(false);
-    setMemoryOpen(false);
-    setSkillsOpen(false);
-    setMcpOpen(false);
     setBusy(false);
     await renderProvider();
     await loadHistory();
@@ -1589,17 +1589,11 @@
       event.preventDefault();
       $('composerForm').requestSubmit();
     });
-    $('resultsBtn').addEventListener('click', () => setResultsOpen(!state.resultsOpen));
-    $('memoryBtn').addEventListener('click', () => setMemoryOpen(!state.memoryOpen));
-    $('memoryClose').addEventListener('click', () => setMemoryOpen(false));
     $('memorySearchForm').addEventListener('submit', searchMemory);
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
-    $('skillsBtn').addEventListener('click', () => setSkillsOpen(!state.skillsOpen));
-    $('skillsClose').addEventListener('click', () => setSkillsOpen(false));
     $('skillsRefreshBtn').addEventListener('click', () => loadSkills(true));
-    $('mcpBtn').addEventListener('click', () => setMcpOpen(!state.mcpOpen));
-    $('mcpClose').addEventListener('click', () => setMcpOpen(false));
     $('mcpRefreshBtn').addEventListener('click', () => loadMcp());
+    $('modelForm').addEventListener('submit', updateModel);
     $('permissionMode').addEventListener('change', async (event) => {
       const mode = event.target.value;
       if (mode === state.permissionMode) return;
@@ -1614,7 +1608,6 @@
         updateComposer();
       }
     });
-    $('resultsClose').addEventListener('click', () => setResultsOpen(false));
     $('previewClose').addEventListener('click', closePreview);
     $('previewModal').addEventListener('click', (event) => {
       if (event.target === $('previewModal')) closePreview();
@@ -1623,23 +1616,14 @@
       if (event.key !== 'Escape') return;
       if (!$('previewModal').hidden) {
         closePreview();
-      } else if (state.mcpOpen) {
-        setMcpOpen(false);
-        $('mcpBtn').focus({ preventScroll: true });
-      } else if (state.skillsOpen) {
-        setSkillsOpen(false);
-        $('skillsBtn').focus({ preventScroll: true });
-      } else if (state.memoryOpen) {
-        setMemoryOpen(false);
-        $('memoryBtn').focus({ preventScroll: true });
-      } else if (state.resultsOpen) {
-        setResultsOpen(false);
-        $('resultsBtn').focus({ preventScroll: true });
+      } else {
+        shell.handleEscape();
       }
     });
   }
 
   async function boot() {
+    shell.bind();
     bindEvents();
     try {
       if (!tauri.core || !tauri.event) throw new Error('Tauri IPC is unavailable');
@@ -1657,4 +1641,3 @@
   }
 
   boot();
-})();

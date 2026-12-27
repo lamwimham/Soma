@@ -15,7 +15,7 @@
     <p data-i18n="ui.boot.failed">Soma could not start. Restart the app.</p>
   </div>
 
-  <div class="app" id="app" hidden>
+  <div class="app" id="app" data-screen="workspace" hidden>
     <header class="topbar">
       <div class="brand">
         <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21v-8"/><path d="M12 13c0-4.4 3.1-7 7-7 0 4.4-2.6 7-7 7Z"/><path d="M12 13c0-3.2-2.2-5.4-5.4-5.4 0 3.2 1.9 5.4 5.4 5.4Z"/></svg>
@@ -26,143 +26,234 @@
         <span class="provider" id="providerStatus" role="status" aria-label="Model provider" data-i18n-aria-label="a11y.provider">
           <i class="status-dot"></i><span id="providerLabel"></span>
         </span>
-        <label class="tool-policy" for="permissionMode">
-          <span class="tool-policy-label" data-i18n="ui.permissions.label">Permissions</span>
-          <select id="permissionMode" aria-label="Permission mode" data-i18n-aria-label="a11y.permission_mode">
-            <option value="read_only" data-i18n="ui.permissions.read_only">Read Only</option>
-            <option value="workspace_write" data-i18n="ui.permissions.workspace_write">Workspace Write</option>
-            <option value="full_access" data-i18n="ui.permissions.full_access">Full Access</option>
-          </select>
-        </label>
-        <button class="top-btn memory-btn" id="memoryBtn" type="button" aria-expanded="false" aria-label="Memory" data-i18n-aria-label="a11y.memory">
-          <span data-i18n="ui.memory.title">Memory</span>
-        </button>
-        <button class="top-btn skills-btn" id="skillsBtn" type="button" aria-expanded="false" aria-label="Skills" data-i18n-aria-label="a11y.skills">
-          <span data-i18n="ui.skills.title">Skills</span>
-        </button>
-        <button class="top-btn mcp-btn" id="mcpBtn" type="button" aria-expanded="false" aria-label="MCP" data-i18n-aria-label="a11y.mcp">
-          <span data-i18n="ui.mcp.title">MCP</span>
-        </button>
-        <button class="top-btn results-btn" id="resultsBtn" type="button" aria-expanded="false" aria-label="Results" data-i18n-aria-label="a11y.results">
-          <span data-i18n="ui.results.title">Results</span><span class="count" id="resultsCount">0</span>
-        </button>
       </div>
     </header>
 
-    <div class="workspace">
-      <main class="stage">
-        <section class="empty-state" id="emptyState" aria-labelledby="emptyTitle">
-          <div class="empty-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-9"/><path d="M12 12c0-4.6 3.2-7.3 7.4-7.3 0 4.6-2.7 7.3-7.4 7.3Z"/><path d="M12 12c0-3.4-2.3-5.6-5.7-5.6 0 3.4 2 5.6 5.7 5.6Z"/></svg>
-          </div>
-          <h1 id="emptyTitle" data-i18n="ui.chat.empty_title">What's on your mind?</h1>
-          <p data-i18n="ui.chat.empty_body">Type a request below. Soma stores your conversation history on this device.</p>
-        </section>
-
-        <section class="thread-wrap" id="threadWrap" aria-label="Conversation" data-i18n-aria-label="a11y.message_list">
-          <div class="thread" id="thread" role="log" aria-live="polite" aria-relevant="additions text"></div>
-        </section>
-
-        <div class="composer-dock" id="composerDock">
-          <div class="dock-inner">
-            <form class="composer" id="composerForm" autocomplete="off">
-              <input id="composerInput" type="text" placeholder="Message Soma…" data-i18n-placeholder="ui.chat.placeholder" aria-label="Message input" data-i18n-aria-label="a11y.message_input" disabled>
-              <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-              </button>
-            </form>
-            <p class="dock-hint">
-              <span id="permissionHint" data-i18n="ui.chat.hint.workspace_write">Workspace Write: workspace edits; external tools ask first</span>
-              <span class="sep">·</span>
-              <kbd>Enter</kbd>
-              <span data-i18n="ui.chat.send_hint">Enter to send</span>
-            </p>
-          </div>
-        </div>
-      </main>
-
-      <aside class="side-drawer" id="resultsDrawer" aria-hidden="true" aria-label="Results" data-i18n-aria-label="a11y.results">
-        <div class="drawer-head">
-          <div>
-            <p class="eyebrow" data-i18n="ui.results.eyebrow">Collected work</p>
-            <h2 data-i18n="ui.results.title">Results</h2>
-          </div>
-          <button class="icon-btn" id="resultsClose" type="button" aria-label="Close results" data-i18n-aria-label="a11y.close">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    <div class="workspace" id="workspace">
+      <nav class="rail" id="rail" aria-label="Workspace tools" data-i18n-aria-label="a11y.rail">
+        <div class="rail-group">
+          <button class="rail-btn" id="workbenchBtn" type="button" aria-controls="workbenchColumn" aria-expanded="false" aria-label="Workbench" data-i18n-aria-label="a11y.workbench" title="Workbench" data-i18n-title="ui.rail.workbench">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
+          </button>
+          <button class="rail-btn" id="workersBtn" type="button" aria-label="Workers" data-i18n-aria-label="ui.rail.workers" title="Workers" data-i18n-title="ui.rail.workers" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.2"/><path d="M15 19a4.5 4.5 0 0 1 6 0"/></svg>
           </button>
         </div>
-        <p class="drawer-sub" data-i18n="ui.results.subtitle">Tool outcomes and references worth keeping from this conversation.</p>
-        <div class="drawer-body" id="resultsBody"></div>
-      </aside>
+        <div class="rail-foot">
+          <button class="rail-btn" id="controlCenterBtn" type="button" aria-label="Control Center" data-i18n-aria-label="a11y.control_center" title="Control Center" data-i18n-title="ui.rail.control_center">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+          </button>
+          <button class="rail-btn rail-collapse" id="railCollapseBtn" type="button" aria-label="Hide tools" data-i18n-aria-label="a11y.rail_collapse" title="Hide tools" data-i18n-title="ui.rail.collapse" aria-expanded="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
+          </button>
+        </div>
+      </nav>
+      <button class="rail-open" id="railOpenBtn" type="button" aria-label="Show tools" data-i18n-aria-label="a11y.rail_expand" title="Show tools" data-i18n-title="ui.rail.expand" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
+      </button>
 
-      <aside class="side-drawer" id="memoryDrawer" aria-hidden="true" aria-label="Memory" data-i18n-aria-label="a11y.memory">
-        <div class="drawer-head">
-          <div>
+      <div class="columns" id="columns">
+        <main class="stage conversation-column" id="conversationColumn">
+          <section class="empty-state" id="emptyState" aria-labelledby="emptyTitle">
+            <div class="empty-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-9"/><path d="M12 12c0-4.6 3.2-7.3 7.4-7.3 0 4.6-2.7 7.3-7.4 7.3Z"/><path d="M12 12c0-3.4-2.3-5.6-5.7-5.6 0 3.4 2 5.6 5.7 5.6Z"/></svg>
+            </div>
+            <h1 id="emptyTitle" data-i18n="ui.chat.empty_title">What's on your mind?</h1>
+            <p data-i18n="ui.chat.empty_body">Type a request below. Soma stores your conversation history on this device.</p>
+          </section>
+
+          <section class="thread-wrap" id="threadWrap" aria-label="Conversation" data-i18n-aria-label="a11y.message_list">
+            <div class="thread" id="thread" role="log" aria-live="polite" aria-relevant="additions text"></div>
+          </section>
+
+          <div class="composer-dock" id="composerDock">
+            <div class="dock-inner">
+              <form class="composer" id="composerForm" autocomplete="off">
+                <input id="composerInput" type="text" placeholder="Message Soma…" data-i18n-placeholder="ui.chat.placeholder" aria-label="Message input" data-i18n-aria-label="a11y.message_input" disabled>
+                <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                </button>
+              </form>
+              <p class="dock-hint">
+                <span id="permissionHint" data-i18n="ui.chat.hint.workspace_write">Workspace Write: workspace edits; external tools ask first</span>
+                <span class="sep">·</span>
+                <kbd>Enter</kbd>
+                <span data-i18n="ui.chat.send_hint">Enter to send</span>
+              </p>
+            </div>
+          </div>
+        </main>
+
+        <aside class="column workbench-column" id="workbenchColumn" aria-label="Workbench" data-i18n-aria-label="a11y.workbench" aria-hidden="true">
+          <header class="wb-head">
+            <div class="wb-tabs" role="tablist" aria-label="Workbench tabs" data-i18n-aria-label="a11y.workbench_tabs">
+              <button class="wb-tab" id="workbenchTabGuide" type="button" role="tab" aria-selected="true" aria-controls="workbenchGuide" data-workbench-tab="guide" data-i18n="ui.workbench.guide">Guide</button>
+              <button class="wb-tab" id="workbenchTabResults" type="button" role="tab" aria-selected="false" aria-controls="workbenchResults" data-workbench-tab="results">
+                <span data-i18n="ui.results.title">Results</span><span class="count" id="workbenchResultsCount">0</span>
+              </button>
+            </div>
+            <button class="icon-btn" id="workbenchClose" type="button" aria-label="Close workbench" data-i18n-aria-label="ui.workbench.close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </header>
+          <div class="wb-body">
+            <section class="wb-panel wb-guide" id="workbenchGuide" role="tabpanel" aria-labelledby="workbenchTabGuide">
+              <p class="eyebrow" data-i18n="ui.results.eyebrow">Collected work</p>
+              <h2 data-i18n="ui.workbench.guide_title">Shelf for this conversation</h2>
+              <p data-i18n="ui.workbench.guide_body">Results and references stay beside the chat. Open a tool line or result to preview it.</p>
+              <button class="wb-guide-action" id="guideOpenResults" type="button" data-i18n="ui.workbench.open_results">Open results</button>
+            </section>
+            <section class="wb-panel" id="workbenchResults" role="tabpanel" aria-labelledby="workbenchTabResults" hidden>
+              <div class="drawer-body" id="resultsBody"></div>
+            </section>
+          </div>
+        </aside>
+
+        <aside class="column workers-column" id="workersColumn" hidden aria-hidden="true"></aside>
+      </div>
+    </div>
+
+    <section class="control-center" id="controlCenter" hidden aria-label="Control Center" data-i18n-aria-label="a11y.control_center">
+      <header class="cc-head">
+        <button class="cc-back" id="controlBack" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+          <span data-i18n="ui.control.back">Back to chat</span>
+        </button>
+        <div class="cc-heading">
+          <p class="eyebrow" data-i18n="ui.control.eyebrow">Agent settings</p>
+          <h1 data-i18n="ui.control.title">Control Center</h1>
+        </div>
+      </header>
+      <div class="cc-layout">
+        <nav class="cc-nav" aria-label="Control Center sections" data-i18n-aria-label="ui.control.sections">
+          <button class="cc-nav-btn" type="button" data-control-section="memory" data-i18n="ui.control.nav.memory">Memory</button>
+          <button class="cc-nav-btn" type="button" data-control-section="skills" data-i18n="ui.control.nav.skills">Skills</button>
+          <button class="cc-nav-btn" type="button" data-control-section="connections" data-i18n="ui.control.nav.connections">Connections</button>
+          <button class="cc-nav-btn" type="button" data-control-section="model" data-i18n="ui.control.nav.model">Model</button>
+          <button class="cc-nav-btn" type="button" data-control-section="permissions" data-i18n="ui.control.nav.permissions">Permissions &amp; data</button>
+          <button class="cc-nav-btn" type="button" data-control-section="diagnostics" data-i18n="ui.control.nav.diagnostics">Diagnostics</button>
+        </nav>
+        <div class="cc-panes">
+          <section class="cc-pane" data-control-pane="memory">
             <p class="eyebrow" data-i18n="ui.memory.eyebrow">Retained context</p>
             <h2 data-i18n="ui.memory.title">Memory</h2>
-          </div>
-          <button class="icon-btn" id="memoryClose" type="button" aria-label="Close memory" data-i18n-aria-label="a11y.close">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-          </button>
-        </div>
-        <p class="drawer-sub" data-i18n="ui.memory.subtitle">Search, inspect, and remove what Soma remembers for this agent.</p>
-        <div class="drawer-body memory-body">
-          <form class="memory-form" id="memorySearchForm" autocomplete="off">
-            <input id="memorySearchInput" type="search" placeholder="Search retained memory" data-i18n-placeholder="ui.memory_placeholder" aria-label="Search retained memory" data-i18n-aria-label="ui.memory_placeholder" maxlength="512">
-            <button class="memory-submit" type="submit" data-i18n="action.search">Search</button>
-          </form>
-          <form class="memory-form" id="memoryCaptureForm" autocomplete="off">
-            <input id="memoryCaptureInput" type="text" placeholder="Save a memory item" data-i18n-placeholder="ui.memory_capture_placeholder" aria-label="Save a memory item" data-i18n-aria-label="ui.memory_capture_placeholder">
-            <button class="memory-submit" type="submit" data-i18n="action.save">Save</button>
-          </form>
-          <p class="memory-status" id="memoryStatus" role="status" hidden></p>
-          <p class="memory-error" id="memoryError" role="alert" hidden></p>
-          <div class="memory-list" id="memoryList" aria-label="Retained memory list" data-i18n-aria-label="a11y.memory_list"></div>
-        </div>
-      </aside>
+            <p class="cc-sub" data-i18n="ui.memory.subtitle">Search, inspect, and remove what Soma remembers for this agent.</p>
+            <div class="drawer-body memory-body">
+              <form class="memory-form" id="memorySearchForm" autocomplete="off">
+                <input id="memorySearchInput" type="search" placeholder="Search retained memory" data-i18n-placeholder="ui.memory_placeholder" aria-label="Search retained memory" data-i18n-aria-label="ui.memory_placeholder" maxlength="512">
+                <button class="memory-submit" type="submit" data-i18n="action.search">Search</button>
+              </form>
+              <form class="memory-form" id="memoryCaptureForm" autocomplete="off">
+                <input id="memoryCaptureInput" type="text" placeholder="Save a memory item" data-i18n-placeholder="ui.memory_capture_placeholder" aria-label="Save a memory item" data-i18n-aria-label="ui.memory_capture_placeholder">
+                <button class="memory-submit" type="submit" data-i18n="action.save">Save</button>
+              </form>
+              <p class="memory-status" id="memoryStatus" role="status" hidden></p>
+              <p class="memory-error" id="memoryError" role="alert" hidden></p>
+              <div class="memory-list" id="memoryList" aria-label="Retained memory list" data-i18n-aria-label="a11y.memory_list"></div>
+            </div>
+          </section>
 
-      <aside class="side-drawer" id="skillsDrawer" aria-hidden="true" aria-label="Skills" data-i18n-aria-label="a11y.skills">
-        <div class="drawer-head">
-          <div>
+          <section class="cc-pane" data-control-pane="skills" hidden>
             <p class="eyebrow" data-i18n="ui.skills.eyebrow">Local capabilities</p>
             <h2 data-i18n="ui.skills.title">Skills</h2>
-          </div>
-          <button class="icon-btn" id="skillsClose" type="button" aria-label="Close skills" data-i18n-aria-label="a11y.close">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-          </button>
-        </div>
-        <p class="drawer-sub" data-i18n="ui.skills.subtitle">Skills loaded on demand from this agent's local folders.</p>
-        <div class="drawer-body skills-body">
-          <div class="skills-toolbar">
-            <button class="skill-refresh" id="skillsRefreshBtn" type="button" data-i18n="ui.skills.refresh">Refresh</button>
-          </div>
-          <p class="memory-status" id="skillsStatus" role="status" hidden></p>
-          <p class="memory-error" id="skillsError" role="alert" hidden></p>
-          <div class="skills-list" id="skillsList" aria-label="Available skills" data-i18n-aria-label="a11y.skill_list"></div>
-        </div>
-      </aside>
+            <p class="cc-sub" data-i18n="ui.skills.subtitle">Skills loaded on demand from this agent's local folders.</p>
+            <div class="drawer-body skills-body">
+              <div class="skills-toolbar">
+                <button class="skill-refresh" id="skillsRefreshBtn" type="button" data-i18n="ui.skills.refresh">Refresh</button>
+              </div>
+              <p class="memory-status" id="skillsStatus" role="status" hidden></p>
+              <p class="memory-error" id="skillsError" role="alert" hidden></p>
+              <div class="skills-list" id="skillsList" aria-label="Available skills" data-i18n-aria-label="a11y.skill_list"></div>
+            </div>
+          </section>
 
-      <aside class="side-drawer" id="mcpDrawer" aria-hidden="true" aria-label="MCP" data-i18n-aria-label="a11y.mcp">
-        <div class="drawer-head">
-          <div>
-            <p class="eyebrow" data-i18n="ui.mcp.eyebrow">External capabilities</p>
-            <h2 data-i18n="ui.mcp.title">MCP</h2>
-          </div>
-          <button class="icon-btn" id="mcpClose" type="button" aria-label="Close MCP" data-i18n-aria-label="a11y.close">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-          </button>
+          <section class="cc-pane" data-control-pane="connections" hidden>
+            <p class="eyebrow" data-i18n="ui.control.connections.eyebrow">External tools &amp; data</p>
+            <h2 data-i18n="ui.control.connections.title">Connections</h2>
+            <p class="cc-sub" data-i18n="ui.control.connections.subtitle">Connect external tools and data sources. Server details stay under Advanced.</p>
+            <div class="drawer-body mcp-body">
+              <div class="skills-toolbar">
+                <button class="skill-refresh" id="mcpRefreshBtn" type="button" data-i18n="ui.mcp.refresh">Refresh</button>
+              </div>
+              <p class="memory-error" id="mcpError" role="alert" hidden></p>
+              <p class="memory-status" id="mcpStatus" role="status" hidden></p>
+              <div class="mcp-list" id="mcpList" aria-label="MCP servers" data-i18n-aria-label="a11y.mcp_list"></div>
+              <details class="cc-advanced">
+                <summary data-i18n="ui.control.connections.advanced">Advanced details</summary>
+                <p class="mcp-hint" data-i18n="ui.mcp.config_hint">Servers are read from mcp.json in Soma's app-data folder at launch.</p>
+              </details>
+            </div>
+          </section>
+
+          <section class="cc-pane" data-control-pane="model" hidden>
+            <p class="eyebrow" data-i18n="ui.control.model.eyebrow">Conversation engine</p>
+            <h2 data-i18n="ui.control.model.title">Model</h2>
+            <p class="cc-sub" data-i18n="ui.control.model.subtitle">Connect or switch the model used by this agent.</p>
+            <div class="drawer-body">
+              <div class="model-current">
+                <span data-i18n="ui.control.model.current">Current model</span>
+                <strong id="modelCurrent">—</strong>
+              </div>
+              <form class="model-form" id="modelForm" novalidate>
+                <label class="field">
+                  <span data-i18n="ui.setup.provider">Provider</span>
+                  <select id="modelProvider" aria-label="Provider">
+                    <option value="deepseek" data-i18n="ui.setup.provider_value">DeepSeek · Chat Completions</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="ui.setup.endpoint">Endpoint</span>
+                  <input id="modelEndpoint" type="url" spellcheck="false" required>
+                </label>
+                <div class="field-row">
+                  <label class="field">
+                    <span data-i18n="ui.setup.model">Model</span>
+                    <input id="modelNameInput" type="text" spellcheck="false" required>
+                  </label>
+                  <label class="field">
+                    <span data-i18n="ui.setup.api_key">API key</span>
+                    <input id="modelKeyInput" type="password" placeholder="sk-…" data-i18n-placeholder="ui.setup.key_placeholder" autocomplete="off">
+                  </label>
+                </div>
+                <p class="setup-note">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                  <span data-i18n="ui.setup.note">Your key is stored locally in a restricted file. It never appears in chat, results, or audit.</span>
+                </p>
+                <p class="memory-status" id="modelStatus" role="status" hidden></p>
+                <p class="memory-error" id="modelError" role="alert" hidden></p>
+                <button class="setup-connect model-submit" id="modelSubmit" type="submit" data-i18n="ui.control.model.save">Update model</button>
+              </form>
+            </div>
+          </section>
+
+          <section class="cc-pane" data-control-pane="permissions" hidden>
+            <p class="eyebrow" data-i18n="ui.control.permissions.eyebrow">Local-first controls</p>
+            <h2 data-i18n="ui.control.permissions.title">Permissions &amp; data</h2>
+            <p class="cc-sub" data-i18n="ui.control.permissions.subtitle">Choose what Soma may change on this device. Conversation history stays local.</p>
+            <div class="drawer-body">
+              <label class="field cc-field" for="permissionMode">
+                <span data-i18n="ui.permissions.label">Permissions</span>
+                <select id="permissionMode" aria-label="Permission mode" data-i18n-aria-label="a11y.permission_mode">
+                  <option value="read_only" data-i18n="ui.permissions.read_only">Read Only</option>
+                  <option value="workspace_write" data-i18n="ui.permissions.workspace_write">Workspace Write</option>
+                  <option value="full_access" data-i18n="ui.permissions.full_access">Full Access</option>
+                </select>
+              </label>
+            </div>
+          </section>
+
+          <section class="cc-pane" data-control-pane="diagnostics" hidden>
+            <p class="eyebrow" data-i18n="ui.control.diagnostics.eyebrow">Local runtime</p>
+            <h2 data-i18n="ui.control.diagnostics.title">Diagnostics</h2>
+            <p class="cc-sub" data-i18n="ui.control.diagnostics.subtitle">Local data location and connection status.</p>
+            <div class="drawer-body">
+              <p class="cc-note" data-i18n="ui.control.diagnostics.version">Everything stays on this device. Soma 0.1.0.</p>
+              <p class="cc-note" id="diagnosticsStatus" data-i18n="ui.control.diagnostics.ok">Local storage and services are ready.</p>
+            </div>
+          </section>
         </div>
-        <p class="drawer-sub" data-i18n="ui.mcp.subtitle">Configured MCP servers and the capabilities they advertise.</p>
-        <div class="drawer-body mcp-body">
-          <p class="mcp-hint" data-i18n="ui.mcp.config_hint">Servers are read from mcp.json in Soma's app-data folder at launch.</p>
-          <div class="skills-toolbar">
-            <button class="skill-refresh" id="mcpRefreshBtn" type="button" data-i18n="ui.mcp.refresh">Refresh</button>
-          </div>
-          <p class="memory-error" id="mcpError" role="alert" hidden></p>
-          <div class="mcp-list" id="mcpList" aria-label="MCP servers" data-i18n-aria-label="a11y.mcp_list"></div>
-        </div>
-      </aside>
-    </div>
+      </div>
+    </section>
   </div>
 
   <div class="setup" id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle" aria-label="First-run model setup" data-i18n-aria-label="a11y.setup">
@@ -225,6 +316,6 @@
     </div>
   </div>
 
-  <script src="main.js" defer></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
