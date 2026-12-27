@@ -41,9 +41,13 @@ and styles (`style-src` also allows inline styles for script-driven presentation
   previous round's draft, while tool results still appear only in the committed turn.
 - Sending is explicit: Enter/submit sends, the composer is disabled while a turn or approval is
   active, and only one turn can be started from the UI at a time.
-- While a turn runs, a working row offers **Stop**; cancellation leaves a "Stopped. Nothing was
-  sent." note (or marks an open approval card as stopped) and the committed user message stays
-  in place.
+- While a turn runs, a working row offers **Stop**. Clicking it disables the control and changes
+  it to "Stopping…", suppresses further `model-stream` deltas, and cancels the active turn; if the
+  turn has not yet installed its cancellation handle the UI retries briefly. Cancellation leaves a
+  "Stopped. Nothing was sent." note with per-turn trajectory stats (`Rounds`,
+  `Tool calls`, and elapsed `Time`), or marks an open approval card as stopped; the committed user
+  message stays in place. The backend's request-id-scoped active-turn guard clears on return or
+  drop, and dropping the provider future releases an in-flight streaming request.
 - Provider, credential, policy, and other turn failures render an inline error card with the
   catalog message, a retry hint, and **Retry**. Retry uses `retry_turn`; the user message is not
   sent twice.
@@ -265,6 +269,11 @@ installed.
   answer, denied receipt + Try again, offline error + retry, Stop, session chip + reuse +
   revoke, echo provider, Results shelf, and result preview. No console errors or horizontal
   overflow were reported.
+- A temporary process-only browser mock for the turn-stop path exercised **Stop** during
+  `model-stream` deltas, an initial `cancel_turn` miss followed by a successful retry, suppression
+  of further deltas, the stopped note with `Rounds`/`Tool calls`/`Time`, and composer re-enable.
+  The agent-loop tests also cancel a blocking streaming provider and assert its future is dropped
+  and its stats recorded.
 - A temporary process-only browser mock for the MCP drawer exercised resource text and binary
   display, prompt JSON argument validation and message rendering, remote Skill and listed-file
   rendering, the inline `mcp.read` approval card outside a turn, allow/deny outcomes, disabled

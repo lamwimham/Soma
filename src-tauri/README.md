@@ -12,7 +12,8 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and approval 
   audit path as the headless host tests.
 - The UI is static HTML/CSS/JS at `../ui` with no Node build step. It implements the Chat
   room, first-run setup card, **Permissions** selector, inline approval card + session chip
-  for approval-gated L2 actions, Stop/Retry, streamed assistant text, the Results shelf, the
+  for approval-gated L2 actions, Stop/Retry (Stop reports per-turn trajectory stats), streamed
+  assistant text, the Results shelf, the
   Memory drawer (search, save, inspect, delete), the Skills drawer (refresh, inspect on
   demand), and the MCP drawer (state/capability view, connect, disconnect, retry). A Voice room,
   deliverables, router/worker sessions, and a compact/separate window are not in this slice.

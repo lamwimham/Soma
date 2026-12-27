@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ConversationStoreError, DispatchJournal,
@@ -102,6 +102,18 @@ pub struct TurnOutcome {
     pub reply: Option<String>,
     pub tool_calls: Vec<ToolCallRecord>,
     pub dropped_segments: u32,
+    pub stats: TurnStats,
+}
+
+/// 本轮执行的轨迹统计。取消与失败也按已开始/已记录的动作计数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TurnStats {
+    /// 实际启动的模型调用轮次数（含被取消的调用）。
+    pub model_rounds: u32,
+    /// 本轮记录的工具调用数（含取消和未执行的调用）。
+    pub tool_calls: u32,
+    /// 从执行开始到终态的墙钟耗时。
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Error)]
@@ -247,6 +259,7 @@ impl<'a> AgentLoop<'a> {
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome, AgentLoopError> {
         self.config.validate()?;
+        let started = Instant::now();
         let scope = turn.scope;
         if let (Some(journal), TurnInput::Retry(previous)) = (self.journal, &turn.input) {
             if journal
@@ -286,7 +299,14 @@ impl<'a> AgentLoop<'a> {
             // 1. 取消优先于任何新的模型或工具动作。
             if cancellation.is_cancelled() {
                 return self
-                    .stop_outcome(&facts, execution, ExecutionStop::Cancelled, state)
+                    .stop_outcome(
+                        &facts,
+                        execution,
+                        ExecutionStop::Cancelled,
+                        round,
+                        started,
+                        state,
+                    )
                     .await;
             }
             // 2. 模型轮次预算在请求之前检查，保证循环有界。
@@ -363,21 +383,60 @@ impl<'a> AgentLoop<'a> {
             let response = match call {
                 None => {
                     return self
-                        .stop_outcome(&facts, execution, ExecutionStop::Cancelled, state)
+                        .stop_outcome(
+                            &facts,
+                            execution,
+                            ExecutionStop::Cancelled,
+                            round,
+                            started,
+                            state,
+                        )
                         .await
                 }
                 Some(Err(_elapsed)) => {
                     return self
-                        .stop_outcome(&facts, execution, ExecutionStop::TimedOut, state)
+                        .stop_outcome(
+                            &facts,
+                            execution,
+                            ExecutionStop::TimedOut,
+                            round,
+                            started,
+                            state,
+                        )
                         .await
                 }
                 Some(Ok(Err(error))) => {
+                    if cancellation.is_cancelled() {
+                        return self
+                            .stop_outcome(
+                                &facts,
+                                execution,
+                                ExecutionStop::Cancelled,
+                                round,
+                                started,
+                                state,
+                            )
+                            .await;
+                    }
                     self.commit_stop(&facts, &execution, ExecutionStop::Failed)
                         .await?;
                     return Err(AgentLoopError::Provider(error));
                 }
                 Some(Ok(Ok(response))) => response,
             };
+            // 模型响应可能与取消竞态；取消已发出时以取消为准，不进入后续解析或工具派发。
+            if cancellation.is_cancelled() {
+                return self
+                    .stop_outcome(
+                        &facts,
+                        execution,
+                        ExecutionStop::Cancelled,
+                        round,
+                        started,
+                        state,
+                    )
+                    .await;
+            }
 
             // 6. 响应字节预算在解析调用前检查。
             let response_bytes = serde_json::to_vec(&response)
@@ -409,11 +468,13 @@ impl<'a> AgentLoop<'a> {
                         facts.now,
                     )
                     .await?;
+                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started));
                 return Ok(TurnOutcome {
                     execution: committed,
                     reply: Some(reply),
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
+                    stats,
                 });
             }
 
@@ -433,11 +494,13 @@ impl<'a> AgentLoop<'a> {
                 let stopped = self
                     .commit_stop(&facts, &execution, ExecutionStop::Failed)
                     .await?;
+                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started));
                 return Ok(TurnOutcome {
                     execution: stopped,
                     reply: None,
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
+                    stats,
                 });
             }
             let committed = self
@@ -456,7 +519,9 @@ impl<'a> AgentLoop<'a> {
             execution = committed;
             state.accumulated.extend(batch.calls);
             if let Some(reason) = batch.stop {
-                return self.stop_outcome(&facts, execution, reason, state).await;
+                return self
+                    .stop_outcome(&facts, execution, reason, round, started, state)
+                    .await;
             }
             if batch.tools_disabled {
                 state.tools_disabled = true;
@@ -464,7 +529,14 @@ impl<'a> AgentLoop<'a> {
             if batch.tools_were_disabled {
                 // 最后一轮已经要求 tools: []；模型仍返回调用说明响应不可执行，安全失败。
                 return self
-                    .stop_outcome(&facts, execution, ExecutionStop::Failed, state)
+                    .stop_outcome(
+                        &facts,
+                        execution,
+                        ExecutionStop::Failed,
+                        round,
+                        started,
+                        state,
+                    )
                     .await;
             }
         }
@@ -481,6 +553,7 @@ impl<'a> AgentLoop<'a> {
             .await?;
         let mut tool_calls = Vec::new();
         let mut reply = None;
+        let mut model_rounds = 0u32;
         for message in history
             .iter()
             .filter(|message| message.execution_id == execution.execution_id)
@@ -490,6 +563,7 @@ impl<'a> AgentLoop<'a> {
                 tool_calls: calls,
             } = &message.body
             {
+                model_rounds = model_rounds.saturating_add(1);
                 tool_calls.extend(calls.iter().cloned());
                 if calls.is_empty() {
                     if let Some(text) = text {
@@ -503,11 +577,17 @@ impl<'a> AgentLoop<'a> {
         if matches!(execution.state, ExecutionState::Stopped(_)) {
             reply = None;
         }
+        let stats = turn_stats(
+            model_rounds,
+            tool_calls.len(),
+            recorded_duration_ms(&execution),
+        );
         Ok(TurnOutcome {
             execution,
             reply,
             tool_calls,
             dropped_segments: 0,
+            stats,
         })
     }
 
@@ -534,6 +614,8 @@ impl<'a> AgentLoop<'a> {
         facts: &TurnFacts<'_>,
         execution: Execution,
         reason: ExecutionStop,
+        model_rounds: u32,
+        started: Instant,
         state: LoopState,
     ) -> Result<TurnOutcome, AgentLoopError> {
         let committed = self
@@ -546,11 +628,13 @@ impl<'a> AgentLoop<'a> {
                 facts.now,
             )
             .await?;
+        let stats = turn_stats(model_rounds, state.accumulated.len(), elapsed_ms(started));
         Ok(TurnOutcome {
             execution: committed,
             reply: None,
             tool_calls: state.accumulated,
             dropped_segments: state.dropped_segments,
+            stats,
         })
     }
 
@@ -825,6 +909,24 @@ struct LoopState {
     accumulated: Vec<ToolCallRecord>,
     dropped_segments: u32,
     tools_disabled: bool,
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn recorded_duration_ms(execution: &Execution) -> u64 {
+    execution.ended_at.map_or(0, |ended| {
+        u64::try_from((ended - execution.started_at).num_milliseconds().max(0)).unwrap_or(0)
+    })
+}
+
+fn turn_stats(model_rounds: u32, tool_calls: usize, duration_ms: u64) -> TurnStats {
+    TurnStats {
+        model_rounds,
+        tool_calls: u32::try_from(tool_calls).unwrap_or(u32::MAX),
+        duration_ms,
+    }
 }
 
 struct BatchOutcome {

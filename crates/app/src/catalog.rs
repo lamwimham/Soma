@@ -526,6 +526,11 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.permissions.full_access", "Full Access"),
     ("action.stop", "Stop"),
     ("ui.turn.stopped", "Stopped. Nothing was sent."),
+    ("ui.turn.stopping", "Stopping…"),
+    (
+        "ui.turn.stats",
+        "Rounds: {rounds} · Tool calls: {tools} · Time: {seconds}s",
+    ),
     ("ui.turn.not_run", "No action was taken."),
     (
         "ui.error.retry_hint",
