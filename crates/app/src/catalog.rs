@@ -121,6 +121,22 @@ impl MessageTemplate {
             .collect()
     }
 
+    /// 返回保留占位符的模板文本，供前端在收到目录后用运行时参数格式化。
+    pub fn template_text(&self) -> String {
+        let mut rendered = String::new();
+        for part in &self.parts {
+            match part {
+                TemplatePart::Literal(text) => rendered.push_str(text),
+                TemplatePart::Placeholder(name) => {
+                    rendered.push('{');
+                    rendered.push_str(name);
+                    rendered.push('}');
+                }
+            }
+        }
+        rendered
+    }
+
     pub fn render(&self, arguments: &[(&str, &str)]) -> Result<String, CatalogError> {
         let provided: BTreeMap<&str, &str> = arguments.iter().copied().collect();
         let mut rendered = String::new();
@@ -225,6 +241,14 @@ impl Translator {
 
     pub fn active_locale(&self) -> &Locale {
         self.active.locale()
+    }
+
+    /// 当前目录中保留占位符的模板文本；用于交给前端做运行时格式化。
+    pub fn template_text(&self, key: &str) -> Option<String> {
+        self.active
+            .template(key)
+            .or_else(|| self.fallback.template(key))
+            .map(MessageTemplate::template_text)
     }
 
     /// 渲染失败时返回稳定 key 或缺失参数提示，绝不返回未翻译的内部文本。

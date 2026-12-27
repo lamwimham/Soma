@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation};
-use agent_app::catalog::Translator;
+use agent_app::catalog::{CatalogError, Translator};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
     ConversationMessage, ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop,
@@ -440,16 +440,28 @@ pub fn set_permission_mode(
         .map_err(|error| ui_error(&state, &error))
 }
 
-fn bootstrap_view(state: &AppState) -> Bootstrap {
+/// UI 启动目录：无参数文案静态渲染；带占位符的文案保留模板供前端格式化。
+fn bootstrap_messages(translator: &Translator) -> BTreeMap<String, String> {
     let mut messages = BTreeMap::new();
     for key in UI_KEYS {
-        messages.insert((*key).to_owned(), state.translator.translate(key, &[]));
+        let value = match translator.translate_strict(key, &[]) {
+            Ok(rendered) => rendered,
+            Err(CatalogError::MissingArgument) => translator
+                .template_text(key)
+                .unwrap_or_else(|| (*key).to_owned()),
+            Err(_) => translator.translate(key, &[]),
+        };
+        messages.insert((*key).to_owned(), value);
     }
+    messages
+}
+
+fn bootstrap_view(state: &AppState) -> Bootstrap {
     Bootstrap {
         agent_did: state.conversation.agent_did.as_str().to_owned(),
         conversation_id: Uuid::from(state.conversation.conversation_id).to_string(),
         locale: state.translator.active_locale().as_str().to_owned(),
-        messages,
+        messages: bootstrap_messages(&state.translator),
         skills: skill_views(state),
         provider: state.provider(),
         permission_mode: state.permission_mode(),
@@ -1333,6 +1345,20 @@ mod tests {
                 Err(error) => panic!("bootstrap key {key} is not usable: {error:?}"),
             }
         }
+    }
+
+    #[test]
+    fn bootstrap_messages_preserve_placeholder_templates() {
+        let messages = bootstrap_messages(&Translator::default());
+        assert_eq!(
+            messages["ui.turn.stats"],
+            "Rounds: {rounds} · Tool calls: {tools} · Time: {seconds}s"
+        );
+        assert_eq!(
+            messages["ui.mcp.binary_item"],
+            "Binary content ({bytes} bytes)"
+        );
+        assert_eq!(messages["ui.turn.stopped"], "Stopped. Nothing was sent.");
     }
 
     #[test]
