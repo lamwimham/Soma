@@ -2202,6 +2202,77 @@ time.sleep(30)
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn run_script_cancellation_kills_descendant_processes() {
+    let directory = TempDirectory::new("script-cancel");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(
+        workspace.join("slow.py"),
+        r#"import pathlib, subprocess, sys, time
+child = subprocess.Popen([
+    sys.executable,
+    "-c",
+    "import pathlib, time; time.sleep(2); pathlib.Path('escaped-marker').write_text('alive')",
+])
+pathlib.Path('started.txt').write_text('started')
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![Ok(tool_response(run_script(
+        "call_script_cancel",
+        "slow.py",
+        &[],
+    )))]);
+    let host = open_host(config, provider, &clock);
+    let cancellation = Cancellation::new();
+    let cancel = cancellation.clone();
+    let started = workspace.join("started.txt");
+    let scope = scope();
+    let (outcome, ()) = tokio::join!(
+        host.run_turn(
+            &scope,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("Run and cancel.".to_owned()),
+            &cancellation,
+        ),
+        async {
+            for _ in 0..200 {
+                if started.exists() {
+                    cancel.cancel();
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("script did not start");
+        }
+    );
+    let outcome = outcome.unwrap();
+    assert_eq!(
+        outcome.execution.state,
+        ExecutionState::Stopped(ExecutionStop::Cancelled)
+    );
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_cancel")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "unknown_outcome".to_owned()
+        }
+    );
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    assert!(!workspace.join("escaped-marker").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn run_script_runs_posix_shell_scripts() {
     let directory = TempDirectory::new("script-shell");
     let clock = Clock::new();

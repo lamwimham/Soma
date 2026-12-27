@@ -88,7 +88,8 @@ Host tests on macOS cover:
 - scrubbed environment variables;
 - Full Access direct execution;
 - non-zero exit codes and the output budget;
-- process-group cleanup with a descendant that would write a marker after the timeout.
+- process-group cleanup with a descendant that would write a marker after a timeout or a
+  cooperative cancellation.
 
 The implementation is macOS-only; Windows has no script execution path. `sandbox-exec` and its
 profile language are deprecated/undocumented macOS interfaces, so future macOS releases must be
