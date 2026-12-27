@@ -83,8 +83,7 @@ Access compatibility mode allow them; permission modes do not change approval be
 The MCP drawer's read buttons issue the same command calls as before; they receive the resource,
 prompt, skill, or file content without a card. Denials and other failures still render as errors.
 The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
-`SOMA_APPROVAL_MODE` were removed. See
-[desktop approval experience](desktop-approval-ux.md).
+`SOMA_APPROVAL_MODE` were removed.
 
 ### Results shelf
 
@@ -160,8 +159,8 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
   The Results shelf only lists tool outcomes.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
-- **MCP server creation/editing and credentials** (#112), activity timeline, and additional
-  locales remain follow-ups.
+- **MCP connection configuration and credential references** (#112), activity timeline, and
+  additional locales remain follow-ups.
 
 ## IPC and event contract
 
@@ -263,7 +262,6 @@ installed.
 ## Related
 
 - [Desktop shell](desktop-shell.md)
-- [Desktop approval experience](desktop-approval-ux.md)
 - [Desktop acceptance runbook](desktop-acceptance.md)
 - [Milestone alignment](milestone-alignment.md)
 - [Desktop MVP scope](desktop-mvp.md)

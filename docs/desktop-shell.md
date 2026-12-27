@@ -52,8 +52,8 @@ The selected direction is **B · Rooms**: a calm, conversation-first shell with 
 surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, and a split
 first-run setup card. The Chat room is the only room in this slice;
 the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
-router/worker sessions, a compact/separate window, and MCP credentials and server-creation/editing
-UI are deliberately out of this slice. See
+router/worker sessions, a compact/separate window, and MCP connection configuration and credential
+references are deliberately out of this slice. See
 [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules
@@ -112,8 +112,6 @@ failed grant consumption still fail closed.
 
 Approval is not a data-privacy control. Data localization, minimization, and redaction remain a
 follow-up topic in [data localization and redaction](backlog/data-localization-and-redaction.md).
-See [desktop approval experience](desktop-approval-ux.md) for the removed UX and retained
-evidence contract.
 
 ### Known limitations
 
@@ -123,21 +121,19 @@ evidence contract.
 - Assistant text streams through `model-stream` events while a turn is active, but there are
   no streaming progress events for tool execution; the UI still shows a working row and then
   the committed turn. Each model round resets the transient text.
-- MCP server definitions are added or edited only by editing `mcp.json` and restarting the
+- MCP connection entries are added or edited only by editing `mcp.json` and restarting the
   runtime. The drawer can connect, disconnect, retry, read advertised resources, prompts, and
   remote Skills, enable/disable a server, and remove it; enable/disable and removal persist by
-  rewriting `mcp.json`, but the drawer cannot add or edit definitions or credentials, or refresh
-  on server-pushed catalog changes. A malformed `mcp.json` is surfaced in the drawer as a generic
-  load error. Per-server `env` and credential references are not supported. The explicit server
-  setup still flows through the shared policy, automatic approval evidence, grant, and audit
-  path.
+  rewriting `mcp.json`, but the drawer cannot add or edit connection entries or credentials, or
+  refresh on server-pushed catalog changes. A malformed `mcp.json` is surfaced in the drawer as a
+  generic load error. Per-server `env` and credential references are not supported. The explicit
+  server setup still flows through the shared policy, automatic approval evidence, grant, and
+  audit path.
 
 ## Related
 
 - [Desktop UI direction: B · Rooms](desktop-ui-rooms.md)
 - [Desktop security decisions](desktop-security.md)
-- [Desktop approval experience](desktop-approval-ux.md)
-- [Desktop approval mechanism decision](desktop-approval-decision.md)
 - [Data localization and redaction (follow-up)](backlog/data-localization-and-redaction.md)
 - [Desktop localization](desktop-localization.md)
 - [M1 acceptance matrix](m1-acceptance.md)

@@ -58,10 +58,10 @@ results must be recorded before the desktop MVP is declared complete).
 2. Desktop UI: the B · Rooms Chat first slice (#115) now provides the conversation view,
    first-run provider setup, automatic approval evidence, the **Permissions** selector, Results
    shelf, Memory, Skills, and MCP drawers, and Stop/Retry over the real Tauri IPC. A separate
-   activity timeline and the remaining MCP credentials and server-creation/editing
-   UI (#112) remain open follow-ups, as do the remaining windowed acceptance
-   evidence and the deferred Voice room, deliverables, router/worker sessions, compact window,
-   and additional locales recorded in [desktop UI direction](desktop-ui-rooms.md).
+   activity timeline and the remaining MCP connection configuration and credential-reference UI
+   (#112) remain open follow-ups, as do the remaining windowed acceptance evidence and the
+   deferred Voice room, deliverables, router/worker sessions, compact window, and additional
+   locales recorded in [desktop UI direction](desktop-ui-rooms.md).
 3. MCP configuration/status/capability IPC/UI (#112): the desktop app now reads `mcp.json`,
    appends per-server `mcp.invoke` and `mcp.read` policy rules, and shows server state/catalog with
    Connect/Disconnect/Retry, Enable/Disable, and two-step Remove in the MCP drawer. The drawer
@@ -71,9 +71,8 @@ results must be recorded before the desktop MVP is declared complete).
    allow/deny probes are historical after the 2026-12-27 approval removal. Malformed configuration
    is surfaced as a generic drawer error,
    and enable/disable/remove persist by rewriting `mcp.json` before updating the runtime; these
-   paths were exercised on the signed app. Server
-   creation/editing, credential references and per-server environment, and event-driven refresh
-   are not implemented.
+   paths were exercised on the signed app. MCP connection configuration/editing, credential
+   references and per-server environment, and event-driven refresh are not implemented.
    #40 is closed (#109 merged the `mcp_capability` audit reference and reconnect re-approval test).
 4. macOS manual acceptance is partially recorded in `docs/desktop-acceptance.md`; a local stdio
    MCP echo server was exercised with the real provider in debug and signed builds for tool

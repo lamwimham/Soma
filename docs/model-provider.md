@@ -52,7 +52,6 @@ audits the decision, approval, issuance, and use. The desktop shell builds this 
 provider when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present. In the desktop, every
 policy-gated L2 action uses the automatic `AutoApprover` with app-key evidence and no approval
 card or OS presence check; the credential/grant/audit path is unchanged.
-See [desktop approval experience](desktop-approval-ux.md).
 
 ## Remaining integration (#36)
 

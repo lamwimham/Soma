@@ -16,8 +16,7 @@ pending rows below have evidence.**
   provider, credential, and OS-backed verification evidence is called out separately.
 - Since 2026-12-27, all desktop L2 actions — model sends, external tools, and MCP calls/reads —
   receive app-signed approval evidence automatically without an approval card, session choice,
-  or OS presence check. The matrix below covers the kernel evidence contract; see
-  [desktop approval experience](desktop-approval-ux.md) for the current desktop behavior.
+  or OS presence check. The matrix below covers the kernel evidence contract.
 - The matrix maps roadmap M1 deliverables and exit criteria to tests, documents, and CI runs.
 
 ## Implementation evidence
@@ -77,8 +76,6 @@ path) with instrumented local stores and fake external effects.
 | Windows 11 x64 | Production-signed host (M2 packaging) | Pending #36/#113 |
 | Windows 11 x64 | Signed desktop host | Pending #24 |
 
-The [desktop approval decision](desktop-approval-decision.md) records the selected mechanism,
-signing prerequisites, and the planned local-then-signed verification order.
 
 ## Evidence that stays open
 

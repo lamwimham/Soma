@@ -22,7 +22,7 @@ and the [desktop shell](../docs/desktop-shell.md) for the UI, IPC, and authoriza
   connection state and ready catalogs, and reads resources, prompts, remote Skills, and listed
   Skill files through the host's `mcp.read` path with automatic app-signed approval evidence. Malformed
   configuration shows a generic load error in the drawer. The drawer also persists enable/disable
-  and two-step removal through `mcp.json`. Adding or editing server definitions or credentials,
+  and two-step removal through `mcp.json`. Adding or editing MCP connection entries or credential references,
   per-server environment, and event-driven refresh are not implemented. See
   [MCP lifecycle](../docs/mcp-lifecycle.md) and the
   [desktop acceptance runbook](../docs/desktop-acceptance.md).
