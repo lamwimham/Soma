@@ -144,9 +144,9 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 - The config file is loaded by the desktop composition root and `mcp.invoke`/`mcp.read` policy
   rules for each configured server are appended at runtime build. Enable/disable and remove
   validate and atomically rewrite `mcp.json` before updating the running host. A configuration
-  load failure is shown as a generic drawer error. Adding or editing server definitions, secrets,
-  credential references, per-server environment, and event-driven refresh are not exposed in this
-  slice.
+  load failure is shown as a generic drawer error. Adding or editing MCP connection entries,
+  secrets, credential references, per-server environment, and event-driven refresh are not
+  exposed in this slice.
 
 ### Deferred from the UI (explicitly not in this slice)
 
@@ -159,8 +159,8 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
   The Results shelf only lists tool outcomes.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
-- **MCP connection configuration and credential references** (#112), activity timeline, and
-  additional locales remain follow-ups.
+- **MCP connection configuration and credential references** (#149), activity timeline, and
+  additional locales remain post-MVP follow-ups.
 
 ## IPC and event contract
 
@@ -255,9 +255,10 @@ installed.
   path; enable/disable/remove and the configuration-load error were also exercised on a later
   signed build. The later automatic-approval probe covered prompt and remote Skill/file reads
   as well.
-- Not yet verified on the real windowed host: notarization and the remaining platform
-  acceptance rows. Interactive approval, session delegation, and locked-device rows were removed
-  from the desktop on 2026-12-27.
+- Out of the local macOS MVP scope: notarization and Windows platform acceptance (post-MVP).
+  Interactive approval, session delegation, and locked-device rows were removed from the desktop
+  on 2026-12-27; the local macOS windowed acceptance is recorded in
+  [desktop acceptance](desktop-acceptance.md).
 
 ## Related
 

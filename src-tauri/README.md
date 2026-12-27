@@ -119,8 +119,8 @@ locally with `codesign --verify --deep --strict --verbose=2` and `codesign -dv -
 Notarization is skipped when Apple credentials are not configured; Tauri requires
 `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key. An unnotarized
 signed app is rejected by Gatekeeper with `source=Unnotarized Developer ID`. Notarization and
-stapling remain tracked with #36; use `--no-sign` for local development verification when no
-identity is available.
+stapling are post-MVP distribution work and are not required for the local macOS MVP; use
+`--no-sign` for local development verification when no identity is available.
 
 ## IPC surface
 

@@ -31,7 +31,7 @@ Soma is an early-stage, local-first Personal Agent. One agent works across deskt
 | Product | Soma — a local-first personal agent |
 | Category | On-device AI agent with a persistent identity and local memory |
 | Form factor | Native desktop application; mobile and edge nodes follow |
-| Launch platforms | macOS 14+ on Apple silicon · Windows 11 x64 |
+| Launch platforms | macOS 14+ on Apple silicon (local MVP); Windows 11 x64 is post-MVP |
 | Core runtime | Rust 1.89+; one portable domain and application core behind platform clients |
 | Local data | SQLite store for conversations, memory, and task state, with migrations and restart recovery |
 | Model access | Provider-agnostic model port; DeepSeek adapter scaffold; user-supplied credentials kept out of prompts and logs |
@@ -43,7 +43,7 @@ Soma is an early-stage, local-first Personal Agent. One agent works across deskt
 | Identity | Separate identities for the owner, the agent (DID), and each device |
 | Sync | End-to-end encrypted CRDT across devices (planned, M4) |
 | Interface language | English first; catalog-backed localization with locale fallback |
-| Status | Pre-alpha — M0 complete; M1–M3 implementation landed; desktop UI Chat first slice and MCP status/connect drawer landed; desktop MVP pending remaining MCP/UI slices, packaging, and platform evidence ([alignment](docs/milestone-alignment.md)) |
+| Status | Pre-alpha — local macOS MVP complete (M0–M3); windowed acceptance recorded; Windows, notarization, and MCP connection editing are post-MVP ([alignment](docs/milestone-alignment.md)) |
 | License | Apache-2.0 |
 
 ## Design goals
@@ -75,7 +75,7 @@ The planned host evaluates policy, verifies approval, enforces scoped grants, is
 
 ## Project status
 
-The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, approvals, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI under `ui/` now ships the B · Rooms Chat first slice (conversation, first-run provider setup, streamed assistant text, automatic app-signed approval evidence, Results, Memory, Skills, and MCP drawers, Stop/Retry; [desktop UI direction](docs/desktop-ui-rooms.md)). Remaining MCP connection configuration and credential-reference UI, the remaining windowed acceptance run, notarization, and platform evidence are still open, and the Voice room, deliverables, and router/worker sessions are recorded as later milestones — see [milestone alignment](docs/milestone-alignment.md). Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7.
+The repository contains the Rust workspace (`agent-core`, `agent-app`, `agent-infra`, `agent-host`), the plugin SDK and Wasm runtime, the MCP client/adapters, the host composition root, and the Tauri shell with its IPC commands. Headless integration tests cover the shared model/tool loop, local memory, on-demand Skills, automatic app-signed evidence, single-use grants, audit, Wasm tools, and MCP lifecycle/tools/resources/remote Skills. The desktop UI under `ui/` ships the B · Rooms Chat slice (conversation, first-run provider setup, streamed assistant text, automatic app-signed approval evidence, Results, Memory, Skills, and MCP drawers, Stop/Retry; [desktop UI direction](docs/desktop-ui-rooms.md)). The local macOS MVP acceptance is complete (see [desktop acceptance](docs/desktop-acceptance.md)); Windows x64, notarization, and MCP connection configuration/credential references (#149) are post-MVP. The Voice room, deliverables, and router/worker sessions remain recorded post-MVP follow-ups. Passkeys, DID/VC, CRDT sync, device pairing, failover, plugin distribution, and DePIN settlement remain planned for M4–M7. See [milestone alignment](docs/milestone-alignment.md).
 
 ## Roadmap
 
@@ -105,7 +105,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --locked -- -D warnings
 ```
 
-GitHub Actions runs these checks on stable Rust and checks the locked build again on the minimum toolchain; the `Tauri desktop (macOS)` job checks the locked desktop host. The workflow covers the root workspace crates. A Windows x64 desktop job is still to be added (#113). [Rust workspace workflow](.github/workflows/rust-workspace.yml)
+GitHub Actions runs these checks on stable Rust and checks the locked build again on the minimum toolchain; the `Tauri desktop (macOS)` job checks the locked desktop host. The workflow covers the root workspace crates. A Windows x64 desktop job is post-MVP (#113). [Rust workspace workflow](.github/workflows/rust-workspace.yml)
 
 ## Brand assets
 
