@@ -4,13 +4,12 @@
 
 ## Decision context
 
-The user-facing L2 approval card and system-presence check for user-initiated model sends
-were removed on 2026-12-24. Approving a send does not reduce what leaves the device, and
-system authentication answers "who is at the device", not "which data may leave". The desktop
-therefore treats an explicit Send as consent for that model request. External side-effecting
-actions such as network tools and MCP calls still go through policy and grants; **Read Only**
-and **Workspace Write** require approval, while **Full Access** auto-approves the remaining L2
-actions. That permission mode is not a privacy control.
+The user-facing L2 approval card and system-presence check were removed on 2026-12-27.
+Approving a send does not reduce what leaves the device, and system authentication answers
+"who is at the device", not "which data may leave". The desktop now issues app-signed approval
+evidence automatically for every policy-gated L2 action: model sends, external tools, and MCP
+calls/reads. Policy and grants still apply; permission modes only govern workspace writes. The
+permission mode and automatic approval evidence are not privacy controls.
 
 Privacy for cloud model use is a separate topic: keep the data local where possible, send the
 minimum needed, and redact sensitive data before egress. This page records that follow-up.
@@ -64,9 +63,8 @@ approval did not address this gap.
 
 ## Non-goals
 
-- No per-message OS-presence check or identity proof for model sends; approval is not the
-  privacy control. External L2 actions keep their interactive approval flow in **Read Only** and
-  **Workspace Write**; **Full Access** auto-approves them.
+- No OS-presence check or user approval card is part of the current desktop; approval is not
+  the privacy control. All policy-gated L2 actions use automatic app-signed approval evidence.
 - No guarantee that redaction catches every identifier; minimization, local-only mode, and
   provider choice remain the primary controls.
 - No enforcement of a provider's retention or training terms inside Soma. That is a provider
@@ -112,8 +110,8 @@ approval did not address this gap.
 - Enabling history, memory, or attachments, or changing endpoint/provider, requires a fresh,
   explicit choice; no silent provider switch occurs.
 - A local-only path works without network access and leaves local state intact.
-- Approval remains in force for approval-gated L2 side effects in **Read Only** and **Workspace
-  Write**; **Full Access** auto-approves them, and model sends never show a card.
+- Automatic app-signed approval evidence remains in force for policy-gated L2 side effects in
+  every permission mode; no approval card or OS presence prompt is shown.
 
 ## References
 

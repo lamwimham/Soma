@@ -104,13 +104,13 @@ must not be placed in program arguments.
 
 For every configured server the desktop appends `mcp.invoke` and `mcp.read` rules to the host
 policy, scoped to resource `mcp/<server>` (and the HTTPS destination for HTTP). The shared policy,
-approval, grant, and audit path still evaluates each call: Full Access auto-approves, while Read
-Only and Workspace Write require the existing interactive approval. Servers do not auto-connect.
+automatic approval-evidence, grant, and audit path still evaluates each call; no approval card or
+OS presence check is shown in any permission mode. Servers do not auto-connect.
 The **MCP** drawer shows state plus catalog origin/version and capability kinds, offers Connect,
 Disconnect, and Retry, and lets the user lazily read resources, prompts (with JSON arguments),
 remote Skills, and listed Skill files. Each read calls the host `mcp.read` methods with the
-current conversation scope and a fresh request id; the approval card is the same inline card used
-by L2 tool calls, and the returned content is rendered as text in the drawer. Connect,
+current conversation scope and a fresh request id; the read uses automatic app-signed approval
+evidence and the returned content is rendered as text in the drawer. Connect,
 disconnect, and reconnect operations are disabled while a read is in flight, and refreshing the
 list prunes output for capabilities that are no longer present. Connect/reconnect refreshes the
 `mcp/<server>/<tool>` namespace in the model tool catalog; disconnect removes it.
@@ -217,7 +217,7 @@ Authorized capability reads also append a `mcp_capability` audit event carrying 
 server name, current server version, capability kind and name — never URLs, headers or content;
 `mcp.read` policy/approval/grant events remain as before. Host tests assert that the audit trail
 includes the origin/version and sentinel-free references, and that after reconnect/re-discovery a
-second skill load requires a fresh approval cycle (the earlier single-use approval is not reused).
+second skill load requires fresh approval evidence (the earlier single-use approval is not reused).
 
 ## Not yet implemented
 

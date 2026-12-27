@@ -37,8 +37,6 @@
     workingEl: null,
     streamEl: null,
     streamText: '',
-    pendingApproval: null,
-    approvalOutcome: null,
     resultsOpen: false,
     memoryOpen: false,
     memoryItems: [],
@@ -50,13 +48,10 @@
     mcpOpen: false,
     mcpServers: [],
     mcpBusy: false,
-    mcpReading: false,
     mcpConfirmRemove: null,
     mcpOutputs: {},
     mcpSkillFiles: {},
     mcpPromptArgs: {},
-    sessionUntil: 0,
-    sessionTimer: null,
     previewTrigger: null,
   };
 
@@ -956,13 +951,9 @@
   }
 
   async function finishMcpRead() {
-    state.mcpReading = false;
     state.mcpBusy = false;
-    state.approvalOutcome = null;
     setBusy(false);
-    finalizeApprovalCards();
     updateMcpBusy();
-    await refreshSession();
   }
 
   async function readMcpCapability(server, capability, actions) {
@@ -996,8 +987,6 @@
     }
     if (!command) return;
     state.mcpBusy = true;
-    state.mcpReading = true;
-    state.approvalOutcome = null;
     showMcpError('');
     setBusy(true);
     try {
@@ -1014,8 +1003,6 @@
   async function readMcpSkillFile(server, skill, path) {
     if (state.busy || state.mcpBusy) return;
     state.mcpBusy = true;
-    state.mcpReading = true;
-    state.approvalOutcome = null;
     showMcpError('');
     setBusy(true);
     try {
@@ -1401,365 +1388,10 @@
     if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
   }
 
-  /* ---------- approval cards ---------- */
-
-  function findApprovalCard(requestId) {
-    for (const card of document.querySelectorAll('.approval')) {
-      if (card.dataset.requestId === requestId) return card;
-    }
-    return null;
-  }
-
-  function hideApprovalActions(card) {
-    for (const selector of ['.approval-actions', '.approval-note']) {
-      const node = card.querySelector(selector);
-      if (node) node.hidden = true;
-    }
-  }
-
-  function renderApprovalStatus(card, options) {
-    const previous = card.querySelector('.approval-status');
-    if (previous) previous.remove();
-    const status = create('div', 'approval-status');
-    if (options.spinner) {
-      const spin = create('span', 'spin');
-      spin.setAttribute('aria-hidden', 'true');
-      status.append(spin);
-    } else if (options.icon) {
-      const icon = create('span', `status-icon ${options.iconClass || 'pending'}`);
-      setIcon(icon, options.icon);
-      status.append(icon);
-    }
-    const copy = create('div', 'status-copy');
-    if (options.title) copy.append(create('strong', '', options.title));
-    if (options.body) copy.append(create('p', '', options.body));
-    status.append(copy);
-    if (options.action) status.append(options.action);
-    card.append(status);
-    return status;
-  }
-
-  function tryAgainButton() {
-    const button = create('button', 'status-action try-again-btn', text('ui.approval.try_again'));
-    button.type = 'button';
-    button.disabled = state.busy;
-    button.addEventListener('click', () => {
-      if (state.busy) return;
-      startTurn({ mode: 'retry' });
-    });
-    return button;
-  }
-
-  function markApprovalCard(card, outcome, decision) {
-    card.dataset.state = outcome === 'approved' ? 'approved' : outcome;
-    card.classList.toggle('is-failed', outcome === 'denied' || outcome === 'device_failed' || outcome === 'expired');
-    card.classList.toggle('is-stopped', outcome === 'stopped');
-    hideApprovalActions(card);
-    if (outcome === 'approved') {
-      if (decision) card.dataset.decision = decision;
-      state.pendingApproval = null;
-      renderApprovalStatus(card, {
-        icon: 'check',
-        iconClass: 'pending',
-        title: decision === 'session' ? text('ui.approval.approved_session') : text('ui.approval.approved_once'),
-      });
-      return;
-    }
-    if (outcome === 'stopped') {
-      state.pendingApproval = null;
-      renderApprovalStatus(card, { icon: 'close', iconClass: 'error', title: text('ui.turn.stopped') });
-      return;
-    }
-    state.pendingApproval = null;
-    state.approvalOutcome = outcome;
-    let titleKey = 'ui.approval.expired_title';
-    let bodyKey = 'ui.approval.expired_body';
-    if (outcome === 'denied') {
-      titleKey = 'ui.approval.denied_title';
-      bodyKey = 'ui.approval.denied_body';
-    } else if (outcome === 'device_failed') {
-      titleKey = 'ui.approval.device_failed_title';
-      bodyKey = 'ui.approval.device_failed_body';
-    }
-    renderApprovalStatus(card, {
-      icon: 'close',
-      iconClass: 'error',
-      title: text(titleKey),
-      body: text(bodyKey),
-      action: card.dataset.mcpRead ? undefined : tryAgainButton(),
-    });
-  }
-
-  function finalizeApprovalCards() {
-    document.querySelectorAll('.approval').forEach((card) => {
-      if (card.dataset.state !== 'approved' || card.dataset.finalized === 'true') return;
-      const copy = card.querySelector('.approval-status .status-copy');
-      if (copy) {
-        const strong = copy.querySelector('strong');
-        if (strong) {
-          strong.textContent = card.dataset.decision === 'session'
-            ? text('ui.approval.allowed_session')
-            : text('ui.approval.allowed_once');
-        }
-      }
-      card.dataset.finalized = 'true';
-      card.classList.add('is-settled');
-    });
-  }
-
-  function hasUnresolvedApprovalCard() {
-    return Array.from(document.querySelectorAll('.approval')).some((card) =>
-      card.dataset.state === 'pending' || card.dataset.state === 'waiting',
-    );
-  }
-
-  async function waitForApprovalResolution() {
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      if (!hasUnresolvedApprovalCard()) return;
-      await sleep(50);
-    }
-  }
-
-  function stopApprovalCards() {
-    let found = false;
-    document.querySelectorAll('.approval').forEach((card) => {
-      if (card.dataset.state === 'pending' || card.dataset.state === 'waiting') {
-        markApprovalCard(card, 'stopped');
-        found = true;
-      }
-    });
-    state.pendingApproval = null;
-    return found;
-  }
-
-  function disableApprovalActions(card) {
-    card.querySelectorAll('.approval-actions button').forEach((button) => {
-      button.disabled = true;
-    });
-  }
-
-  async function decideApproval(requestId, decision) {
-    const card = findApprovalCard(requestId);
-    if (!card || card.dataset.state !== 'pending') return;
-    disableApprovalActions(card);
-    if (decision === 'deny') {
-      markApprovalCard(card, 'denied');
-    } else {
-      card.dataset.state = 'waiting';
-      hideApprovalActions(card);
-      renderApprovalStatus(card, { spinner: true, title: text('ui.approval.waiting') });
-    }
-    try {
-      await invoke('respond_approval', { request_id: requestId, decision });
-    } catch (_) {
-      if (card.dataset.state === 'pending' || card.dataset.state === 'waiting') {
-        markApprovalCard(card, 'expired');
-      }
-    }
-  }
-
-  async function buildApprovalCard(view) {
-    const card = create('div', 'approval');
-    card.dataset.requestId = view.request_id;
-    card.dataset.state = 'pending';
-    card.setAttribute('role', 'group');
-    card.setAttribute('aria-label', text('a11y.approval'));
-
-    const head = create('div', 'approval-head');
-    const kicker = create('span', 'kicker');
-    const shield = create('span', 'kicker-icon');
-    setIcon(shield, 'shield');
-    kicker.append(shield, document.createTextNode(text('ui.approval.kicker')));
-    head.append(kicker);
-    if (view.risk) {
-      head.append(create('span', 'risk', await translate('ui.approval.risk', { risk: String(view.risk).toUpperCase() })));
-    }
-    card.append(head);
-
-    const destination = view.destination && view.destination.kind === 'https' && view.destination.endpoint
-      ? view.destination.endpoint
-      : text('ui.approval.local_destination');
-    card.append(create('h3', 'approval-title', text('ui.approval.generic_title')));
-    const description = await translate('ui.approval.generic_desc', {
-      action: view.action_id || '',
-      resource: view.resource || '',
-      destination,
-    });
-    card.append(create('p', 'approval-desc', description));
-
-    const facts = create('div', 'facts');
-    const fact = (label, strong, em) => {
-      const box = create('div', 'fact');
-      box.append(create('span', '', label), create('strong', '', strong));
-      if (em) box.append(create('em', '', em));
-      facts.append(box);
-    };
-    fact(text('ui.approval.action'), view.action_id || '');
-    fact(text('ui.approval.destination'), destination);
-    fact(text('ui.approval.scope'), text(`data_scope.${view.data_scope}`, view.data_scope || ''));
-    if (view.plugin) {
-      fact(text('ui.approval.plugin'), view.plugin.identity || '');
-      fact(text('ui.approval.artifact'), shortDigest(view.plugin.artifact_sha256));
-    }
-    card.append(facts);
-
-    const note = create('div', 'approval-note');
-    const lock = create('span', 'note-icon');
-    setIcon(lock, 'lock');
-    note.append(lock, create('span', '', text('ui.approval.note')));
-    card.append(note);
-
-    const actions = create('div', 'approval-actions');
-    const deny = create('button', 'btn-deny', text('ui.approval.deny'));
-    deny.type = 'button';
-    deny.addEventListener('click', () => decideApproval(view.request_id, 'deny'));
-    const session = create('button', 'btn-session', text('ui.approval.allow_session'));
-    session.type = 'button';
-    session.addEventListener('click', () => decideApproval(view.request_id, 'session'));
-    const once = create('button', 'btn-once', text('ui.approval.allow_once'));
-    once.type = 'button';
-    once.addEventListener('click', () => decideApproval(view.request_id, 'once'));
-    actions.append(deny, session, once);
-    card.append(actions);
-
-    const details = create('details', 'approval-details');
-    details.append(create('summary', '', text('ui.approval.details_summary')));
-    const parts = [
-      await translate('ui.approval.details', {
-        action: view.action_id || '',
-        resource: view.resource || '',
-        revision: view.policy_revision !== null && view.policy_revision !== undefined ? String(view.policy_revision) : '—',
-      }),
-    ];
-    if (view.binding_sha256) {
-      parts.push(await translate('ui.approval.binding', { digest: shortDigest(view.binding_sha256) }));
-    }
-    details.append(create('p', '', parts.join(' ')));
-    card.append(details);
-    return card;
-  }
-
-  async function dismissApprovalRequest(requestId) {
-    // 本轮已被停止或已结束：回一个拒绝让等待中的宿主尽快 fail closed，避免挂到超时。
-    try {
-      await invoke('respond_approval', { request_id: requestId, decision: 'deny' });
-    } catch (_) {
-      // 请求已过期或被清理时忽略；宿主会自行 fail closed。
-    }
-  }
-
-  async function handleApprovalRequested(event) {
-    const view = event && event.payload ? event.payload : null;
-    if (!view || !view.request_id) return;
-    if (state.cancelRequested || !state.busy) {
-      await dismissApprovalRequest(view.request_id);
-      return;
-    }
-    removeStreamingDraft();
-    removeWorking();
-    const card = await buildApprovalCard(view);
-    if (state.mcpReading) card.dataset.mcpRead = 'true';
-    if (state.cancelRequested || !state.busy) {
-      // 用户在卡片构建期间已经停止本轮：不显示过期的审批请求。
-      await dismissApprovalRequest(view.request_id);
-      return;
-    }
-    const row = create('div', 'msg assistant approval-msg');
-    row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
-    row.append(card);
-    $('thread').append(row);
-    state.pendingApproval = { id: view.request_id, card };
-    updateEmptyState();
-    scrollThread();
-    const first = card.querySelector('.btn-deny');
-    if (first) first.focus({ preventScroll: true });
-  }
-
-  function handleApprovalResolved(event) {
-    const payload = event && event.payload ? event.payload : null;
-    if (!payload || !payload.request_id) return;
-    const card = findApprovalCard(payload.request_id);
-    if (!card) return;
-    if (state.pendingApproval && state.pendingApproval.id === payload.request_id) state.pendingApproval = null;
-    if (card.dataset.state === 'stopped') return;
-    const outcome = payload.outcome;
-    if (outcome === 'approved') {
-      markApprovalCard(card, 'approved', payload.decision || 'once');
-    } else {
-      markApprovalCard(card, outcome || 'expired');
-    }
-  }
-
-  /* ---------- session chip ---------- */
-
-  function stopSessionTimer() {
-    if (state.sessionTimer) {
-      clearInterval(state.sessionTimer);
-      state.sessionTimer = null;
-    }
-  }
-
-  function renderSessionChip() {
-    const box = $('sessionChip');
-    if (!state.sessionUntil || state.sessionUntil <= Date.now()) {
-      state.sessionUntil = 0;
-      stopSessionTimer();
-      box.hidden = true;
-      box.replaceChildren();
-      return;
-    }
-    box.hidden = false;
-    let pill = box.querySelector('.session-pill');
-    if (!pill) {
-      box.replaceChildren();
-      pill = create('div', 'session-pill');
-      const dot = create('span', 'session-dot');
-      dot.setAttribute('aria-hidden', 'true');
-      const label = create('span', '', text('ui.approval.session_chip'));
-      const sep = create('span', 'session-sep', '·');
-      const time = create('span', 'session-time', '');
-      const revoke = create('button', 'session-revoke', text('ui.approval.session_revoke'));
-      revoke.type = 'button';
-      revoke.addEventListener('click', revokeSession);
-      pill.append(dot, label, sep, time, revoke);
-      box.append(pill);
-    }
-    const left = Math.max(0, Math.ceil((state.sessionUntil - Date.now()) / 1000));
-    const display = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-    pill.querySelector('.session-time').textContent = display;
-  }
-
-  function applySession(until) {
-    stopSessionTimer();
-    const parsed = until ? Date.parse(until) : 0;
-    state.sessionUntil = Number.isFinite(parsed) ? parsed : 0;
-    renderSessionChip();
-    if (state.sessionUntil > Date.now()) state.sessionTimer = setInterval(renderSessionChip, 1000);
-  }
-
-  async function refreshSession() {
-    try {
-      applySession(await invoke('approval_session'));
-    } catch (_) {
-      applySession(null);
-    }
-  }
-
-  async function revokeSession() {
-    const button = document.querySelector('.session-revoke');
-    if (button) button.disabled = true;
-    try {
-      await invoke('revoke_approval_session');
-    } catch (_) {
-      // 撤销失败时重新读取状态，避免界面显示与实际会话授权不一致。
-    }
-    await refreshSession();
-  }
-
   /* ---------- turn lifecycle ---------- */
 
   function disableRetryButtons() {
-    document.querySelectorAll('.try-again-btn, .retry-btn').forEach((button) => {
+    document.querySelectorAll('.retry-btn').forEach((button) => {
       button.disabled = true;
     });
   }
@@ -1797,12 +1429,9 @@
     const mode = options.mode;
     const outgoing = mode === 'send' ? (options.text || '').trim() : null;
     if (mode === 'send' && !outgoing) return;
-    state.approvalOutcome = null;
     state.cancelRequested = false;
     removeStreamingDraft();
     disableRetryButtons();
-    // 旧回执上的 Try again 只对最近一次执行有效；开始新一轮后移除，避免重试到过期执行。
-    document.querySelectorAll('.approval .try-again-btn').forEach((button) => button.remove());
     document.querySelectorAll('.error-card').forEach((card) => {
       const row = card.closest('.msg');
       if (row) row.remove();
@@ -1831,14 +1460,6 @@
     const optimisticUser = !!(options && options.optimisticUser);
     // 取消点击若与正常完成竞态，以服务端已完成为准，避免把成功回合标成停止。
     const cancelled = !!turn && (turn.status === 'cancelled' || (state.cancelRequested && turn.status !== 'completed'));
-    if (!cancelled && turn && turn.error) {
-      await waitForApprovalResolution();
-      document.querySelectorAll('.approval').forEach((card) => {
-        if (card.dataset.state === 'pending' || card.dataset.state === 'waiting') {
-          markApprovalCard(card, 'expired');
-        }
-      });
-    }
     removeStreamingDraft();
     removeWorking();
     const messages = turn && Array.isArray(turn.messages) ? turn.messages : state.serverMessages;
@@ -1852,31 +1473,18 @@
     updateResults();
 
     if (cancelled) {
-      const cardStopped = stopApprovalCards();
-      if (!cardStopped) appendNote(text('ui.turn.stopped'), formatTurnStats(turn.stats));
-    } else {
-      const outcome = state.approvalOutcome;
-      const explainedByApproval = outcome === 'denied' || outcome === 'device_failed' || outcome === 'expired';
-      if (turn.error) {
-        if (!explainedByApproval) appendErrorCard(turn.error.message || text('error.generic'), true);
-      } else if (turn.status === 'timed_out') {
-        appendErrorCard(text('error.timeout'), true);
-      } else if (turn.status === 'interrupted') {
-        appendErrorCard(text('error.interrupted'), true);
-      } else if (turn.status === 'failed') {
-        appendErrorCard(text('error.generic'), true);
-      }
-      finalizeApprovalCards();
+      appendNote(text('ui.turn.stopped'), formatTurnStats(turn.stats));
+    } else if (turn.error) {
+      appendErrorCard(turn.error.message || text('error.generic'), true);
+    } else if (turn.status === 'timed_out') {
+      appendErrorCard(text('error.timeout'), true);
+    } else if (turn.status === 'interrupted') {
+      appendErrorCard(text('error.interrupted'), true);
+    } else if (turn.status === 'failed') {
+      appendErrorCard(text('error.generic'), true);
     }
-    document.querySelectorAll('.approval').forEach((card) => {
-      if (card.dataset.state !== 'pending' && card.dataset.state !== 'waiting') {
-        card.classList.add('is-settled');
-      }
-    });
-    state.approvalOutcome = null;
     setBusy(false);
-    await refreshSession();
-    document.querySelectorAll('.try-again-btn, .retry-btn').forEach((button) => {
+    document.querySelectorAll('.retry-btn').forEach((button) => {
       button.disabled = false;
     });
     if (!state.cancelRequested) focusComposer();
@@ -1924,8 +1532,6 @@
     state.workingEl = null;
     state.streamEl = null;
     state.streamText = '';
-    state.pendingApproval = null;
-    state.approvalOutcome = null;
     state.cancelRequested = false;
     state.memoryItems = [];
     state.memoryQuery = '';
@@ -1945,7 +1551,6 @@
     state.mcpOpen = false;
     state.mcpServers = [];
     state.mcpBusy = false;
-    state.mcpReading = false;
     state.mcpConfirmRemove = null;
     state.mcpOutputs = {};
     state.mcpSkillFiles = {};
@@ -1960,7 +1565,6 @@
     setBusy(false);
     await renderProvider();
     await loadHistory();
-    await refreshSession();
     setBusy(false);
     focusComposer();
   }
@@ -2014,7 +1618,6 @@
       try {
         await invoke('set_permission_mode', { mode });
         state.permissionMode = mode;
-        await refreshSession();
       } catch (_) {
         // 保存失败时回退到已持久化的设置。
       } finally {
@@ -2051,11 +1654,7 @@
     bindEvents();
     try {
       if (!tauri.core || !tauri.event) throw new Error('Tauri IPC is unavailable');
-      await Promise.all([
-        listen('approval-requested', handleApprovalRequested),
-        listen('approval-resolved', handleApprovalResolved),
-        listen('model-stream', handleModelStream),
-      ]);
+      await Promise.all([listen('model-stream', handleModelStream)]);
       const bootstrap = await invoke('bootstrap');
       applyBootstrap(bootstrap);
       if (bootstrap.provider && bootstrap.provider.mode === 'unconfigured') {

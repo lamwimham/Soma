@@ -47,11 +47,11 @@ agent loop
 
 `agent-host` implements `ModelTransport` over the credential proxy: it builds the
 `model.invoke` action with the encoded payload and credential reference, evaluates the
-policy, obtains approval, issues the grant, calls `execute_authorized`, and audits the
-decision, approval, issuance, and use. The desktop shell builds this configured provider
-when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present. In the desktop, a
-user-initiated model send is auto-approved internally by `ApprovalRouter` (app-key evidence)
-without an approval card or OS presence check; the credential/grant/audit path is unchanged.
+policy, obtains app-signed approval evidence, issues the grant, calls `execute_authorized`, and
+audits the decision, approval, issuance, and use. The desktop shell builds this configured
+provider when `SOMA_MODEL_ENDPOINT` and `SOMA_MODEL_API_KEY` are present. In the desktop, every
+policy-gated L2 action uses the automatic `AutoApprover` with app-key evidence and no approval
+card or OS presence check; the credential/grant/audit path is unchanged.
 See [desktop approval experience](desktop-approval-ux.md).
 
 ## Remaining integration (#36)
@@ -60,12 +60,13 @@ See [desktop approval experience](desktop-approval-ux.md).
    uses `LocalCredentialStore` with a 0600 app-data file; the OS Keychain and in-process store
    are not used for desktop credentials. The in-process store remains only for tests and
    development examples.
-2. Use the platform approval adapter for interactive external-L2 actions; user-initiated model
-   sends are auto-approved by the desktop with app-key evidence (no card or OS prompt).
-3. Record the configured-provider and approval acceptance evidence against the #36
+2. Desktop model sends, external tools, and MCP actions now use app-key `AutoApprover`
+   evidence with no card or OS prompt; no interactive platform approval adapter remains.
+3. Record the configured-provider and automatic-approval acceptance evidence against the #36
    criteria.
 
-Until those steps land, no release may claim a configured provider or platform approval.
+Until those steps land, no release may claim a configured provider or signed-host platform
+evidence.
 Data localization, minimization, and redaction are a separate follow-up:
 [data localization and redaction](backlog/data-localization-and-redaction.md).
 
@@ -77,10 +78,10 @@ this is deliberately a non-decision check: it evaluates policy but writes no dec
 grant, or outcome audit. The single authorized model action is built by `HostModelTransport` after
 the request body is serialized (resource, provider destination, payload, credential reference) and
 goes through the shared host authorization path, which writes the decision, approval, grant, and
-execution-outcome audit. On the desktop, `ApprovalRouter` auto-approves user-initiated
-`model.invoke` requests with app-key evidence (no approval card or OS presence check); other
-approval-gated L2 actions keep the interactive flow in **Read Only** and **Workspace Write** and
-auto-approve in **Full Access**. Provider transports that bypass `HostModelTransport` (for
+execution-outcome audit. On the desktop, `AutoApprover` supplies app-key evidence for
+user-initiated `model.invoke` and every other policy-gated L2 action; no approval card, session
+choice, or OS presence check is shown in any permission mode. Provider transports that bypass
+`HostModelTransport` (for
 example the development echo provider) therefore enforce only the precheck; they are
 development-only.
 

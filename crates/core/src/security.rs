@@ -19,11 +19,14 @@ pub mod policy;
 
 pub const ACTION_BINDING_VERSION: u8 = 1;
 
-/// 三种桌面权限模式，语义参考 DeepSeek Harness 的权限预设。
+/// 桌面权限模式。
 ///
-/// - `ReadOnly`：只读；代理不能修改工作区文件。
-/// - `WorkspaceWrite`：默认；允许工作区文件修改，外部动作仍需审批。
-/// - `FullAccess`：完全权限；所有受策略约束的 L2 动作无需审批；模型发送在所有模式下自动放行。
+/// - `ReadOnly`：不能修改工作区文件。
+/// - `WorkspaceWrite`：默认；允许工作区文件修改。
+/// - `FullAccess`：保留的兼容模式，当前同样允许工作区文件修改。
+///
+/// 桌面不再按权限模式控制 L2 审批交互：审批证据由桌面自动签发，外部工具与 MCP 动作
+/// 在策略检查后直接执行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
@@ -36,10 +39,6 @@ pub enum PermissionMode {
 impl PermissionMode {
     pub fn allows_workspace_writes(self) -> bool {
         !matches!(self, Self::ReadOnly)
-    }
-
-    pub fn auto_approves_actions(self) -> bool {
-        matches!(self, Self::FullAccess)
     }
 
     fn as_u8(self) -> u8 {

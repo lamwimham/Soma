@@ -29,12 +29,11 @@ history, and runs the agent loop. Every model request and tool call passes throu
    and consumes a single-use grant before continuing. L1 tool calls proceed without a grant;
    denied actions never reach the provider or tool handler.
 
-`ActionApprover` is the only platform-specific piece. The desktop shell implements it with
-`ApprovalRouter`: it auto-approves user-initiated `model.invoke` requests internally in every
-mode, and routes non-model L2 actions to the platform verifier and approval UI in **Read Only**
-and **Workspace Write** or to the same app-signed auto-approval path in **Full Access**. Tests
-implement the port with a local fake. Every route still produces the same challenge, grant,
-credential, and audit records.
+`ActionApprover` is the only approval adapter piece. The desktop shell implements it with
+`AutoApprover`, which issues app-signed approval evidence for every policy-gated L2 action
+— model sends, external tools, and MCP calls/reads — without an approval card, session choice,
+or OS presence prompt. Tests implement the port with a local fake. Every route still produces
+the same challenge, grant, credential, and audit records.
 
 `HostConfig.permission_mode` is shared with the workspace `write_file` executor: **Read Only**
 returns `permission_denied` for workspace writes, while **Workspace Write** and **Full Access**

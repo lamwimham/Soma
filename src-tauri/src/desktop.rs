@@ -1,4 +1,4 @@
-//! 桌面组合根：配置本地目录、模型、审批桥与宿主运行时。
+//! 桌面组合根：配置本地目录、模型与宿主运行时。
 //!
 //! 首次运行由界面通过 `configure_provider` 收集模型配置，密钥写入本地受限权限凭据文件，
 //! 非秘密字段写入 `provider.json`；模型可用后才允许发送消息。开发回显 provider
@@ -24,11 +24,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-use crate::approval::{
-    platform_confirmation, ApprovalMode, ApprovalRouter, ApprovalSigner, FileApprovalSigner,
-    PlatformApprover, UserConfirmation,
-};
-use crate::approval_ui::{ApprovalCoordinator, TauriApprovalConfirmation};
+use crate::approval::{ApprovalSigner, AutoApprover, FileApprovalSigner};
 use crate::credential_store::LocalCredentialStore;
 
 const PROVIDER_FILE: &str = "provider.json";
@@ -245,7 +241,6 @@ fn write_settings(data_directory: &Path, settings: &DesktopSettings) -> std::io:
 /// 当前生效的桌面运行时；更换模型时整体替换，避免两个宿主同时持有同一组数据库连接。
 pub struct DesktopRuntime {
     pub host: Arc<DesktopHost>,
-    pub approver: Arc<PlatformApprover>,
     pub provider: ProviderStatus,
     /// 启动时 `mcp.json` 未通过校验；服务器被禁用，界面只显示通用错误。
     pub mcp_config_error: bool,
@@ -261,8 +256,6 @@ struct DesktopSeed {
     project_skills: PathBuf,
     workspace_root: PathBuf,
     clock: Clock,
-    approval_mode: ApprovalMode,
-    approvals: Arc<ApprovalCoordinator>,
     permission_mode: PermissionModeHandle,
 }
 
@@ -279,7 +272,6 @@ pub struct AppState {
     pub translator: Translator,
     pub conversation: ConversationScope,
     pub active: Mutex<Option<ActiveTurn>>,
-    pub approvals: Arc<ApprovalCoordinator>,
 }
 
 impl AppState {
@@ -319,23 +311,6 @@ impl AppState {
             .mcp_config_error
     }
 
-    /// 当前宿主的会话审批到期时间；用于界面展示可撤销的授权状态。
-    pub fn approval_session_until(&self) -> Option<DateTime<Utc>> {
-        self.runtime
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .approver
-            .active_session_until()
-    }
-
-    pub fn revoke_approval_session(&self) {
-        self.runtime
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .approver
-            .revoke_sessions();
-    }
-
     /// 当前权限模式。
     pub fn permission_mode(&self) -> PermissionMode {
         self.seed.permission_mode.get()
@@ -349,11 +324,6 @@ impl AppState {
         write_settings(&self.seed.data_directory, &settings)
             .map_err(|_| HostError::InvalidConfig)?;
         self.seed.permission_mode.set(mode);
-        self.runtime
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .approver
-            .revoke_sessions();
         Ok(())
     }
 
@@ -455,34 +425,13 @@ fn build_runtime(
     let policy_document =
         crate::mcp_config::policy_with_mcp_rules(assembly.policy_document.clone(), &mcp_servers)
             .map_err(|_| HostError::InvalidConfig)?;
-    let reason = Translator::default().translate("approval.system_reason", &[]);
-    let confirmation: Arc<dyn UserConfirmation> = Arc::new(TauriApprovalConfirmation::new(
-        seed.app.clone(),
-        Arc::clone(&seed.approvals),
-        platform_confirmation(reason),
-    ));
     let signer: Arc<dyn ApprovalSigner> = Arc::new(
         FileApprovalSigner::open(&seed.data_directory).map_err(|_| HostError::InvalidConfig)?,
     );
-    // 用户主动发送模型请求时不再要求审批卡片或系统在场认证；应用仍签发并验证审批证据，
-    // 以便走既有的 grant、凭据边界和审计路径。其他 L2 动作继续使用配置的交互式审批。
-    let approver = Arc::new(PlatformApprover::new(
-        seed.approval_mode,
-        Arc::clone(&confirmation),
-        Arc::clone(&signer),
-        Arc::clone(&seed.clock),
-    ));
-    let model_approver = Arc::new(PlatformApprover::new(
-        ApprovalMode::Auto,
-        confirmation,
-        signer,
-        Arc::clone(&seed.clock),
-    ));
-    let action_approver: Arc<dyn ActionApprover> = Arc::new(ApprovalRouter::new(
-        model_approver,
-        Arc::clone(&approver),
-        seed.permission_mode.clone(),
-    ));
+    // 所有 L2 动作自动签发审批证据，不展示审批卡片、不触发系统在场确认；policy、grant、
+    // 凭据边界和审计仍走同一条授权路径。
+    let action_approver: Arc<dyn ActionApprover> =
+        Arc::new(AutoApprover::new(signer, Arc::clone(&seed.clock)));
     let config = HostConfig {
         agent_did: seed.agent_did.clone(),
         owner: seed.owner,
@@ -520,7 +469,6 @@ fn build_runtime(
     Ok((
         DesktopRuntime {
             host: Arc::new(host),
-            approver,
             provider,
             mcp_config_error,
         },
@@ -641,16 +589,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let clock: Clock = Arc::new(|| Some(Utc::now()));
     let owner = UserId::from(Uuid::from_u128(1));
     let device_id = DeviceId::from(Uuid::from_u128(2));
-    let approval_mode = ApprovalMode::from_env().unwrap_or_else(|error| {
-        eprintln!("{error}; falling back to prompt approval.");
-        ApprovalMode::Prompt
-    });
-    if matches!(approval_mode, ApprovalMode::Auto) {
-        eprintln!(
-            "SOMA_APPROVAL_MODE=auto auto-approves L2 actions; development only, never ship it."
-        );
-    }
-    let approvals = Arc::new(ApprovalCoordinator::new());
     let settings = read_settings(&data_directory);
     let permission_mode = PermissionModeHandle::new(settings.effective_permission_mode());
     let default_workspace = app.path().home_dir()?.join("SomaWorkspace");
@@ -673,8 +611,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         project_skills,
         workspace_root,
         clock,
-        approval_mode,
-        approvals: Arc::clone(&approvals),
         permission_mode,
     };
     let runtime = build_startup_runtime(&seed)?;
@@ -691,7 +627,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             )),
         },
         active: Mutex::new(None),
-        approvals,
     });
     eprintln!("Soma desktop is ready (provider mode: {}).", provider.mode);
     Ok(())
