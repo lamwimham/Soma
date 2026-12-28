@@ -51,6 +51,7 @@ export const WORKBENCH_TABS = [
   { id: 'results', kind: 'results', titleKey: 'ui.results.title', icon: 'check' },
   { id: 'activity', kind: 'activity', titleKey: 'ui.workbench.activity', icon: 'clock' },
   { id: 'context', kind: 'context', titleKey: 'ui.context.title', icon: 'file' },
+  { id: 'terminal', kind: 'terminal', titleKey: 'ui.terminal.title', icon: 'terminal' },
   { id: 'preview', kind: 'preview', titleKey: 'ui.workbench.preview', icon: 'fileFilled' },
 ];
 

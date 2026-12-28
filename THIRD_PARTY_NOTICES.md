@@ -10,7 +10,7 @@ files are copied inline into `ui/icons.js` and static markup in `ui/index.html`.
   `arrow-left`, `arrow-right`, `arrow-up`, `book-open`, `check`, `chevron-down`, `chevron-left`,
   `chevron-right`, `clock`, `expand`, `file`, `folder-sync`, `lock`, `maximize-2`, `minimize-2`,
   `panel-right`, `panel-right-close`, `panel-right-open`, `plus`, `refresh-cw`, `settings`, `shrink`,
-  `split-square-horizontal`, `sprout`, `triangle-alert`, `wrench`, `x`.
+  `split-square-horizontal`, `sprout`, `terminal`, `triangle-alert`, `wrench`, `x`.
   Lucide's license notice also lists Feather-derived icons under the MIT License (Cole Bemis).
 - **Phosphor Icons v2.1.1** — MIT License — <https://phosphoricons.com/> — filled icons used:
   `file-fill`, `folder-fill`, `folder-open-fill`.

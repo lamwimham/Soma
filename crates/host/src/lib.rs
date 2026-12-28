@@ -5,10 +5,14 @@
 
 mod model_setup;
 #[cfg(target_os = "macos")]
+mod sandbox;
+#[cfg(target_os = "macos")]
 mod scripts;
+mod terminal;
 mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
+pub use terminal::{TerminalError, TerminalOpened, TerminalSnapshot, TerminalStatus};
 pub use workspace::{WorkspaceEntry, WorkspaceError, WorkspaceFile};
 
 use std::collections::HashMap;
@@ -105,6 +109,8 @@ pub enum HostError {
     Mcp(#[from] McpError),
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),
+    #[error(transparent)]
+    Terminal(#[from] TerminalError),
     #[error("the action was denied by policy or approval")]
     Denied,
 }
@@ -250,6 +256,7 @@ pub struct DesktopHost {
     mcp: Arc<McpManager>,
     /// 已注册 MCP 工具名到策略 destination 的映射；目录同步时整体替换。
     mcp_tools: Mutex<HashMap<String, ActionDestination>>,
+    terminals: Mutex<terminal::TerminalRegistry>,
 }
 
 struct WasmPluginPolicy {
@@ -415,6 +422,7 @@ impl DesktopHost {
             wasm_plugins,
             mcp,
             mcp_tools: Mutex::new(HashMap::new()),
+            terminals: Mutex::new(terminal::TerminalRegistry::new()),
         })
     }
 
@@ -973,6 +981,235 @@ impl DesktopHost {
         scope: &ConversationScope,
     ) -> Result<Option<CompactionCheckpoint>, HostError> {
         Ok(self.store.latest_checkpoint(scope).await?)
+    }
+
+    fn prepare_terminal_action(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        action_id: &str,
+        parameters: serde_json::Value,
+    ) -> Result<PreparedAction, HostError> {
+        if scope.agent_did != self.config.agent_did {
+            return Err(HostError::Denied);
+        }
+        let revision = self.policy.revision().ok_or(HostError::PolicyUnavailable)?;
+        let action_id =
+            ActionId::try_from(action_id.to_owned()).map_err(|_| HostError::InvalidConfig)?;
+        let context = ActionContext {
+            owner: self.config.owner,
+            agent_did: self.config.agent_did.clone(),
+            device: self.config.device_id,
+            task: TaskId::from(Uuid::now_v7()),
+            request_id,
+            attempt_id: Uuid::now_v7(),
+        };
+        let resource =
+            ActionResource::new(self.config.agent_did.clone(), terminal::RESOURCE.to_owned())
+                .map_err(|_| HostError::InvalidConfig)?;
+        let facts = ActionFacts {
+            action_id: action_id.clone(),
+            context,
+            target: ActionTarget {
+                resource,
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Local,
+                plugin: None,
+            },
+            policy_revision: revision,
+        };
+        let proposal: ActionProposal =
+            serde_json::from_value(json!({ "action_id": action_id.as_str() }))
+                .map_err(|_| HostError::InvalidConfig)?;
+        prepare_action(proposal, facts, parameters).map_err(|_| HostError::InvalidConfig)
+    }
+
+    async fn authorize_terminal_action(&self, action: &PreparedAction) -> Result<(), HostError> {
+        match authorize_action(
+            &self.policy,
+            self.audit.as_ref(),
+            self.grants.as_ref(),
+            self.approver.as_ref(),
+            action,
+            None,
+            true,
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(
+                AuthorizationError::Denied
+                | AuthorizationError::Expired
+                | AuthorizationError::Revoked,
+            ) => Err(HostError::Denied),
+            Err(AuthorizationError::Unavailable) => Err(HostError::PolicyUnavailable),
+        }
+    }
+
+    fn append_terminal_outcome(
+        &self,
+        action: &PreparedAction,
+        outcome_code: &str,
+    ) -> Result<(), HostError> {
+        let outcome = match outcome_code {
+            "completed" => AuditExecutionOutcome::Succeeded,
+            "permission_denied" | "policy_denied" => AuditExecutionOutcome::Denied,
+            "terminal_closed" => AuditExecutionOutcome::Cancelled,
+            _ => AuditExecutionOutcome::Failed,
+        };
+        let code = AuditCode::new(outcome_code)
+            .map_err(|_| HostError::Audit(AuditStoreError::InvalidEvent))?;
+        let draft = AuditEventDraft {
+            subject: AuditSubject::for_action(action),
+            correlation: AuditCorrelation::for_action(action),
+            body: AuditEventBody::ExecutionOutcome { outcome, code },
+        };
+        self.audit
+            .append(draft)
+            .map(|_| ())
+            .map_err(|_| HostError::Audit(AuditStoreError::Unavailable))
+    }
+
+    /// 在授权与权限模式检查后创建 PTY 终端会话。
+    pub async fn open_terminal(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        cols: Option<u16>,
+        rows: Option<u16>,
+    ) -> Result<TerminalOpened, HostError> {
+        let (cols, rows) = terminal::normalize_size(cols, rows)?;
+        let action = self.prepare_terminal_action(
+            scope,
+            request_id,
+            terminal::OPEN_ACTION,
+            json!({ "cols": cols, "rows": rows }),
+        )?;
+        if self.config.permission_mode.get() == agent_core::security::PermissionMode::ReadOnly {
+            self.append_terminal_outcome(&action, "permission_denied")?;
+            return Err(TerminalError::PermissionDenied.into());
+        }
+        self.authorize_terminal_action(&action).await?;
+        let root = self
+            .config
+            .workspace_root
+            .clone()
+            .ok_or(TerminalError::Unavailable)?;
+        let result = self
+            .terminals
+            .lock()
+            .map_err(|_| TerminalError::Unavailable)?
+            .open(scope, &root, self.config.permission_mode.get(), cols, rows);
+        match result {
+            Ok(opened) => {
+                self.append_terminal_outcome(&action, "completed")?;
+                Ok(opened)
+            }
+            Err(error) => {
+                let _ = self.append_terminal_outcome(&action, error.code());
+                Err(error.into())
+            }
+        }
+    }
+
+    /// 读取终端输出快照（按绝对字节游标），并返回运行/退出状态。
+    pub fn read_terminal(
+        &self,
+        scope: &ConversationScope,
+        terminal_id: &str,
+        cursor: u64,
+    ) -> Result<TerminalSnapshot, HostError> {
+        Ok(self
+            .terminals
+            .lock()
+            .map_err(|_| TerminalError::Unavailable)?
+            .snapshot(scope, terminal_id, cursor)?)
+    }
+
+    /// 向终端会话写入用户输入；只把字节数等元数据送入策略与审计，不记录原文。
+    pub async fn input_terminal(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        terminal_id: &str,
+        data: &str,
+    ) -> Result<(), HostError> {
+        let terminal_id = terminal::normalize_id(terminal_id)?;
+        terminal::validate_input(data)?;
+        let action = self.prepare_terminal_action(
+            scope,
+            request_id,
+            terminal::INPUT_ACTION,
+            json!({ "terminal_id": terminal_id, "bytes": data.len() }),
+        )?;
+        if self.config.permission_mode.get() == agent_core::security::PermissionMode::ReadOnly {
+            self.append_terminal_outcome(&action, "permission_denied")?;
+            return Err(TerminalError::PermissionDenied.into());
+        }
+        self.authorize_terminal_action(&action).await?;
+        let result = self
+            .terminals
+            .lock()
+            .map_err(|_| TerminalError::Unavailable)?
+            .input(scope, &terminal_id, data);
+        match result {
+            Ok(()) => {
+                self.append_terminal_outcome(&action, "completed")?;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = self.append_terminal_outcome(&action, error.code());
+                Err(error.into())
+            }
+        }
+    }
+
+    /// 调整 PTY 尺寸；只作用于已存在的本会话终端。
+    pub fn resize_terminal(
+        &self,
+        scope: &ConversationScope,
+        terminal_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), HostError> {
+        terminal::validate_size(cols, rows)?;
+        let terminal_id = terminal::normalize_id(terminal_id)?;
+        Ok(self
+            .terminals
+            .lock()
+            .map_err(|_| TerminalError::Unavailable)?
+            .resize(scope, &terminal_id, cols, rows)?)
+    }
+
+    /// 关闭终端并清理其进程组；未知或已关闭的终端按幂等成功处理。
+    pub async fn close_terminal(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        terminal_id: &str,
+    ) -> Result<(), HostError> {
+        let terminal_id = terminal::normalize_id(terminal_id)?;
+        let action = self.prepare_terminal_action(
+            scope,
+            request_id,
+            terminal::CLOSE_ACTION,
+            json!({ "terminal_id": terminal_id }),
+        )?;
+        self.authorize_terminal_action(&action).await?;
+        let existed = self
+            .terminals
+            .lock()
+            .map_err(|_| TerminalError::Unavailable)?
+            .close(scope, &terminal_id)?;
+        let _ = self.append_terminal_outcome(
+            &action,
+            if existed {
+                "completed"
+            } else {
+                "terminal_not_found"
+            },
+        );
+        Ok(())
     }
 
     /// 某次执行的全部派发记录（pending 与已确认），供恢复界面展示与解决。

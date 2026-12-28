@@ -19,7 +19,7 @@ use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, Mem
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
-use agent_host::{DesktopHost, HostError};
+use agent_host::{DesktopHost, HostError, TerminalError, TerminalSnapshot};
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
     McpResourceContent, McpResourceItem,
@@ -146,6 +146,11 @@ const UI_KEYS: &[&str] = &[
     "error.round_limit",
     "error.context_budget",
     "error.context_not_found",
+    "error.permission_denied",
+    "error.terminal_not_found",
+    "error.terminal_limit_reached",
+    "error.terminal_closed",
+    "error.terminal_unavailable",
     "error.response_limit",
     "error.empty_reply",
     "error.invalid_input",
@@ -349,6 +354,22 @@ const UI_KEYS: &[&str] = &[
     "ui.context.boundary_show",
     "ui.context.boundary_hide",
     "ui.context.boundary_open",
+    "ui.terminal.title",
+    "ui.terminal.tab_title",
+    "ui.terminal.guide_title",
+    "ui.terminal.guide_body",
+    "ui.terminal.guide_read_only",
+    "ui.terminal.placeholder",
+    "ui.terminal.input_label",
+    "ui.terminal.interrupt",
+    "ui.terminal.status_running",
+    "ui.terminal.status_exited",
+    "ui.terminal.status_closed",
+    "ui.terminal.exit_code",
+    "ui.terminal.signal",
+    "ui.terminal.truncated",
+    "ui.terminal.closed_note",
+    "a11y.terminal_output",
     "ui.workbench.guide_files_title",
     "ui.workbench.guide_files_body",
     "ui.workbench.guide_results_title",
@@ -537,6 +558,27 @@ pub struct ContextCheckpointView {
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TerminalOpenedView {
+    pub terminal_id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TerminalSnapshotView {
+    pub terminal_id: String,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub data: String,
+    pub next_cursor: u64,
+    pub truncated: bool,
+    pub has_more: bool,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 #[derive(Serialize)]
@@ -989,6 +1031,90 @@ pub async fn context_checkpoint(
             message: state.translator.translate("error.context_not_found", &[]),
         })?;
     Ok(context_checkpoint_view(checkpoint))
+}
+
+fn terminal_snapshot_view(snapshot: TerminalSnapshot) -> TerminalSnapshotView {
+    TerminalSnapshotView {
+        terminal_id: snapshot.terminal_id,
+        status: snapshot.status.as_str().to_owned(),
+        exit_code: snapshot.exit_code,
+        signal: snapshot.signal,
+        data: snapshot.data,
+        next_cursor: snapshot.next_cursor,
+        truncated: snapshot.truncated,
+        has_more: snapshot.has_more,
+        cols: snapshot.cols,
+        rows: snapshot.rows,
+    }
+}
+
+#[tauri::command]
+pub async fn terminal_open(
+    state: State<'_, AppState>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> Result<TerminalOpenedView, UiError> {
+    let opened = state
+        .host()
+        .open_terminal(&state.scope(), Uuid::now_v7(), cols, rows)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(TerminalOpenedView {
+        terminal_id: opened.terminal_id,
+        cols: opened.cols,
+        rows: opened.rows,
+    })
+}
+
+#[tauri::command]
+pub fn terminal_read(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    cursor: u64,
+) -> Result<TerminalSnapshotView, UiError> {
+    let snapshot = state
+        .host()
+        .read_terminal(&state.scope(), &terminal_id, cursor)
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(terminal_snapshot_view(snapshot))
+}
+
+#[tauri::command]
+pub async fn terminal_input(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    data: String,
+) -> Result<(), UiError> {
+    state
+        .host()
+        .input_terminal(&state.scope(), Uuid::now_v7(), &terminal_id, &data)
+        .await
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub fn terminal_resize(
+    state: State<'_, AppState>,
+    terminal_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), UiError> {
+    state
+        .host()
+        .resize_terminal(&state.scope(), &terminal_id, cols, rows)
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub async fn terminal_close(
+    state: State<'_, AppState>,
+    terminal_id: String,
+) -> Result<(), UiError> {
+    state
+        .host()
+        .close_terminal(&state.scope(), Uuid::now_v7(), &terminal_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))
 }
 
 /// 工作区目录项视图；仅暴露相对路径与大小元数据。
@@ -1744,6 +1870,17 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             ("storage_unavailable", "error.storage_unavailable")
         }
         HostError::Loop(AgentLoopError::ModelDenied(_)) => ("model_denied", "error.model_denied"),
+        HostError::Denied => ("policy_denied", "error.policy_denied"),
+        HostError::Terminal(error) => match error {
+            TerminalError::PermissionDenied => ("permission_denied", "error.permission_denied"),
+            TerminalError::NotFound => ("terminal_not_found", "error.terminal_not_found"),
+            TerminalError::InvalidInput => ("invalid_input", "error.invalid_input"),
+            TerminalError::LimitReached => {
+                ("terminal_limit_reached", "error.terminal_limit_reached")
+            }
+            TerminalError::Closed => ("terminal_closed", "error.terminal_closed"),
+            TerminalError::Unavailable => ("terminal_unavailable", "error.terminal_unavailable"),
+        },
         HostError::Audit(_) => ("audit_unavailable", "error.audit_unavailable"),
         HostError::Mcp(_) => ("mcp_error", "ui.mcp.error"),
         HostError::Workspace(agent_host::WorkspaceError::InvalidPath) => {
@@ -2184,6 +2321,28 @@ mod dispatch_ipc_tests {
         assert!(truncated.summary.ends_with('…'));
         assert!(truncated.summary.chars().all(|ch| ch == 'é' || ch == '…'));
         assert!(truncated.summary.is_char_boundary(truncated.summary.len()));
+    }
+
+    #[test]
+    fn maps_terminal_snapshot_status_and_metadata() {
+        let snapshot = TerminalSnapshot {
+            terminal_id: "019fb000-0000-7000-8000-000000000001".to_owned(),
+            status: agent_host::TerminalStatus::Exited,
+            exit_code: Some(0),
+            signal: None,
+            data: "hello\r\n".to_owned(),
+            next_cursor: 7,
+            truncated: true,
+            has_more: false,
+            cols: 100,
+            rows: 30,
+        };
+        let view = terminal_snapshot_view(snapshot);
+        assert_eq!(view.status, "exited");
+        assert_eq!(view.exit_code, Some(0));
+        assert_eq!(view.next_cursor, 7);
+        assert!(view.truncated);
+        assert_eq!((view.cols, view.rows), (100, 30));
     }
 
     #[test]

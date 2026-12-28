@@ -498,6 +498,7 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .dock-tab-icon.kind-files { color: #e0a526; }
 .dock-tab-icon.kind-preview { color: var(--blue); }
 .dock-tab-icon.kind-context { color: var(--ink-2); }
+.dock-tab-icon.kind-terminal { color: var(--ink-2); }
 .dock-tab-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dock-tab-close {
   position: absolute;
@@ -587,6 +588,9 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .guide-entry-icon svg { width: 24px; height: 24px; }
 .guide-entry-icon.kind-files { color: #e0a526; }
 .guide-entry-icon.kind-context { color: var(--ink-2); }
+.guide-entry-icon.kind-terminal { color: var(--ink-2); }
+.guide-entry.is-disabled, .guide-entry:disabled { opacity: 0.55; cursor: default; }
+.guide-entry:disabled:hover { background: transparent; }
 .guide-entry-text { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
 .guide-entry-title { font-size: 14px; line-height: 1.4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .guide-entry-desc { font-size: 11px; line-height: 1.4; color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -682,6 +686,27 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .compaction-toggle-icon svg { width: 12px; height: 12px; }
 .compaction-boundary[data-expanded="true"] .compaction-toggle-icon { transform: none; }
 .compaction-open { flex: none; height: 24px; padding: 0 7px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--blue); font-size: 11px; line-height: 16px; white-space: nowrap; cursor: pointer; }
+.terminal-page { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; background: #fff; }
+.terminal-header { flex: none; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px 0 16px; border-bottom: 0.5px solid var(--border-l3); min-width: 0; }
+.terminal-icon { flex: none; display: inline-flex; width: 16px; height: 16px; color: var(--ink-3); }
+.terminal-icon svg { width: 16px; height: 16px; }
+.terminal-heading { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 0; }
+.terminal-title { margin: 0; font-size: 13px; line-height: 1.3; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.terminal-meta { margin: 0; font-family: var(--font-mono); font-size: 10px; line-height: 1.3; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.terminal-status { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); font-size: 10px; line-height: 20px; font-weight: 500; }
+.terminal-page[data-status="exited"] .terminal-status { background: var(--interactive); color: var(--ink-2); }
+.terminal-page[data-status="closed"] .terminal-status { background: var(--danger-bg); color: var(--danger); }
+.terminal-interrupt { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--border-l3); border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); font-size: 11px; line-height: 16px; cursor: pointer; }
+.terminal-interrupt:hover:not(:disabled) { background: var(--interactive); color: var(--ink); }
+.terminal-interrupt:disabled { opacity: 0.45; cursor: default; }
+.terminal-error { margin: 8px 12px 0; }
+.terminal-note { padding: 8px 14px 0; }
+.terminal-output { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 12px 14px; background: rgb(249, 250, 251); color: var(--ink); font-family: var(--font-mono); font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; }
+.terminal-output:focus-visible { box-shadow: inset 0 0 0 2px var(--blue-soft); }
+.terminal-input-row { flex: none; display: flex; padding: 8px 10px 10px; border-top: 0.5px solid var(--border-l3); background: #fff; }
+.terminal-input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--border-l3); border-radius: var(--radius-sm); background: #fff; color: var(--ink); font-family: var(--font-mono); font-size: 12px; outline: none; }
+.terminal-input:focus { border-color: var(--border-l4); }
+.terminal-input:disabled { background: var(--interactive); color: var(--ink-3); }
 .wb-empty { margin: 12px; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 
 .preview-page { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; }

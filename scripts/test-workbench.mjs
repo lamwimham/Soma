@@ -16,6 +16,7 @@ const {
   MAX_PANES,
   PREVIEW_KIND,
   RESULTS_KIND,
+  TERMINAL_KIND,
   canCloseTab,
   canSplitPane,
   closeTab,
@@ -32,6 +33,7 @@ const {
   openGuideTab,
   openPage,
   openPreview,
+  openTerminal,
   resizeFloat,
   setSplitRatio,
   splitPane,
@@ -536,6 +538,57 @@ check('context page is unique per pane, persists, and resolves resource aliases'
     page: 'context',
   });
   assert.ok(workbench.WORKBENCH_TABS.some((entry) => entry.kind === 'context'));
+});
+
+check('terminal tabs open multiple instances, replace guide, and persist stale ids', () => {
+  assert.equal(TERMINAL_KIND, 'terminal');
+  const firstId = '019fb000-0000-7000-8000-000000000001';
+  const secondId = '019fb000-0000-7000-8000-000000000002';
+  let state = expandWorkbench(createDockState());
+  const guideId = state.panes[0].tabs[0];
+  state = openTerminal(state, firstId, { title: 'Terminal 1', replaceTabId: guideId });
+  assert.equal(state.panes[0].tabs.length, 1);
+  const firstTab = state.tabs[state.panes[0].activeTabId];
+  assert.equal(firstTab.kind, TERMINAL_KIND);
+  assert.equal(firstTab.terminalId, firstId);
+  assert.equal(firstTab.contentId, `terminal:${firstId}`);
+  assert.equal(firstTab.title, 'Terminal 1');
+  assert.equal(Object.values(state.tabs).some((tab) => tab.kind === GUIDE_KIND), false);
+
+  state = openTerminal(state, secondId, { title: 'Terminal 2' });
+  assert.deepEqual(
+    state.panes[0].tabs.map((id) => state.tabs[id].terminalId),
+    [firstId, secondId],
+  );
+  const tabCount = state.panes[0].tabs.length;
+  state = openTerminal(state, firstId, { title: 'ignored' });
+  assert.equal(state.panes[0].tabs.length, tabCount);
+  assert.equal(state.tabs[state.panes[0].activeTabId].terminalId, firstId);
+  assert.equal(state.tabs[state.panes[0].activeTabId].title, 'Terminal 1');
+
+  const restored = hydrateDockState(JSON.parse(JSON.stringify(state)));
+  assert.deepEqual(
+    restored.panes[0].tabs.map((id) => restored.tabs[id].terminalId),
+    [firstId, secondId],
+  );
+  assert.equal(restored.tabs[restored.panes[0].tabs[0]].title, 'Terminal 1');
+
+  const before = JSON.stringify(state);
+  assert.equal(JSON.stringify(openTerminal(state, 'bad id')), before);
+  const repaired = hydrateDockState({
+    version: 2,
+    expanded: true,
+    tabs: {
+      'tab-9': { id: 'tab-9', kind: TERMINAL_KIND, terminalId: 'bad id', title: 'x' },
+      'tab-10': { id: 'tab-10', kind: TERMINAL_KIND, terminalId: secondId, title: 'Restored' },
+    },
+    panes: [{ id: 'pane-1', tabs: ['tab-9', 'tab-10'], activeTabId: 'tab-10' }],
+  });
+  assert.deepEqual(
+    repaired.panes[0].tabs.map((id) => repaired.tabs[id].terminalId),
+    [secondId],
+  );
+  assert.equal(repaired.tabs[repaired.panes[0].tabs[0]].title, 'Restored');
 });
 
 check('file open mode keeps text/code in Preview and sends rich media to the native app', () => {

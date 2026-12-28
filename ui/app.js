@@ -87,6 +87,7 @@ const state = {
   function renderPermissionMode() {
     const select = $('permissionMode');
     if (select) select.value = state.permissionMode;
+    guideRefreshers.forEach((refresh) => refresh());
   }
 
   function scrollThread() {
@@ -841,6 +842,7 @@ const state = {
     if (tab.kind === 'results') return createResultsTab(tab);
     if (tab.kind === 'activity') return createActivityTab(tab);
     if (tab.kind === 'context') return createContextTab(tab);
+    if (tab.kind === 'terminal') return createTerminalTab(tab);
     if (tab.kind === 'preview') return createPreviewTab(tab);
     return { element: create('div', 'wb-empty', text('error.generic')) };
   }
@@ -876,6 +878,15 @@ const state = {
           bodyKey: 'ui.workbench.guide_activity_body',
         },
       ];
+      const terminalDisabled = state.permissionMode === 'read_only';
+      defs.push({
+        kind: 'terminal',
+        icon: 'terminal',
+        iconClass: 'kind-terminal',
+        titleKey: 'ui.terminal.guide_title',
+        bodyKey: terminalDisabled ? 'ui.terminal.guide_read_only' : 'ui.terminal.guide_body',
+        disabled: terminalDisabled,
+      });
       if (state.contextCheckpoint) {
         defs.push({
           kind: 'context',
@@ -890,6 +901,11 @@ const state = {
         const button = create('button', 'guide-entry');
         button.type = 'button';
         button.dataset.guideEntry = def.kind;
+        button.disabled = !!def.disabled;
+        if (def.disabled) {
+          button.classList.add('is-disabled');
+          button.title = text('ui.terminal.guide_read_only');
+        }
         const icon = create('span', `guide-entry-icon ${def.iconClass}`);
         setIcon(icon, def.icon);
         const copy = create('span', 'guide-entry-text');
@@ -899,6 +915,11 @@ const state = {
         );
         button.append(icon, copy);
         button.addEventListener('click', () => {
+          if (def.disabled) return;
+          if (def.kind === 'terminal') {
+            openTerminalFromGuide(tab.id);
+            return;
+          }
           shell.replaceTabWithPage(tab.id, def.kind);
         });
         entries.append(button);
@@ -1116,6 +1137,215 @@ const state = {
       onShow: render,
       onClose() {
         contextContainers.delete(body);
+      },
+    };
+  }
+
+  function nextTerminalTitle() {
+    const used = new Set(
+      Object.values(shell.state.dock.tabs)
+        .filter((tab) => tab.kind === 'terminal')
+        .map((tab) => tab.title),
+    );
+    let index = 1;
+    while (used.has(formatText('ui.terminal.tab_title', { index: String(index) }))) {
+      index += 1;
+    }
+    return formatText('ui.terminal.tab_title', { index: String(index) });
+  }
+
+  async function openTerminalFromGuide(guideTabId) {
+    if (state.permissionMode === 'read_only') return;
+    try {
+      const opened = await invoke('terminal_open', { cols: 80, rows: 24 });
+      if (!opened || typeof opened.terminal_id !== 'string') return;
+      shell.openTerminal(opened.terminal_id, nextTerminalTitle(), guideTabId);
+    } catch (error) {
+      showWorkspaceToast(workspaceErrorText(error));
+    }
+  }
+
+  function createTerminalTab(tab) {
+    const page = create('div', 'terminal-page');
+    page.dataset.status = 'running';
+    const header = create('header', 'terminal-header');
+    const icon = create('span', 'terminal-icon');
+    setIcon(icon, 'terminal');
+    const heading = create('div', 'terminal-heading');
+    heading.append(
+      create('h2', 'terminal-title', tab.title || text('ui.terminal.title')),
+      create('p', 'terminal-meta', shortWorkspacePath(state.workspaceRoot) || text('ui.workspace.label')),
+    );
+    const status = create('span', 'terminal-status', text('ui.terminal.status_running'));
+    status.setAttribute('role', 'status');
+    const interrupt = create('button', 'terminal-interrupt', text('ui.terminal.interrupt'));
+    interrupt.type = 'button';
+    header.append(icon, heading, status, interrupt);
+    const error = create('p', 'memory-error terminal-error');
+    error.hidden = true;
+    error.setAttribute('role', 'alert');
+    const note = create('p', 'files-note terminal-note');
+    note.hidden = true;
+    const output = create('pre', 'terminal-output');
+    output.setAttribute('role', 'log');
+    output.setAttribute('aria-live', 'polite');
+    output.setAttribute('aria-label', text('a11y.terminal_output'));
+    output.tabIndex = 0;
+    const form = create('form', 'terminal-input-row');
+    form.autocomplete = 'off';
+    const input = create('input', 'terminal-input');
+    input.type = 'text';
+    input.placeholder = text('ui.terminal.placeholder');
+    input.setAttribute('aria-label', text('ui.terminal.input_label'));
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    form.append(input);
+    page.append(header, error, note, output, form);
+
+    const terminalId = tab.terminalId;
+    let cursor = 0;
+    let finished = false;
+    let disposed = false;
+    let polling = false;
+    let timer = null;
+    let observer = null;
+    let lastCols = 0;
+    let lastRows = 0;
+
+    const setRunningUi = (running) => {
+      input.disabled = !running;
+      interrupt.disabled = !running;
+    };
+    const appendOutput = (data) => {
+      if (!data) return;
+      output.append(document.createTextNode(data));
+      output.scrollTop = output.scrollHeight;
+    };
+    const showNote = (message) => {
+      note.hidden = false;
+      note.textContent = message;
+    };
+    const showError = (message) => {
+      error.hidden = !message;
+      error.textContent = message || '';
+    };
+    const stopTimer = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const markExited = (snapshot) => {
+      finished = true;
+      setRunningUi(false);
+      page.dataset.status = 'exited';
+      status.textContent = text('ui.terminal.status_exited');
+      let detail = text('ui.terminal.closed_note');
+      if (typeof snapshot.exit_code === 'number') {
+        detail = `${formatText('ui.terminal.exit_code', { code: String(snapshot.exit_code) })} · ${detail}`;
+      } else if (typeof snapshot.signal === 'number') {
+        detail = `${formatText('ui.terminal.signal', { signal: String(snapshot.signal) })} · ${detail}`;
+      }
+      showNote(detail);
+    };
+    const markClosed = (reason) => {
+      finished = true;
+      setRunningUi(false);
+      page.dataset.status = 'closed';
+      status.textContent = text('ui.terminal.status_closed');
+      showNote(workspaceErrorText(reason));
+    };
+    const applySnapshot = (snapshot) => {
+      if (!snapshot || typeof snapshot !== 'object') return;
+      if (snapshot.truncated) showNote(text('ui.terminal.truncated'));
+      appendOutput(snapshot.data);
+      if (Number.isFinite(Number(snapshot.next_cursor))) cursor = Number(snapshot.next_cursor);
+      if (snapshot.status === 'exited' && !finished) markExited(snapshot);
+    };
+    const poll = async () => {
+      if (disposed || polling || finished) return;
+      polling = true;
+      try {
+        let snapshot;
+        do {
+          snapshot = await invoke('terminal_read', { terminalId, cursor });
+          if (disposed) return;
+          applySnapshot(snapshot);
+          if (!snapshot || typeof snapshot !== 'object') break;
+        } while (snapshot.has_more && !finished && !disposed);
+        if (finished) stopTimer();
+        showError('');
+      } catch (err) {
+        if (!disposed) {
+          markClosed(err);
+          stopTimer();
+        }
+      } finally {
+        polling = false;
+      }
+    };
+    const send = async (data, clearInput = false) => {
+      if (finished || disposed || !data) return;
+      try {
+        await invoke('terminal_input', { terminalId, data });
+        showError('');
+        if (clearInput) input.value = '';
+        await poll();
+      } catch (err) {
+        if (err && (err.code === 'terminal_closed' || err.code === 'terminal_not_found')) {
+          markClosed(err);
+          stopTimer();
+        } else {
+          showError(workspaceErrorText(err));
+        }
+      }
+    };
+    const resize = () => {
+      if (disposed || finished) return;
+      const rect = output.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const cols = Math.min(500, Math.max(20, Math.floor(rect.width / 8)));
+      const rows = Math.min(200, Math.max(4, Math.floor(rect.height / 18)));
+      if (cols === lastCols && rows === lastRows) return;
+      lastCols = cols;
+      lastRows = rows;
+      invoke('terminal_resize', { terminalId, cols, rows }).catch(() => {});
+    };
+
+    setRunningUi(true);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const value = input.value;
+      if (value) send(`${value}\r`, true);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.ctrlKey && event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        send('\u0003');
+      }
+    });
+    interrupt.addEventListener('click', () => send('\u0003'));
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(() => resize());
+      observer.observe(output);
+    }
+
+    return {
+      element: page,
+      onShow() {
+        if (!disposed && !finished) {
+          poll();
+          if (!timer) timer = setInterval(poll, 120);
+          setTimeout(resize, 0);
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(resize);
+        }
+      },
+      onClose() {
+        disposed = true;
+        stopTimer();
+        if (observer) observer.disconnect();
+        observer = null;
+        invoke('terminal_close', { terminalId }).catch(() => {});
       },
     };
   }

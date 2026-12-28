@@ -122,7 +122,9 @@ impl ActionClass {
         Some(match action_id.as_str() {
             "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
             | "memory.write" | "skill.load" | "workspace.write" => Self::Local,
-            "workspace.script" => Self::Script,
+            "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
+                Self::Script
+            }
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,

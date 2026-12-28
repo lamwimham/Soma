@@ -468,3 +468,28 @@ This probe covers post-MVP #151. It does not change the M0–M3 completion recor
   permissions, and the user could not perform the manual input. This record therefore covers
   the signed-app windowed launch plus the macOS host execution tests above; it does not claim
   a windowed tool-call result. The temporary profile was removed after the probe.
+
+## Post-MVP macOS terminal Workbench probe - 2026-12-28
+
+This record covers post-MVP #162. It does not change the M0–M3 completion record above.
+
+- Host: macOS 15.5 (24F74), Apple silicon.
+- **Host verification** - `cargo test -p agent-host --test desktop_host terminal_` passes five
+  integration tests against the real PTY and Seatbelt boundary: Read Only open/input denial with
+  `permission_denied` audit outcomes and grant usage, interactive command output with resize and
+  multiple independent sessions plus descendant process-group cleanup on close, bounded output
+  with truncation cursors, Workspace Write Seatbelt isolation with scrubbed environment, and
+  Full Access direct execution plus input/size validation and unknown-session errors. Unit tests
+  cover the output ring buffer and size/id/input validation; Tauri tests cover snapshot mapping
+  and the UI key catalog.
+- **UI/browser verification** - `node scripts/test-workbench.mjs` covers terminal tab multiple
+  instances, Guide replacement, persistence and malformed/stale repair; `node
+  scripts/test-ui-contract.mjs` covers catalog keys, commands, policy actions, Guide Read Only
+  disabling, terminal page states and docs. Browser mock checks pass 14/14 for terminal open,
+  input/output, interrupt, resize, multiple tabs, exit state and close cleanup; 4/4 for a
+  persisted stale terminal tab rendering closed and disabling input; and 2/2 for Read Only Guide
+  disabling without opening a session. A mock screenshot confirmed the terminal header, status
+  badge, output log and input layout.
+- **Limit** - Windowed synthetic clicking inside the signed app was not captured in this probe;
+  host integration tests exercise the real PTY/Seatbelt and the browser mock exercises the UI
+  controller and screenshots. Signed-app packaging is rechecked by the release build after merge.

@@ -105,6 +105,27 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
             Some(L2),
         ),
         (
+            "terminal.open",
+            ActionDestination::Local,
+            RequireApproval,
+            ApprovalRequiredByPolicy,
+            Some(L2),
+        ),
+        (
+            "terminal.input",
+            ActionDestination::Local,
+            RequireApproval,
+            ApprovalRequiredByPolicy,
+            Some(L2),
+        ),
+        (
+            "terminal.close",
+            ActionDestination::Local,
+            RequireApproval,
+            ApprovalRequiredByPolicy,
+            Some(L2),
+        ),
+        (
             "model.invoke",
             endpoint("chat"),
             RequireApproval,

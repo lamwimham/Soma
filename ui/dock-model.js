@@ -7,6 +7,7 @@ export const FILES_KIND = 'files';
 export const RESULTS_KIND = 'results';
 export const ACTIVITY_KIND = 'activity';
 export const CONTEXT_KIND = 'context';
+export const TERMINAL_KIND = 'terminal';
 export const PREVIEW_KIND = 'preview';
 export const PAGE_KINDS = Object.freeze([
   GUIDE_KIND,
@@ -26,6 +27,7 @@ export const SPLIT_MAX_RATIO = 0.8;
 
 const PAGE_CONTENT_PREFIX = 'page:';
 const FILE_CONTENT_PREFIX = 'file:';
+const TERMINAL_CONTENT_PREFIX = 'terminal:';
 const FLOAT_MIN_WIDTH = 320;
 const FLOAT_MIN_HEIGHT = 220;
 
@@ -35,6 +37,14 @@ function isRecord(value) {
 
 function isPageKind(kind) {
   return PAGE_KINDS.includes(kind);
+}
+
+function isTerminalId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+function normalizeTerminalTitle(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 80) : '';
 }
 
 function cloneTab(tab) {
@@ -145,6 +155,16 @@ function createTabRecord(draft, kind, extra = {}) {
       kind,
       contentId: `${PAGE_CONTENT_PREFIX}${kind}`,
       title: '',
+    };
+  }
+  if (kind === TERMINAL_KIND) {
+    const terminalId = extra.terminalId;
+    return {
+      id,
+      kind: TERMINAL_KIND,
+      contentId: `${TERMINAL_CONTENT_PREFIX}${terminalId}`,
+      title: normalizeTerminalTitle(extra.title),
+      terminalId,
     };
   }
   const path = extra.path;
@@ -363,6 +383,63 @@ export function openPreview(state, path, options = {}) {
   const tab = createTabRecord(draft, PREVIEW_KIND, { path });
   draft.tabs[tab.id] = tab;
   target.tabs.push(tab.id);
+  focusDockedTab(draft, target, tab.id);
+  return settleDock(draft);
+}
+
+export function openTerminal(state, terminalId, options = {}) {
+  const draft = cloneDock(state);
+  if (!isTerminalId(terminalId)) return draft;
+  const contentId = `${TERMINAL_CONTENT_PREFIX}${terminalId}`;
+  for (const pane of draft.panes) {
+    const existing = pane.tabs.find(
+      (id) =>
+        draft.tabs[id] &&
+        draft.tabs[id].kind === TERMINAL_KIND &&
+        draft.tabs[id].contentId === contentId,
+    );
+    if (existing) {
+      focusDockedTab(draft, pane, existing);
+      return settleDock(draft);
+    }
+  }
+  const floatingIndex = draft.floats.findIndex((float) => {
+    const tab = draft.tabs[float.tabId];
+    return tab && tab.kind === TERMINAL_KIND && tab.contentId === contentId;
+  });
+  if (floatingIndex >= 0) {
+    const [float] = draft.floats.splice(floatingIndex, 1);
+    draft.floats.push(float);
+    draft.expanded = true;
+    return settleDock(draft);
+  }
+  let target = null;
+  let replaceIndex = -1;
+  if (typeof options.replaceTabId === 'string') {
+    const located = findDockedTab(draft, options.replaceTabId);
+    if (located) {
+      target = located.pane;
+      replaceIndex = located.index;
+    }
+  }
+  if (!target) {
+    target =
+      (options.paneId && findPane(draft, options.paneId)) ||
+      findPane(draft, draft.activePaneId) ||
+      draft.panes[0];
+  }
+  const tab = createTabRecord(draft, TERMINAL_KIND, {
+    terminalId,
+    title: options.title,
+  });
+  draft.tabs[tab.id] = tab;
+  if (replaceIndex >= 0) {
+    const oldId = target.tabs[replaceIndex];
+    target.tabs[replaceIndex] = tab.id;
+    delete draft.tabs[oldId];
+  } else {
+    target.tabs.push(tab.id);
+  }
   focusDockedTab(draft, target, tab.id);
   return settleDock(draft);
 }
@@ -694,6 +771,21 @@ function normalizeVersionTwo(raw) {
           title: basename(path),
           path,
         };
+      } else if (kind === TERMINAL_KIND) {
+        const terminalId =
+          typeof value.terminalId === 'string'
+            ? value.terminalId
+            : typeof value.contentId === 'string' && value.contentId.startsWith(TERMINAL_CONTENT_PREFIX)
+              ? value.contentId.slice(TERMINAL_CONTENT_PREFIX.length)
+              : '';
+        if (!isTerminalId(terminalId)) continue;
+        validTabs[id] = {
+          id,
+          kind: TERMINAL_KIND,
+          contentId: `${TERMINAL_CONTENT_PREFIX}${terminalId}`,
+          title: normalizeTerminalTitle(value.title),
+          terminalId,
+        };
       }
     }
   }
@@ -723,7 +815,7 @@ function normalizeVersionTwo(raw) {
         pagesInPane.add(tab.kind);
       } else {
         const duplicate = tabs.find(
-          (id) => validTabs[id].contentId === tab.contentId && validTabs[id].kind === PREVIEW_KIND,
+          (id) => validTabs[id].contentId === tab.contentId && validTabs[id].kind === tab.kind,
         );
         if (duplicate) {
           duplicateAlias.set(rawTabId, duplicate);

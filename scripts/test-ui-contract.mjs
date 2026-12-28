@@ -15,6 +15,12 @@ const commands = read('src-tauri/src/commands.rs');
 const uiRooms = read('docs/desktop-ui-rooms.md');
 const compactionDocs = read('docs/context-compaction.md');
 const security = read('docs/desktop-security.md');
+const terminalDocs = read('docs/terminal.md');
+const hostTerminal = read('crates/host/src/terminal.rs');
+const hostLib = read('crates/host/src/lib.rs');
+const corePolicy = read('crates/core/src/security/policy.rs');
+const devPolicy = read('crates/host/src/dev-policy.json');
+const tauriLib = read('src-tauri/src/lib.rs');
 
 // 1. Composer hints and dead wrappers are removed.
 for (const forbidden of [
@@ -177,4 +183,60 @@ assert.ok(workbenchSource.includes("'compaction-summary'"), 'resource resolver m
 assert.ok(compactionDocs.includes('context_checkpoint') && compactionDocs.includes('latest_checkpoint'), 'compaction docs must cover checkpoint inspection');
 assert.ok(uiRooms.includes('MessageView') || uiRooms.includes('message_id'), 'desktop UI docs must record message ids for the boundary');
 
-console.log('55 UI contract checks passed');
+// 8. Interactive terminal Workbench tab (#162).
+for (const key of [
+  'error.permission_denied',
+  'error.terminal_not_found',
+  'error.terminal_limit_reached',
+  'error.terminal_closed',
+  'error.terminal_unavailable',
+  'ui.terminal.title',
+  'ui.terminal.tab_title',
+  'ui.terminal.guide_title',
+  'ui.terminal.guide_body',
+  'ui.terminal.guide_read_only',
+  'ui.terminal.placeholder',
+  'ui.terminal.input_label',
+  'ui.terminal.interrupt',
+  'ui.terminal.status_running',
+  'ui.terminal.status_exited',
+  'ui.terminal.status_closed',
+  'ui.terminal.exit_code',
+  'ui.terminal.signal',
+  'ui.terminal.truncated',
+  'ui.terminal.closed_note',
+  'a11y.terminal_output',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+for (const command of ['terminal_open', 'terminal_read', 'terminal_input', 'terminal_resize', 'terminal_close']) {
+  assert.ok(commands.includes(`pub async fn ${command}`) || commands.includes(`pub fn ${command}`), `commands must define ${command}`);
+  assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
+}
+for (const action of ['terminal.open', 'terminal.input', 'terminal.close']) {
+  assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
+  assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
+}
+assert.ok(hostTerminal.includes('forkpty') && hostTerminal.includes('TIOCSWINSZ'), 'host terminal must use a real PTY');
+assert.ok(hostTerminal.includes('MAX_OUTPUT_BYTES') && hostTerminal.includes('MAX_READ_BYTES'), 'terminal output must be bounded');
+assert.ok(hostTerminal.includes('kill(-self.pid') && hostTerminal.includes('SIGKILL'), 'terminal close must kill the process group');
+assert.ok(hostTerminal.includes('sandbox_profile') && hostTerminal.includes('PermissionMode::WorkspaceWrite'), 'Workspace Write terminal must use Seatbelt');
+assert.ok(hostLib.includes('terminal.open') || hostLib.includes('terminal::OPEN_ACTION'), 'host must authorize terminal open');
+assert.ok(hostLib.includes('permission_denied'), 'host must audit Read Only terminal denials');
+assert.ok(hostLib.includes('TerminalError') && commands.includes('terminal_not_found'), 'terminal errors must map to stable IPC codes');
+assert.ok(dock.includes('TERMINAL_KIND') && dock.includes('openTerminal'), 'dock model must support terminal tabs');
+assert.ok(shell.includes('openTerminalAction') && shell.includes('Dock.TERMINAL_KIND'), 'shell must open and label terminal tabs');
+assert.ok(workbenchSource.includes("kind: 'terminal'"), 'Workbench registry must include terminal tabs');
+assert.ok(app.includes('createTerminalTab') && app.includes("invoke('terminal_open'"), 'app must implement terminal UI');
+for (const command of ['terminal_read', 'terminal_input', 'terminal_resize', 'terminal_close']) {
+  assert.ok(app.includes(`'${command}'`), `terminal UI must use ${command}`);
+}
+assert.ok(app.includes('ui.terminal.guide_read_only') && app.includes('button.disabled = !!def.disabled'), 'Guide terminal card must be disabled with explanation in Read Only');
+assert.ok(app.includes("setAttribute('role', 'log')") && app.includes('output.append(document.createTextNode(data))'), 'terminal output must be accessible literal text');
+assert.ok(app.includes("dataset.status = 'exited'") && app.includes("dataset.status = 'closed'"), 'terminal UI must show exit and stale closed states');
+assert.ok(terminalDocs.includes('terminal_open') && terminalDocs.includes('terminal.close') && terminalDocs.includes('Seatbelt'), 'terminal docs must record contract and security');
+assert.ok(uiRooms.includes('Terminal (#162)') && uiRooms.includes('Terminal sessions (#162)'), 'desktop UI docs must cover terminal tabs');
+assert.ok(security.includes('terminal.open') && security.includes('terminal.md'), 'security docs must cover terminal actions');
+
+console.log('75 UI contract checks passed');

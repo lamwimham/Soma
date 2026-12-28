@@ -86,6 +86,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
   function tabLabel(tab) {
     if (!tab) return '';
     if (tab.kind === Dock.PREVIEW_KIND) return tab.title || text('ui.workbench.preview');
+    if (tab.kind === Dock.TERMINAL_KIND) return tab.title || text('ui.terminal.title');
     return text(TAB_TITLES[tab.kind] || 'ui.workbench.guide', tab.kind);
   }
 
@@ -736,6 +737,16 @@ export function createShell({ text, createTabContent, onControlSection }) {
       if (pane) paneId = pane.id;
     }
     state.dock = Dock.openPreview(state.dock, path, paneId ? { paneId } : {});
+    persistDock();
+    render({ animate: !wasVisible });
+  }
+
+  function openTerminalAction(terminalId, title, replaceTabId) {
+    const wasVisible = revealWorkbenchForOpen();
+    state.dock = Dock.openTerminal(state.dock, terminalId, {
+      title,
+      replaceTabId,
+    });
     persistDock();
     render({ animate: !wasVisible });
   }
@@ -1495,6 +1506,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
     openGuide: openGuideAction,
     replaceTabWithPage: replaceTabWithPageAction,
     openFile: openFileAction,
+    openTerminal: openTerminalAction,
     closeAllPreviewTabs: closeAllPreviewTabsAction,
     openControl,
     closeControl,
