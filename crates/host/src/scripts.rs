@@ -6,9 +6,7 @@
 //! 解释器。两种模式都清空宿主环境、使用独立进程组，并在超时/取消丢弃 future 时杀掉
 //! 整个进程组。策略、审批证据、grant 和审计仍由宿主统一处理。
 
-use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -23,8 +21,8 @@ use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::process::Command;
-use uuid::Uuid;
 
+use crate::sandbox::{apply_environment, sandbox_profile, RunDirectory, SANDBOX_EXEC};
 use crate::workspace::validate_relative_path;
 
 pub(crate) const RUN_SCRIPT_TOOL: &str = "run_script";
@@ -34,8 +32,6 @@ pub(crate) const RUN_SCRIPT_RESOURCE: &str = "workspace/script";
 const MAX_SCRIPT_ARGS: usize = 16;
 const MAX_SCRIPT_ARG_BYTES: usize = 1024;
 const MAX_SCRIPT_ARG_TOTAL_BYTES: usize = 4096;
-const SAFE_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 struct Interpreter {
     label: &'static str,
@@ -279,103 +275,6 @@ fn resolve_script(root: &Path, relative: &str) -> Result<PathBuf, &'static str> 
         return Err(INVALID_ARGUMENTS);
     }
     Ok(canonical)
-}
-
-fn apply_environment(command: &mut Command, mode: PermissionMode, run_directory: &Path) {
-    command.env_clear();
-    let path = if mode == PermissionMode::FullAccess {
-        std::env::var_os("PATH").unwrap_or_else(|| OsString::from(SAFE_PATH))
-    } else {
-        OsString::from(SAFE_PATH)
-    };
-    let home = if mode == PermissionMode::FullAccess {
-        std::env::var_os("HOME").unwrap_or_else(|| run_directory.as_os_str().to_os_string())
-    } else {
-        run_directory.as_os_str().to_os_string()
-    };
-    command.env("PATH", path);
-    command.env("HOME", home);
-    command.env("TMPDIR", run_directory);
-    command.env("TMP", run_directory);
-    command.env("TEMP", run_directory);
-    if let Some(lang) = std::env::var_os("LANG") {
-        command.env("LANG", lang);
-    }
-    if let Some(locale) = std::env::var_os("LC_ALL") {
-        command.env("LC_ALL", locale);
-    }
-}
-
-fn sandbox_profile(workspace: &Path, run_directory: &Path) -> Result<String, &'static str> {
-    let workspace = quoted_path(workspace)?;
-    let run_directory = quoted_path(run_directory)?;
-    Ok(format!(
-        r#"(version 1)
-(deny default)
-(allow file-read*
-  (literal "/")
-  (literal "/var")
-  (subpath "/System")
-  (subpath "/usr")
-  (subpath "/bin")
-  (subpath "/sbin")
-  (subpath "/Library")
-  (subpath "/private/etc")
-  (subpath "/private/var/db")
-  (subpath "/private/var/select")
-  (subpath "/opt/homebrew")
-  (subpath "/usr/local")
-  (literal "/dev/null")
-  (literal "/dev/urandom")
-  (literal "/dev/random")
-  (subpath {workspace})
-  (subpath {run_directory}))
-(allow file-write* (subpath {workspace}) (subpath {run_directory}) (literal "/dev/null"))
-(allow process-exec*)
-(allow process-fork)
-(allow sysctl-read)
-"#
-    ))
-}
-
-fn quoted_path(path: &Path) -> Result<String, &'static str> {
-    let path = path.to_str().ok_or(TOOL_FAILED)?;
-    if path.is_empty() || path.chars().any(|ch| matches!(ch, '\0' | '\n' | '\r')) {
-        return Err(TOOL_FAILED);
-    }
-    Ok(format!(
-        "\"{}\"",
-        path.replace('\\', "\\\\").replace('"', "\\\"")
-    ))
-}
-
-struct RunDirectory {
-    path: PathBuf,
-}
-
-impl RunDirectory {
-    fn create() -> Result<Self, &'static str> {
-        let path = std::env::temp_dir().join(format!("soma-script-{}", Uuid::now_v7()));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .map_err(|_| TOOL_FAILED)?;
-        let path = fs::canonicalize(&path).map_err(|_| {
-            let _ = fs::remove_dir_all(&path);
-            TOOL_FAILED
-        })?;
-        Ok(Self { path })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for RunDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
 }
 
 struct ProcessGroupGuard {

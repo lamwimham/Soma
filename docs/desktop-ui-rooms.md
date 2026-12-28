@@ -55,10 +55,12 @@ content model and the Control Center remain.
   slots; an add-guide `+` control when the pane has no Guide; a split control; and top-right pane
   chrome (fullscreen, collapse). In fullscreen the strip clears the macOS traffic lights and is a
   window drag region.
-- **Pages and resources:** page tabs are Guide, Files, Results and Activity; Preview tabs are file
-  resources (`soma-resource://file/<path>`) deduped by content id per path and titled with the
-  basename. Pages are unique per pane. Guide is a compass hero with capsule entries (Workspace
-  files, Results, Activity); picking an entry replaces the Guide tab in place and closes it.
+- **Pages and resources:** page tabs are Guide, Files, Results, Activity and Context; resource
+  tabs are Preview tabs for files (`soma-resource://file/<path>`, deduped by content id per path
+  and titled with the basename) and Terminal tabs (`terminal:<terminal id>`, multiple instances
+  deduped per backend id). Pages are unique per pane. Guide is a compass hero with capsule entries
+  (Workspace files, Results, Activity, Terminal, plus conditional Context); picking an entry
+  replaces the Guide tab in place and closes it.
 - **Panes and docks:** Split right moves the active tab to a new right pane while the source pane
   keeps its remaining tabs; splitting a pane with fewer than two tabs is disabled. Edge drops
   follow the same two-tab rule and never seed a duplicate Guide; a lone tab can still float
@@ -154,11 +156,11 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
   the originating pane; a compaction boundary opens Context (#155); a worker conversation opens
   an embedded conversation tab (#160). Model/MCP error deep links open Control Center rather than
   Workbench.
-- Guide is a launcher: Workspace files, Results, Activity, plus conditional Context (#155) when a
-  checkpoint exists, Terminal (#162) and Browser (#163) only when their capability and security
-  gates ship, and extension entries (Plan, Deliverables, Schedule, Timeline, Inspector,
-  embedded conversations, #164) only when registered. Entries with unavailable permission modes
-  (for example Terminal in Read Only) are disabled with an explanation; no dead affordances.
+- Guide is a launcher: Workspace files, Results, Activity, Terminal (disabled with a Read Only
+  explanation; #162), conditional Context (#155) when a checkpoint exists, Browser (#163) only
+  when its capability and security gates ship, and extension entries (Plan, Deliverables,
+  Schedule, Timeline, Inspector, embedded conversations, #164) only when registered. Entries
+  with unavailable permission modes are disabled with an explanation; no dead affordances.
 - Picking a Guide entry replaces the Guide tab in that pane; page kinds are unique per pane.
 
 ### Tab content contracts
@@ -170,7 +172,7 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 | Results | Outcome/artifact shelf: page intro, collected tool cards with outcome badge, summary, tool name and bounded result detail entry | Conversation tool lines open/focus Results; selecting a card opens the result preview modal; empty state shown when none; read-only and literal-text |
 | Activity | Execution timeline: page intro, turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; later background/worker activity (#160) | Selecting a step opens the matching result preview; distinct information architecture from Results (#179); read-only and literal-text |
 | Context (#155) | Latest compaction summary as untrusted literal text, shadowed message range, model/prompt version, input/output token metadata, checkpoint id and timestamp | Opens/focuses from the conversation compacted-history divider (`View summary`) or `soma-resource://context` (`compaction-summary` alias); one per pane; read-only; Guide entry appears only when a checkpoint exists |
-| Terminal (#162) | Scoped PTY session with workspace-root cwd, exit state, bounded output | Multiple instances; Read Only denies creation/input; Workspace Write runs sandboxed; closing kills the process group; no reconnect after restart |
+| Terminal (#162) | Scoped PTY session with workspace-root cwd, numbered title, running/exited/closed status, bounded literal output, labeled input and interrupt control | Multiple instances per session (deduped by terminal id); Guide card disabled in Read Only; Workspace Write runs under the shared Seatbelt boundary; closing the tab kills the process group; stale tabs show closed state; no reconnect after restart |
 | Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
 | Extension tabs (#164) | Plan, Deliverables/Changes, Schedule task, Timeline, Session Inspector, embedded conversations | Opened/focused through the Workbench resource registry; stateful tabs keep mounted; embedded conversations carry independent session state without elevated authority |
 
@@ -221,6 +223,20 @@ Guide Context entry is conditional on a checkpoint, page tabs stay unique per pa
 reloads on history load and after a turn whose stats report committed compactions. A compaction
 summary grants no instruction authority and keeps existing authorization/audit behavior unchanged.
 
+### Terminal sessions (#162)
+
+Guide's Terminal card opens an independent `terminal` Workbench tab; in Read Only it is disabled
+and explains `ui.terminal.guide_read_only`. Tabs are multiple-instance resources keyed by
+backend terminal ID, persisted per session in `soma.dock.v2.<sessionId>` (including the numbered
+title), and closing a tab calls `terminal_close` to clean up the PTY process group. A persisted
+tab whose backend session is gone polls to `terminal_not_found`, switches to the closed state,
+and disables input.
+
+The terminal page shows the workspace folder, running/exited/closed status, exit code or signal,
+bounded literal output, a truncation note, a labeled input field (Enter sends a line), and an
+Interrupt control (`Ctrl+C`). The host implementation, policy actions, Seatbelt rules, bounded
+buffering, and audit behavior are described in [terminal sessions](terminal.md).
+
 ### Type-aware file opening (#175)
 
 The Files tree classifies files by type: text/code remains on the in-app Preview; non-previewable
@@ -246,7 +262,7 @@ keep their accessible labels.
   composer helper copy.
 - #178: Split semantics move the active tab, single-tab split disabled, no duplicate Guide.
 - #179: Results vs Activity differentiation.
-- #155 Context/compaction summary; #162 Terminal; #163 Browser; #164 extension tabs; #160
+- #155 Context/compaction summary; #162 Terminal (shipped); #163 Browser; #164 extension tabs; #160
   Workers column and embedded worker conversations.
 
 ## Workspace folder choice

@@ -31,6 +31,11 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   (bounded summary, shadowed message range, model, prompt version, tokens, timestamp, checkpoint
   id) or stable `context_not_found` when none exists. The summary is read-only untrusted content
   and never grants permissions; see [context compaction](context-compaction.md).
+- `terminal_open`, `terminal_read`, `terminal_input`, `terminal_resize`, and `terminal_close`
+  implement Workbench interactive terminals: scoped PTY sessions rooted at the workspace folder,
+  bounded output with cursor/truncation signals, workspace sandboxing in Workspace Write, policy
+  and audit for open/input/close metadata, and process-group cleanup; see
+  [terminal sessions](terminal.md).
 - `configure_provider` validates and stores first-run model configuration; see
   [Provider configuration](#provider-configuration). `use_development_provider` switches the
   current process to the local echo provider without overwriting saved configuration.
@@ -67,8 +72,8 @@ The selected direction is a DSH-aligned single-window frame for Soma's single co
 the DSH first sidebar column is omitted, leaving the conversation column and the edge-anchored
 right Workbench dock, with global management in the Control Center second screen. The visual
 language uses DSH light tokens (white base, neutral ink, hairlines, blue accent, compact sans
-typography). Voice, deliverables, router/worker sessions, a compact/separate window, Terminal,
-Browser, extension Workbench tabs, and MCP connection editing are deliberately out of this slice.
+typography). Voice, deliverables, router/worker sessions, a compact/separate window, Browser,
+extension Workbench tabs, and MCP connection editing are deliberately out of this slice.
 See [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules

@@ -29,7 +29,7 @@ use agent_core::security::{ActionId, HttpsEndpoint, PermissionMode, PermissionMo
 use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{
     ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, McpSetup, ModelCredential,
-    WasmToolSetup,
+    TerminalError, TerminalStatus, WasmToolSetup,
 };
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::mcp::{
@@ -52,6 +52,9 @@ const POLICY: &str = r#"{
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
+    {"action_id": "terminal.open", "max_data_scope": "agent_private"},
+    {"action_id": "terminal.input", "max_data_scope": "agent_private"},
+    {"action_id": "terminal.close", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "destination": "https://provider.example/chat",
@@ -2382,4 +2385,403 @@ async fn run_script_returns_nonzero_exit_codes_and_bounds_output() {
             code: "output_too_large".to_owned()
         }
     );
+}
+
+#[cfg(target_os = "macos")]
+async fn read_terminal_until<F>(
+    host: &DesktopHost,
+    terminal_id: &str,
+    cursor: u64,
+    mut predicate: F,
+) -> (String, u64, agent_host::TerminalSnapshot)
+where
+    F: FnMut(&str, &agent_host::TerminalSnapshot) -> bool,
+{
+    use std::time::{Duration, Instant};
+    let mut output = String::new();
+    let mut next_cursor = cursor;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = host
+            .read_terminal(&scope(), terminal_id, next_cursor)
+            .unwrap();
+        output.push_str(&snapshot.data);
+        next_cursor = snapshot.next_cursor;
+        if predicate(&output, &snapshot) {
+            return (output, next_cursor, snapshot);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "terminal did not reach expected state; output: {output:?}; snapshot: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_read_only_denies_open_and_input_and_audits_denials() {
+    let directory = TempDirectory::new("terminal-readonly");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = permission_mode.clone();
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    permission_mode.set(PermissionMode::ReadOnly);
+    let input_error = host
+        .input_terminal(
+            &scope(),
+            Uuid::now_v7(),
+            &opened.terminal_id,
+            "printf denied > should-not-exist.txt\r",
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        input_error,
+        HostError::Terminal(TerminalError::PermissionDenied)
+    ));
+    let open_error = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        open_error,
+        HostError::Terminal(TerminalError::PermissionDenied)
+    ));
+    host.close_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id)
+        .await
+        .unwrap();
+    assert!(!workspace.join("should-not-exist.txt").exists());
+    drop(host);
+
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 80).unwrap(),
+    )
+    .unwrap();
+    let denied = records
+        .iter()
+        .filter(|record| {
+            let agent_core::audit::AuditEventBody::ExecutionOutcome { outcome, code } =
+                &record.event.body
+            else {
+                return false;
+            };
+            *outcome == agent_core::audit::AuditExecutionOutcome::Denied
+                && code.as_str() == "permission_denied"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        denied.len(),
+        2,
+        "expected open and input denials: {records:?}"
+    );
+    let actions = denied
+        .iter()
+        .map(|record| {
+            record
+                .event
+                .correlation
+                .action_id
+                .as_ref()
+                .unwrap()
+                .as_str()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(actions.contains("terminal.open"));
+    assert!(actions.contains("terminal.input"));
+    let debug = format!("{records:?}");
+    assert!(!debug.contains("should-not-exist"));
+    assert!(records
+        .iter()
+        .any(|record| record.event.body.kind() == "grant_used"));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_runs_commands_resizes_and_closes_multiple_sessions() {
+    let directory = TempDirectory::new("terminal-lifecycle");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let first = host
+        .open_terminal(&scope(), Uuid::now_v7(), Some(90), Some(28))
+        .await
+        .unwrap();
+    assert_eq!((first.cols, first.rows), (90, 28));
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &first.terminal_id,
+        "printf 'first-terminal\\n'\r",
+    )
+    .await
+    .unwrap();
+    let (output, _cursor, _) = read_terminal_until(&host, &first.terminal_id, 0, |output, _| {
+        output.contains("first-terminal")
+    })
+    .await;
+    assert!(output.contains("first-terminal"));
+    host.resize_terminal(&scope(), &first.terminal_id, 120, 40)
+        .unwrap();
+    let snapshot = host.read_terminal(&scope(), &first.terminal_id, 0).unwrap();
+    assert_eq!((snapshot.cols, snapshot.rows), (120, 40));
+
+    let second = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    assert_ne!(first.terminal_id, second.terminal_id);
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &second.terminal_id,
+        "printf 'second-terminal\\n'\r",
+    )
+    .await
+    .unwrap();
+    read_terminal_until(&host, &second.terminal_id, 0, |output, _| {
+        output.contains("second-terminal")
+    })
+    .await;
+
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &first.terminal_id,
+        "sleep 30 & echo $! > child.pid\r",
+    )
+    .await
+    .unwrap();
+    read_terminal_until(&host, &first.terminal_id, 0, |_, _| {
+        workspace.join("child.pid").exists()
+    })
+    .await;
+    let child_pid: libc::pid_t = std::fs::read_to_string(workspace.join("child.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(child_pid, 0) }, 0);
+    host.close_terminal(&scope(), Uuid::now_v7(), &first.terminal_id)
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let alive = unsafe { libc::kill(child_pid, 0) } == 0;
+        if !alive {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "descendant process {child_pid} survived terminal close"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(matches!(
+        host.read_terminal(&scope(), &first.terminal_id, 0),
+        Err(HostError::Terminal(TerminalError::NotFound))
+    ));
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &second.terminal_id,
+        "printf 'still-alive\\n'\r",
+    )
+    .await
+    .unwrap();
+    read_terminal_until(&host, &second.terminal_id, 0, |output, _| {
+        output.contains("still-alive")
+    })
+    .await;
+    host.close_terminal(&scope(), Uuid::now_v7(), &second.terminal_id)
+        .await
+        .unwrap();
+    // 关闭未知或已关闭的终端幂等成功。
+    host.close_terminal(&scope(), Uuid::now_v7(), &second.terminal_id)
+        .await
+        .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_bounds_output_and_reports_truncation() {
+    let directory = TempDirectory::new("terminal-bounded");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &opened.terminal_id,
+        "yes 0123456789 | head -n 9000\r",
+    )
+    .await
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let snapshot = loop {
+        let snapshot = host
+            .read_terminal(&scope(), &opened.terminal_id, 0)
+            .unwrap();
+        if snapshot.truncated && snapshot.has_more {
+            break snapshot;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "terminal output did not truncate: {snapshot:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert!(snapshot.truncated);
+    assert!(snapshot.data.len() <= 16 * 1024);
+    assert!(snapshot.has_more);
+    let next = host
+        .read_terminal(&scope(), &opened.terminal_id, snapshot.next_cursor)
+        .unwrap();
+    assert!(next.data.len() <= 16 * 1024);
+    assert!(!snapshot.data.is_empty());
+    host.close_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id)
+        .await
+        .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_workspace_write_is_sandboxed_and_scrubbed() {
+    struct EnvGuard;
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("SOMA_TERMINAL_TEST_SECRET");
+        }
+    }
+    std::env::set_var("SOMA_TERMINAL_TEST_SECRET", "must-not-leak");
+    let _guard = EnvGuard;
+    let directory = TempDirectory::new("terminal-sandbox");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &opened.terminal_id,
+        "printf 'inside' > inside.txt\nprintf 'escape' > ../outside/escape.txt\ncat ../outside/secret.txt\nprintf 'ENV=%s\\n' \"$SOMA_TERMINAL_TEST_SECRET\"\r",
+    )
+    .await
+    .unwrap();
+    let (output, _cursor, _) = read_terminal_until(&host, &opened.terminal_id, 0, |output, _| {
+        (output.contains("ENV=\r\n") || output.contains("ENV=\n"))
+            && workspace.join("inside.txt").exists()
+    })
+    .await;
+    assert!(workspace.join("inside.txt").exists());
+    assert!(!outside.join("escape.txt").exists());
+    assert!(!output.contains("outside-secret"));
+    assert!(!output.contains("must-not-leak"));
+    assert!(output.contains("ENV=\r\n") || output.contains("ENV=\n"));
+    host.input_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id, "exit\r")
+        .await
+        .unwrap();
+    let (_output, _cursor, snapshot) =
+        read_terminal_until(&host, &opened.terminal_id, 0, |_, snapshot| {
+            snapshot.status == TerminalStatus::Exited
+        })
+        .await;
+    assert_eq!(snapshot.status, TerminalStatus::Exited);
+    assert_eq!(snapshot.exit_code, Some(0));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_full_access_runs_directly_and_validates_inputs() {
+    let directory = TempDirectory::new("terminal-full");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    assert!(matches!(
+        host.open_terminal(&scope(), Uuid::now_v7(), Some(1), None)
+            .await,
+        Err(HostError::Terminal(TerminalError::InvalidInput))
+    ));
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.input_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id, "")
+            .await,
+        Err(HostError::Terminal(TerminalError::InvalidInput))
+    ));
+    assert!(matches!(
+        host.resize_terminal(&scope(), &opened.terminal_id, 0, 24),
+        Err(HostError::Terminal(TerminalError::InvalidInput))
+    ));
+    assert!(matches!(
+        host.read_terminal(&scope(), &Uuid::now_v7().to_string(), 0),
+        Err(HostError::Terminal(TerminalError::NotFound))
+    ));
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &opened.terminal_id,
+        "cat ../outside/secret.txt\r",
+    )
+    .await
+    .unwrap();
+    let (output, _cursor, _) = read_terminal_until(&host, &opened.terminal_id, 0, |output, _| {
+        output.contains("outside-secret")
+    })
+    .await;
+    assert!(output.contains("outside-secret"));
+    host.close_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id)
+        .await
+        .unwrap();
 }

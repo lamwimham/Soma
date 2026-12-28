@@ -32,6 +32,7 @@ const requiredKeys = [
   'refresh',
   'restoreConversation',
   'split',
+  'terminal',
   'tool',
   'workbench',
 ];
