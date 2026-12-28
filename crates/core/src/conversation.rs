@@ -80,17 +80,9 @@ pub struct ToolCallRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AssistantBlock {
-    Reasoning {
-        text: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        duration_ms: Option<u64>,
-    },
-    Text {
-        text: String,
-    },
-    ToolCall {
-        call_id: String,
-    },
+    Reasoning { text: String },
+    Text { text: String },
+    ToolCall { call_id: String },
 }
 
 /// 将已提交的推理、文本与工具调用整理为展示块；旧记录可用相同顺序合成。
@@ -103,7 +95,6 @@ pub fn assistant_blocks(
     if let Some(reasoning) = reasoning.filter(|value| !value.trim().is_empty()) {
         blocks.push(AssistantBlock::Reasoning {
             text: reasoning.to_owned(),
-            duration_ms: None,
         });
     }
     if let Some(text) = text.filter(|value| !value.trim().is_empty()) {

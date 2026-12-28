@@ -1,6 +1,5 @@
 /* Pure projection from committed conversation messages to structured turns, steps, and blocks. */
 
-const TOOL_STATES = new Set(['preparing', 'running', 'ok', 'error', 'stopped']);
 const TURN_STATUSES = new Set([
   'completed',
   'running',
@@ -69,7 +68,6 @@ function toolPath(tool, name) {
 }
 
 function resolveToolState(tool) {
-  if (typeof tool.state === 'string' && TOOL_STATES.has(tool.state)) return tool.state;
   if (tool.outcome === 'error') {
     const code = typeof tool.body === 'string' ? tool.body.trim() : '';
     return code === 'cancelled' || code === 'not_executed' ? 'stopped' : 'error';
@@ -120,7 +118,6 @@ function projectBlocks(message, stepId, toolByCallId) {
           role: 'process',
           text,
           state: raw.state === 'running' ? 'running' : 'done',
-          durationMs: readDurationMs(raw),
         });
         return;
       }

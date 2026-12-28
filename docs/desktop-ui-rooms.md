@@ -300,11 +300,11 @@ growing tail, settling with a full comparison pass. User messages remain literal
 The conversation column renders committed history as `.conversation-turn` sections projected by
 `ui/conversation-model.js` and rendered incrementally by `ui/conversation.js`. A user message opens
 a turn; consecutive assistant messages become steps with ordered blocks. Optional additive
-`blocks` (`reasoning`/`text`/`tool_call`), tool `state`/`duration_ms`/`elapsed_ms`, and live turn
-`status`/`durationMs` metadata are consumed when present; legacy `text` + `tool_calls` history
-projects identically, malformed/empty records are skipped, and unreferenced tool calls stay
-visible. Turn status for the current live result comes from the `TurnView`; historical durations
-are computed from message timestamps.
+`blocks` (`reasoning`/`text`/`tool_call`), tool `duration_ms`/`elapsed_ms` (with committed state
+derived from `outcome`), and live turn `status`/`durationMs` metadata are consumed when present;
+legacy `text` + `tool_calls` history projects identically, malformed/empty records are skipped,
+and unreferenced tool calls stay visible. Turn status for the current live result comes from the
+`TurnView`; historical durations are computed from message timestamps.
 
 Completed successful turns fold process rows (reasoning, intermediate narration, tool rows) behind
 a keyboard-accessible **Show/Hide work details** disclosure labelled with duration and tool count,

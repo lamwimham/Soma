@@ -546,7 +546,6 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.conversation.hide_process", "Hide work details"),
     ("ui.conversation.thinking", "Thinking"),
     ("ui.conversation.thought", "Thought"),
-    ("ui.conversation.thought_for", "Thought for {duration}"),
     ("ui.conversation.tool_preparing", "Preparing"),
     ("ui.conversation.tool_running", "Running"),
     ("ui.conversation.tool_ok", "Done"),

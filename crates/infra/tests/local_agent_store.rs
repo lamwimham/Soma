@@ -574,7 +574,6 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
         &vec![
             AssistantBlock::Reasoning {
                 text: "Plan the lookup.".into(),
-                duration_ms: None,
             },
             AssistantBlock::Text {
                 text: "Narration.".into(),
@@ -599,7 +598,6 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
         &vec![
             AssistantBlock::Reasoning {
                 text: "Summarize the result.".into(),
-                duration_ms: None,
             },
             AssistantBlock::Text {
                 text: "Final answer.".into(),

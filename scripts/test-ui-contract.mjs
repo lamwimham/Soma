@@ -332,7 +332,6 @@ for (const key of [
   'ui.conversation.hide_process',
   'ui.conversation.thinking',
   'ui.conversation.thought',
-  'ui.conversation.thought_for',
   'ui.conversation.tool_preparing',
   'ui.conversation.tool_running',
   'ui.conversation.tool_ok',
@@ -407,6 +406,8 @@ for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'Model
   assert.ok(commands.includes(marker), `Tauri event/history mapping must include ${marker}`);
 }
 assert.ok(conversationSource.includes('export function createLiveProcess'), 'conversation.js must expose the live process renderer');
+assert.ok(!conversationSource.includes('thoughtFor'), 'reasoning duration contract must stay removed');
+assert.ok(!conversationModelSource.includes('tool.state'), 'committed tool state must derive from outcome only');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'createLiveProcess', 'liveProcess']) {
   assert.ok(app.includes(marker), `app.js must route live event marker ${marker}`);
 }

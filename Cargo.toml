@@ -31,21 +31,18 @@ agent-plugin-sdk = { path = "plugin-sdk/rust-sdk" }
 # --- 异步与并发 ---
 tokio = { version = "1.40", features = ["full"] }
 async-trait = "0.1"
-futures = "0.3"
 
 # --- 序列化与数据格式 ---
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 url = "2.5"
-toml = "0.8"
 
 # --- 错误处理与日志 ---
 # 🔧 升级：thiserror 2.0 已成为 Rust 生态主流，新代码建议直接上 2.0
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # --- 工具与时间 ---
 # 🔧 优化：引入 v7 feature，支持时间有序的 UUIDv7，对数据库索引更友好
@@ -61,7 +58,3 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 # --- 插件与沙箱 ---
 wasmtime = "28.0"
-# 🔧 新增：wasmtime-wasi 必须与 wasmtime 同号发布，提供 WASI p2 文件/网络能力
-wasmtime-wasi = "28.0"
-# 🔧 修正：libloading 最新大版本为 0.8.x，原 28.8 是复制串行导致的错误
-libloading = "0.8"
