@@ -6,6 +6,7 @@ import { create, setIcon } from './dom.js';
 import { createShell } from './shell.js';
 import {
   collectActivityTurns,
+  collectArtifacts,
   fileOpenMode,
   resolveResource,
   toolDurationMs,
@@ -53,6 +54,8 @@ const state = {
   const contextContainers = new Set();
   const guideRefreshers = new Set();
   let workspaceToastTimer = null;
+  let locatedHighlightTimer = null;
+  let activityDetailSeq = 0;
   const openWith = { path: null, trigger: null };
 
   const $ = (id) => document.getElementById(id);
@@ -457,6 +460,17 @@ const state = {
     return formatText('ui.activity.duration_seconds', { seconds: (duration / 1000).toFixed(1) });
   }
 
+  function formatToolBody(tool) {
+    if (!tool || !tool.body) return '';
+    let raw = String(tool.body);
+    try {
+      raw = JSON.stringify(JSON.parse(raw), null, 2);
+    } catch (_) {
+      // 原始错误码或被截断的结果按原样展示。
+    }
+    return raw;
+  }
+
   function collectTools() {
     const tools = [];
     for (const message of state.serverMessages) {
@@ -466,30 +480,53 @@ const state = {
     return tools;
   }
 
-  function artifactButton(tool) {
-    const isError = tool.outcome === 'error';
+  function artifactKindLabel(kind) {
+    if (kind === 'file') return text('ui.results.kind_file');
+    if (kind === 'script') return text('ui.results.kind_script');
+    return text('ui.results.kind_output');
+  }
+
+  function artifactKindIcon(kind) {
+    if (kind === 'file') return 'fileFilled';
+    if (kind === 'script') return 'terminal';
+    return 'check';
+  }
+
+  function openArtifact(artifact, trigger) {
+    if (artifact.kind === 'file' && artifact.path) {
+      if (fileOpenMode(artifact.path) === 'native') openWorkspaceFileNatively(artifact.path);
+      else shell.openFile(artifact.path);
+      return;
+    }
+    openPreview(artifact.tool, trigger);
+  }
+
+  function artifactButton(artifact) {
+    const tool = artifact.tool;
+    const canOpenFile = artifact.kind === 'file' && !!artifact.path;
     const button = create('button', 'artifact');
     button.type = 'button';
-    button.title = text('ui.results.view');
+    button.title = text(canOpenFile ? 'ui.results.open_file' : 'ui.results.view');
     button.dataset.callId = tool.call_id || '';
-    const icon = create('span', `artifact-icon${isError ? ' error' : ''}`);
-    setIcon(icon, isError ? 'alert' : 'check');
+    button.dataset.artifactKind = artifact.kind;
+    const icon = create('span', 'artifact-icon');
+    setIcon(icon, artifactKindIcon(artifact.kind));
     const info = create('span', 'artifact-info');
     const top = create('span', 'artifact-top');
-    top.append(create('span', 'artifact-kind', text('ui.results.kind')), createOutcomeBadge(tool));
+    top.append(create('span', 'artifact-kind', artifactKindLabel(artifact.kind)));
     info.append(
       top,
-      create('strong', '', tool.summary || tool.name || ''),
+      create('strong', '', artifact.path || tool.summary || tool.name || ''),
       create('span', 'artifact-meta', tool.name || ''),
     );
     const arrow = create('span', 'artifact-arrow');
     setIcon(arrow, 'arrow');
     button.append(icon, info, arrow);
-    button.addEventListener('click', () => openPreview(tool, button));
+    button.addEventListener('click', () => openArtifact(artifact, button));
     return button;
   }
 
-  function renderResultsInto(container, tools) {
+  function renderResultsInto(container, artifacts) {
     container.replaceChildren();
     container.append(
       workbenchIntro('ui.results.eyebrow', 'ui.results.title', 'ui.results.subtitle'),
@@ -497,18 +534,60 @@ const state = {
     const section = create('section', 'result-section');
     const heading = create('h3', 'result-heading');
     heading.append(document.createTextNode(`${text('ui.results.section')} `));
-    heading.append(create('span', '', String(tools.length)));
+    heading.append(create('span', '', String(artifacts.length)));
     section.append(heading);
-    if (!tools.length) {
+    if (!artifacts.length) {
       const empty = create('div', 'results-empty');
       const mark = create('div', 'results-empty-mark');
       setIcon(mark, 'tool');
       empty.append(mark, create('p', '', text('ui.results.empty')));
       section.append(empty);
     } else {
-      tools.forEach((tool) => section.append(artifactButton(tool)));
+      artifacts.forEach((artifact) => section.append(artifactButton(artifact)));
     }
     container.append(section);
+  }
+
+  function findConversationToolLine(callId) {
+    if (!callId) return null;
+    const thread = $('thread');
+    if (!thread) return null;
+    return Array.from(thread.querySelectorAll('.tool-line')).find(
+      (line) => line.dataset.callId === callId,
+    ) || null;
+  }
+
+  function revealConversationCall(callId) {
+    let line = findConversationToolLine(callId);
+    if (!line) return false;
+    shell.revealConversation();
+    const row = line.closest('.msg[data-message-id]');
+    const checkpoint = state.contextCheckpoint;
+    const cutoff =
+      checkpoint && Number.isFinite(Number(checkpoint.shadowed_to_message_id))
+        ? Number(checkpoint.shadowed_to_message_id)
+        : null;
+    if (
+      row &&
+      cutoff !== null &&
+      Number(row.dataset.messageId) <= cutoff &&
+      !state.compactedExpanded
+    ) {
+      state.compactedExpanded = true;
+      syncCompactionBoundary();
+      line = findConversationToolLine(callId) || line;
+    }
+    document.querySelectorAll('.tool-line.is-located').forEach((node) => {
+      node.classList.remove('is-located');
+    });
+    const reduceMotion =
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    line.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
+    line.classList.add('is-located');
+    clearTimeout(locatedHighlightTimer);
+    locatedHighlightTimer = setTimeout(() => line.classList.remove('is-located'), 1800);
+    if (typeof line.focus === 'function') line.focus({ preventScroll: true });
+    return true;
   }
 
   function renderActivityInto(container) {
@@ -521,6 +600,14 @@ const state = {
       container.append(create('p', 'files-note activity-empty', text('ui.activity.empty')));
       return;
     }
+    const thread = $('thread');
+    const conversationCalls = new Set(
+      thread
+        ? Array.from(thread.querySelectorAll('.tool-line'))
+            .map((line) => line.dataset.callId)
+            .filter(Boolean)
+        : [],
+    );
     const timeline = create('div', 'activity-timeline');
     timeline.setAttribute('aria-label', text('a11y.activity_timeline'));
     turns.forEach((turn) => {
@@ -550,10 +637,14 @@ const state = {
       const steps = create('ol', 'activity-steps');
       turn.tools.forEach((tool, stepIndex) => {
         const item = create('li', 'activity-step');
+        const detailId = `activity-detail-${activityDetailSeq}`;
+        activityDetailSeq += 1;
         const button = create('button', 'activity-item');
         button.type = 'button';
-        button.title = text('ui.activity.reveal');
+        button.title = text('ui.activity.detail');
         button.dataset.callId = tool.call_id || '';
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', detailId);
         const marker = create('span', 'activity-step-marker', String(stepIndex + 1));
         marker.setAttribute('aria-hidden', 'true');
         const body = create('span', 'activity-item-body');
@@ -577,9 +668,38 @@ const state = {
             ),
           );
         }
-        button.append(marker, body);
-        button.addEventListener('click', () => openPreview(tool, button));
-        item.append(button);
+        const chevron = create('span', 'activity-chevron');
+        chevron.setAttribute('aria-hidden', 'true');
+        setIcon(chevron, 'chevronDown');
+        button.append(marker, body, chevron);
+
+        const detail = create('div', 'activity-detail');
+        detail.id = detailId;
+        detail.hidden = true;
+        detail.setAttribute('role', 'region');
+        detail.setAttribute('aria-label', text('ui.activity.detail'));
+        const formatted = formatToolBody(tool);
+        if (formatted) {
+          detail.append(create('pre', 'activity-detail-body', formatted));
+        } else {
+          detail.append(create('p', 'activity-detail-empty', text('ui.activity.no_detail')));
+        }
+        if (tool.call_id && conversationCalls.has(tool.call_id)) {
+          const actions = create('div', 'activity-detail-actions');
+          const locate = create('button', 'activity-locate', text('ui.activity.locate'));
+          locate.type = 'button';
+          locate.addEventListener('click', () => {
+            revealConversationCall(tool.call_id);
+          });
+          actions.append(locate);
+          detail.append(actions);
+        }
+        button.addEventListener('click', () => {
+          const expanded = button.getAttribute('aria-expanded') === 'true';
+          button.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+          detail.hidden = expanded;
+        });
+        item.append(button, detail);
         steps.append(item);
       });
       group.append(steps);
@@ -590,7 +710,8 @@ const state = {
 
   function updateWorkbenchViews() {
     const tools = collectTools();
-    resultsContainers.forEach((container) => renderResultsInto(container, tools));
+    const artifacts = collectArtifacts(tools);
+    resultsContainers.forEach((container) => renderResultsInto(container, artifacts));
     activityContainers.forEach((container) => renderActivityInto(container));
   }
 
@@ -1099,7 +1220,7 @@ const state = {
     const body = create('div', 'drawer-body results-body');
     page.append(body);
     resultsContainers.add(body);
-    const render = () => renderResultsInto(body, collectTools());
+    const render = () => renderResultsInto(body, collectArtifacts(collectTools()));
     render();
     return {
       element: page,
@@ -2479,13 +2600,8 @@ const state = {
       grid.append(create('div', 'preview-label', label), create('div', 'preview-value', value));
     });
     body.append(meta, title, grid);
-    if (tool.body) {
-      let raw = String(tool.body);
-      try {
-        raw = JSON.stringify(JSON.parse(raw), null, 2);
-      } catch (_) {
-        // Raw tool errors are short stable codes; show them unchanged.
-      }
+    const raw = formatToolBody(tool);
+    if (raw) {
       body.append(
         create('p', 'preview-raw-label', text('ui.results.body')),
         create('pre', 'preview-raw', raw),

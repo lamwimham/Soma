@@ -514,6 +514,47 @@ check('activity groups tool calls by turn in chronological order and reads optio
   assert.equal(workbench.toolDurationMs(null), null);
 });
 
+check('artifacts keep successful outputs, drop process-only/error calls, and dedupe by target', () => {
+  assert.equal(typeof workbench.collectArtifacts, 'function');
+  const tools = [
+    { call_id: 'm1', name: 'memory_search', outcome: 'result', summary: '1 memory matches', body: '{"matches":[]}' },
+    { call_id: 's1', name: 'load_skill', outcome: 'result', summary: 'Skill loaded: x', body: '{"id":"x"}' },
+    { call_id: 'l1', name: 'workspace_list', outcome: 'result', summary: 'Listed', body: '{"entries":1}' },
+    { call_id: 'rd1', name: 'workspace_read', outcome: 'result', summary: 'Read a.txt', body: '{"path":"a.txt"}' },
+    { call_id: 'e1', name: 'run_script', outcome: 'error', summary: 'Tool failed: permission_denied', body: 'permission_denied' },
+    { call_id: 'w1', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":1}' },
+    { call_id: 'r1', name: 'run_script', outcome: 'result', summary: 'Tool completed.', body: '{"path":"scripts/demo.py","exit_code":0}' },
+    { call_id: 'w2', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":2}' },
+    { call_id: 'r2', name: 'run_script', outcome: 'result', summary: 'Tool completed.', body: '{"path":"scripts/demo.py","exit_code":0}' },
+    { call_id: 'mcp1', name: 'mcp/web_search', outcome: 'result', summary: 'Tool completed.', body: '{"items":[]}' },
+    { call_id: 'w3', name: 'write_file', outcome: 'result', summary: 'File written: src/app.js', body: '{"path":"src/app.js","bytes":3}' },
+    { call_id: 'w4', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":4}' },
+    null,
+  ];
+  const artifacts = workbench.collectArtifacts(tools);
+  assert.deepEqual(
+    artifacts.map((artifact) => [artifact.kind, artifact.path, artifact.tool.call_id]),
+    [
+      ['script', 'scripts/demo.py', 'r2'],
+      ['output', '', 'mcp1'],
+      ['file', 'src/app.js', 'w3'],
+      ['file', 'notes/todo.txt', 'w4'],
+    ],
+  );
+  assert.deepEqual(workbench.collectArtifacts(null), []);
+  const fallbacks = workbench.collectArtifacts([
+    { call_id: 'f1', name: 'write_file', outcome: 'result', summary: 'File written: docs/plan.md', body: '…' },
+    { call_id: 'f2', name: 'run_script', outcome: 'result', summary: 'Tool completed.', body: '{"path":"scripts/long.py","stdout":"…"' },
+  ]);
+  assert.deepEqual(
+    fallbacks.map((artifact) => [artifact.kind, artifact.path, artifact.tool.call_id]),
+    [
+      ['file', 'docs/plan.md', 'f1'],
+      ['script', 'scripts/long.py', 'f2'],
+    ],
+  );
+});
+
 check('context page is unique per pane, persists, and resolves resource aliases', () => {
   assert.equal(CONTEXT_KIND, 'context');
   let state = expandWorkbench(createDockState());

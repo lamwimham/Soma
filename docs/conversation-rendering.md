@@ -1,8 +1,32 @@
-# Conversation rendering model
+# Conversation rendering model and implementation plan
 
-Status: proposal (2026-12-28) derived from the DSH, OpenCode, and Codex frontends. It defines how Soma
-should render assistant Markdown, reasoning, tool calls, and turn progress without trusting model
-output. Implementation is tracked separately.
+Status: proposal (2026-12-28), tracked by #187. Derived from the DSH, OpenCode, and Codex
+frontends and adapted to Soma's single conversation column, local-first security model, and
+vanilla ES-module UI. Implementation lands in slices; this document is the source of truth for the
+target behavior and data contracts.
+
+## Goals and non-goals
+
+Goals:
+
+- Render assistant Markdown (GFM subset) safely, including during streaming, without ever treating
+  model output as HTML or trusting its links.
+- Render the full assistant process in order: reasoning, tool calls, intermediate narration, and the
+  final answer, instead of flattening a turn to one text blob plus detached tool lines.
+- Match DSH's information hierarchy: a live process while working, a foldable process summary when
+  a turn settles, independently expandable reasoning/tool rows, and a visible final answer.
+- Keep the conversation column as the canonical workspace: Workbench Results (artifacts, #193) and
+  Activity (complete trace, #193) remain shelves, not substitutes for in-turn rendering.
+- Keep all existing invariants: local storage, UTC timestamps, catalog copy with stable keys,
+  reduced-motion support, literal-text defaults for sensitive or failure data, and deterministic
+  tests.
+
+Non-goals for the first delivery slices:
+
+- Rich chat features such as branching, regenerate/edit, attachments gallery, voice, or multi-agent
+  Workers UI.
+- Math/KaTeX, syntax highlighting, embedded HTML sandboxing, or automatic remote image loading.
+- Replacing the Workbench Results/Activity pages or the Context checkpoint surface.
 
 ## Reference observations
 
@@ -16,11 +40,10 @@ output. Implementation is tracked separately.
   an independent `ReasoningRow` disclosure ("Think", first-line/paragraph preview with shimmer while
   running, compact Markdown when expanded, hidden when empty); tool-call blocks are intentionally
   skipped there and rendered by the chat grouping pass as tool rows; images form galleries.
-- `ui-primitives/MarkdownText` parses GFM incrementally while streaming (`IncrementalMarkdownParser`
-  freezes settled top-level blocks by source offset and re-renders only the tail), then swaps to a
-  settled GFM+math parse when final. Raw HTML never renders as markup, unsafe protocols are stripped,
-  remote images require HTTP(S), local links resolve through an opener, code fences get toolbars/copy
-  and highlighting, and CJK-friendly strong emphasis is handled.
+- `ui-primitives/MarkdownText` parses GFM incrementally while streaming, freezing settled top-level
+  blocks and re-rendering only the tail, then settles with a final parse. Raw HTML never renders as
+  markup, unsafe protocols are stripped, code fences get toolbars/copy, and CJK-friendly strong
+  emphasis is handled.
 - Tool rows (`ui-tool/ToolRow`) have a variant (`search`, `read`, `bash`, `write`, `edit`, `code`,
   `others`), a lifecycle state (`preparing`, `running`, `ok`, `error`, `stopped`), a one-line title +
   summary (file targets/URLs are clickable after success), a trailing diff/exit/duration cue, and a
@@ -28,20 +51,21 @@ output. Implementation is tracked separately.
   cards, or Inspect link to the trajectory. Errors keep the first failure line; stopped rows use a
   muted cue; screen readers get status text.
 - Turn chrome: a compact `turn-process` disclosure above content shows "Worked/Took ... · N tool
-  calls", folds completed process rows behind it (modes compact/standard/detailed/verbose), and
-  leaves the final answer visible. A live `RunningStatus` shows an elapsed-time shimmer. User and
-  assistant messages get copy/branch/usage actions; the chat flow preserves optimistic submissions
-  until authoritative records arrive, with steering/queued items outside the transcript.
+  calls", folds completed process rows behind it, and leaves the final answer visible. Presentation
+  policies (`compact`, `standard`, `detailed`, `verbose`) control turn folding, settled reasoning
+  previews, and process detail; a live `RunningStatus` shows elapsed-time shimmer. User and
+  assistant messages get copy/usage actions; optimistic submissions stay until authoritative
+  records arrive, with steering/queued items outside the transcript.
 
 ### OpenCode (`reference_repos/opencode`)
 
-- The browser UI uses `marked` for GFM, a lightweight fast path for short plain paragraphs, KaTeX
-  for math, and highlighted code blocks with a shared theme token layer (`markdown-*` tokens) so
-  Markdown follows the same light/dark surface tokens as the rest of the app.
+- The browser UI uses `marked` for GFM, KaTeX for math, and highlighted code blocks with a shared
+  theme token layer (`markdown-*` tokens) so Markdown follows the same surface tokens as the rest of
+  the app.
 - `marked` rendering delegates external links to `target="_blank" rel="noopener noreferrer"` and
   keeps fragment links in-page. Think/TUI and desktop views separate markdown parsing from terminal
-  cell layout; the desktop Rust session view contains markdown parsing/caching/virtualization for
-  tall documents.
+  cell layout; the desktop Rust view contains markdown parsing/caching/virtualization for tall
+  documents.
 
 ### Codex TUI (`reference_repos/codex`)
 
@@ -50,128 +74,271 @@ output. Implementation is tracked separately.
   transferable lesson is caching by `(source version, width)` for stable finalized output while
   streaming uses a temporary tail render.
 
-## Soma rendering model
+## 1. Conversation anatomy and visual contract
 
-### 1. Conversation data model
+Soma keeps the existing 748px conversation column and right-aligned user bubble. Assistant content
+is left-aligned full-width prose; the old `assistant-label` stays hidden so the transcript reads as
+one continuous conversation. A user message opens a turn; all following assistant steps until the
+next user message belong to that turn.
 
-Render from a normalized view model, not ad-hoc DOM appends:
+Settled completed turn (default `standard` presentation):
+
+```text
+User bubble
+  Update the todo file and run the check script
+
+[ Worked for 6.2s · 3 tool calls                  v ]   turn-process disclosure (expanded below)
+  |- Think · "Checking the workspace first…"       v     reasoning row (collapsed by default)
+  |- write_file · notes/todo.txt                    v     tool row (ok; file link)
+  |- run_script · scripts/probe.py · exit 0 · 320ms v     tool row (ok; terminal card when expanded)
+  \- intermediate narration (Markdown)                   only if the model emitted it mid-turn
+Soma
+  Done. I updated `notes/todo.txt` and the checks pass.   final answer (always visible Markdown)
+```
+
+Running turn:
+
+- The user bubble appears optimistically; assistant process rows are visible inline as they arrive.
+- The current reasoning/tool row shows a subtle spinner/shimmer and live label; a status line after
+  the streamed body reports working state/elapsed time without announcing every tick in a live
+  region. Stop stays in the composer.
+- Streamed answer Markdown renders incrementally below process rows; the caret is separate from
+  content so code blocks/tables are not re-created on every caret blink.
+
+Collapsed settled turn:
+
+- Only the turn-process disclosure (for example "Worked for 6.2s · 3 tool calls"), the final answer,
+  and message actions remain visible.
+- Expanded process rows preserve their own disclosure state until the turn is reset. Failed or
+  stopped turns auto-expand the process and keep the error row discoverable instead of hiding failure
+  behind a success-looking fold.
+- A turn with no process rows hides the turn-process disclosure and renders only the answer.
+
+Visual tokens:
+
+- Assistant prose: 14px/24px, block gap 16px, headings scaled from that ladder; process rows use
+  12px/18px compact typography with 4px gaps; code uses monospace 12px/18px in a bordered surface.
+- Reasoning and tool rows are full-width disclosure rows with a 16px leading icon, a title, a
+  one-line ellipsized summary, and a trailing state/metadata cue. Expanded bodies are inset under
+  the row, never full-screen overlays.
+- Markdown blockquotes, tables, and code blocks get their own quiet surface tokens; tables scroll
+  horizontally inside the prose column rather than widening the conversation.
+- Motion is bounded: disclosure chevrons and shimmer respect `prefers-reduced-motion`; folding a
+  completed turn never jumps the viewport when the user has scrolled back through history.
+
+## 2. Conversation view model and backend contract
+
+Render from a normalized, immutable view model rather than appending DOM ad hoc:
 
 ```text
 Conversation
-  Turn[]                       # one user prompt -> process -> answer
-    input: Text + optional attachments
-    process: ProcessItem[]     # collapsible when the turn settles
-      ReasoningItem            # ordered markdown text, state running/done, timestamp
-      ToolCallItem             # call id, tool key, title/summary, state, args, result,
-                               # duration/exit, file/url targets, detail payload
-      NoticeItem               # retry, compaction, context injection, interrupt
-    answer: MarkdownText       # final response blocks (text/image)
-    status: running | stopped | failed | timed_out | completed
-    timing: started_at, ended_at, tool_count, stats
+  Turn[]                         # user prompt -> assistant steps -> settled state
+    id, userMessageId, status    # running | completed | stopped | failed | timed_out
+    startedAt, endedAt, stats    # duration_ms, tool_calls, model_rounds
+    steps: AssistantStep[]
+      id, messageId, createdAt
+      blocks: Block[]            # ordered as emitted/persisted
+        TextBlock { text }
+        ReasoningBlock { text, durationMs? }
+        ToolCallBlock { callId, name, arguments?, outcome, summary, body,
+                        durationMs?, startedAt?, finishedAt? }
+        ImageBlock { reference } # later slice; no automatic remote loading
+    finalAnswerStepId            # last non-empty text block of the last step
+  PendingInput[]                 # optimistic/queued/steering outside settled turns
 ```
 
-- Keep model text, reasoning, and tool payloads as untrusted literal data. Node identity uses stable
-  turn/step/call IDs so streaming updates never remount settled content or lose scroll position.
-- Current Soma `history` messages map to a minimal version: user messages, assistant text, and tool
-  records. Extend the projection with ordered assistant blocks, turn/step boundaries, reasoning
-  blocks, tool lifecycle/duration, and stream events (`turn-start`, `reasoning-delta`, `text-delta`,
-  `tool-call-start`, `tool-call-result`, `turn-end`) before implementing the full process UI.
-  Reuse the #179 optional duration/turn fields and the #155 checkpoint metadata instead of adding
-  parallel payloads.
-- Local optimistic user/assistant placeholders stay in their surface until the committed turn
-  arrives; queued/steering input lives outside the finalized turn, matching DSH.
+Current mapping and gaps:
 
-### 2. Turn presentation states
+- `history` currently returns user messages and assistant messages with `text` and `tool_calls`
+  (`call_id`, `name`, `outcome`, `summary`, `body`). A turn can be approximated by grouping
+  consecutive assistant messages after a user message, and each assistant message is a step.
+- Additive backend changes are needed for the full model:
+  - Persist and return ordered assistant blocks (at minimum `reasoning` blocks alongside `text` and
+    `tool_calls`) with defaults so existing stored rows and old clients still read cleanly.
+  - Persist optional per-call timing (`duration_ms` or `started_at`/`finished_at`) and lifecycle
+    state where available; expose it in `MessageView`/`ToolView` (#179 already reserves
+    `duration_ms`/`elapsed_ms`).
+  - Stream reasoning separately from answer text when the provider supplies it (for example an
+    optional reasoning field in the model provider envelope). Do not infer reasoning from answer
+    text or tool names. Keep existing `model-stream` `reset`/`delta` handling working as the
+    fallback for text-only providers.
+  - Emit live tool lifecycle events (`call_id`, name, state, summary/outcome) so a running tool row
+    can update in place before the committed turn arrives. Tool arguments and result bodies stay
+    bounded and UI-only; they must not enter logs, audit metadata, or prompts beyond the existing
+    tool-result path.
+- Backward compatibility: old histories with only `text` + `tool_calls` project to steps with text
+  and tool blocks; old `model-stream` events without a phase project to answer text. Unknown blocks
+  render as bounded JSON details rather than being dropped.
+- Node identity uses stable turn/step/call IDs, so streaming updates never remount settled content
+  or lose disclosure/scroll state. Message text, reasoning, tool bodies, and arguments remain
+  untrusted literal data.
+
+## 3. Turn states and presentation policy
+
+Start with a single `standard` policy and keep the model ready for DSH-style modes later:
 
 | Turn state | Process rows | Answer | Chrome |
 | --- | --- | --- | --- |
-| Running (waiting/streaming/tool) | Visible; current reasoning/tool row shows shimmer or spinner with elapsed time | Streams Markdown incrementally; partial reasoning preview precedes answer | Live "Working…" status; Stop stays in composer |
-| Completed | Folded by default behind "Worked for {duration} · {tools} tool calls" disclosure; current turn can stay expanded until next input if desired | Always visible, final Markdown body | Copy action, optional stats/timing |
-| Stopped / interrupted | Visible; incomplete tool/reasoning rows marked stopped, never shown as success | Frozen partial as plain body with "Stopped" cue; no fake completion | Retry when supported |
-| Failed | Error/retry notice rows visible; tool rows keep error state | Error card with stable code/retry | Deep links to Model/Connections when applicable |
+| Running (waiting/streaming/tool) | Visible inline; current reasoning/tool row shows spinner/shimmer with live label | Streams Markdown incrementally; partial reasoning preview precedes answer | Working/elapsed status; Stop stays in composer |
+| Completed | Visible while live; folded behind "Worked for {duration} · {tools} tool calls" once settled | Always visible final Markdown | Copy action; optional stats/timing |
+| Stopped / interrupted | Visible; incomplete rows marked stopped, never shown as success | Frozen partial body with a stopped cue; no fake completion | Retry when supported |
+| Failed | Auto-expanded; error/retry notice rows visible; failed tool rows keep error state | Error card with stable code/retry | Deep links to Model/Connections when applicable |
 
-Presentation modes can be deferred; start with a `standard` policy (live process visible, completed
-process folded, final answer visible) and keep the disclosure state independent per turn.
+Recommended defaults:
 
-### 3. Markdown rendering pipeline
+- Fold completed process on completion, keeping the final answer visible; do not wait for the next
+  user input. Folding follows the same scroll-anchor rule as streaming.
+- A turn starts with process rows visible; a manual expand/collapse of a turn is stored per turn in
+  UI state and survives streaming updates to that turn. New sessions/turns collapse by default.
+- `standard` uses settled reasoning previews and live details in row summaries. `compact`,
+  `detailed`, and `verbose` can be introduced later from the same policy object (turn folding,
+  history grouping, reasoning preview, program-call openness) without changing the data model.
+- The composer keeps Stop/Cancel; queued/steering input and optimistic placeholders live outside the
+  finalized turn and are replaced when the committed history arrives.
+
+## 4. Markdown rendering pipeline
 
 Soma currently renders assistant text as a plain `<p>` via `textContent`; Markdown syntax therefore
-appears literally. Introduce a dedicated, DOM-safe Markdown module:
+appears literally. Introduce `ui/markdown.js` with a strict separation between lexing, token
+mapping, and DOM creation.
 
-1. **Parse** GFM (paragraphs, headings, emphasis/strong including CJK, lists/task lists, blockquotes,
-   fenced/indented code, code spans, links/autolinks, tables, horizontal rules, footnotes if needed).
-   Raw HTML is escaped or dropped, never inserted as markup. Tables scroll horizontally with bounded
-   width; code blocks get a language label and Copy button through catalog strings.
-2. **Render to DOM nodes** (no unsanitized `innerHTML`): text via `textContent`, create only an
-   allowlisted element set (`p`, `h1`–`h6`, `ul/ol/li`, `blockquote`, `pre/code`, `table` family,
-   `a`, `strong`, `em`, `del`, `hr`, `img` only for safe remote URLs), code text literal. Links:
-   `https://`/`http://` open externally through the native host bridge (never navigate the webview),
-   workspace file links open Files/Preview, other schemes render as text. No `javascript:`, `data:`,
-   `vbscript:`, inline HTML attributes, event handlers, or style injection.
-3. **Streaming**: parse the accumulated source incrementally, freezing completed top-level blocks by
-   source offset and re-rendering only the growing tail (DSH pattern); keep fenced code and tables
-   stable while growing. Settle with the final parser pass (footnotes/math swap only when complete).
-   Cache finalized turn HTML/DOM by `(source hash, width bucket)` for repaint-free history scrolling.
-4. **Safety and accessibility**: preserve existing literal-text guarantees with a Markdown XSS
-   regression corpus; announce streaming status separately from content; copy actions copy the raw
-   Markdown or rendered text as catalogued; icons come from the existing Lucide set.
-5. **Dependencies**: either vendor a small parser (`marked` + token-to-DOM renderer and explicit
-   sanitizer, like OpenCode) with license notice, or implement a bounded Soma parser for the subset
-   above. Prefer token-to-DOM generation over HTML string sanitization to keep the no-trust model
-   small and testable; syntax highlighting/math are later slices.
+Recommended implementation:
 
-### 4. Reasoning rows
+1. **Lexer:** vendor `marked`'s lexer only (pinned version, MIT notice in `THIRD_PARTY_NOTICES.md`)
+   to tokenize GFM (paragraphs, headings, emphasis/strong including CJK boundaries, strikethrough,
+   lists/task lists, blockquotes, fenced/indented code, code spans, links/autolinks, tables,
+   horizontal rules). Do not call `marked.parse()`/`innerHTML`; tokens are the only output we consume.
+   If the dependency is rejected later, replace the lexer behind the same token interface with a
+   bounded internal parser; the renderer and safety tests stay unchanged.
+2. **DOM renderer:** map allowlisted tokens to DOM nodes created with `document.createElement` and
+   `textContent`. Allowed elements: `p`, `h1`–`h6`, `ul/ol/li`, `blockquote`, `pre/code`, `table`
+   family, `a`, `strong`, `em`, `del`, `hr`, `br`. Raw HTML tokens render as literal text (or are
+   omitted) and never become markup. Code text is literal; code blocks get a language label and a
+   Copy action through catalog strings. Tables are wrapped in a horizontal-scroll container.
+3. **Links and images:**
+   - `http(s)` links never navigate the WebView. Clicking calls a future UI-initiated, validated
+     host bridge (`open_external_url`, allowing only `http`/`https` and launching the OS opener with
+     separate argv, not a model/plugin tool). Until that command ships, links render as
+     non-navigating text with a copy affordance; no `javascript:`, `data:`, `vbscript:`, `file:`,
+     inline HTML attributes, event handlers, or style injection.
+   - Do not auto-load remote images: zero-trust local-first UI should not perform hidden outbound
+     fetches from model output. Render images as safe links/placeholders in the first slice;
+     workspace-local image resolution can be added later through a validated host command.
+4. **Streaming:** lex the accumulated source per update (coalesced with `requestAnimationFrame`),
+   freeze completed top-level blocks by source offset/token prefix, and re-render only the growing
+   tail block. Keep fenced code/tables stable while the tail grows; when the turn settles, run one
+   final parse and patch changed blocks without remounting identical settled DOM. Cache finalized
+   DOM by `(source hash, width bucket)` for repaint-free history scrolling.
+5. **Safety and accessibility:** maintain a Markdown XSS/escaping regression corpus (raw HTML, bad
+   protocols, attribute injection, deeply nested lists, huge tables, malformed fences, CJK strong
+   markers, truncated surrogate/UTF-8-safe text). Copy actions copy the raw Markdown or code text as
+   catalogued; icons come from the existing icon set; headings keep a logical outline; streaming
+   status is announced only through the existing status line, not on every delta.
 
-- Render each non-empty reasoning block as an independent disclosure before/within the turn process
-  flow: think icon + "Thinking"/"Thought for {duration}" label; while running show the latest
-  paragraph's first line with a subtle shimmer and `aria-live` status; when settled collapse to the
-  first line (remove Markdown markers for the preview) or stay collapsed if empty.
-- Expanded body renders compact Markdown with secondary typography and bounded scroll; the row is
-  keyboard togglable (`aria-expanded`), and switching presentation mode never unmounts the body
-  unnecessarily. Reasoning never grants instruction authority.
+## 5. Reasoning rows
 
-### 5. Tool call rows
+- Render each non-empty reasoning block as an independent disclosure before/in the turn process
+  flow: think icon + localized "Thinking" while running or "Thought for {duration}" when settled.
+- While running, show the latest completed paragraph's first line with a subtle shimmer and a
+  visually hidden running status; strip Markdown emphasis markers from the preview.
+- When settled, collapse by default to the first line (or omit the preview in compact mode); an
+  expanded body renders compact Markdown with secondary typography and a bounded height.
+- Empty or whitespace-only reasoning is hidden entirely. Disclosure is keyboard toggleable
+  (`aria-expanded`/`aria-controls`), independent per block, and never grants instruction authority.
+- Reasoning is displayed as untrusted content; it is never copied into system prompts or treated as
+  tool results.
 
-- Map tool names to locale labels and icons; keep a generic row every tool can use:
-  - **States**: `preparing` (args being validated), `running` (spinner/shimmer + live label),
-    `ok` (default), `error` (error summary preserved, danger cue), `stopped` (muted stopped label).
-  - **Collapsed line**: icon, localized tool title, one-line summary (file target/URL/command),
-    optional trailing exit/duration/diff totals; file/URL targets become openable only when settled
-    successfully; error/stopped rows omit misleading suffixes.
-  - **Expanded body** (lazy, bounded): formatted arguments and result preview, plus specialized
-    cards where useful: terminal output/exit card for `run_script`/terminal tools, diff card for
-    edits, read/search/web cards for file and web tools, JSON/details card for generic/MCP tools.
-    Large bodies stay behind the existing Results preview/detail modal; the row can deep-link to
-    Results (already implemented) and to the matching Activity entry.
-  - **Duration and output bounds**: show `duration_ms` when available (documented in #179);
-    truncate large output with an explicit "show in Results" affordance; never render raw HTML.
-- Tool execution stays event-driven: a running row updates in place by `call_id` as start/result
-  events arrive, then moves to its settled state; it never reorders settled turns.
+## 6. Tool call rows
 
-### 6. Process grouping and status
+Every tool call becomes a disclosure row with a shared generic shape plus tool-specific expanded
+cards. The conversation, Activity (#193), and later Results links should share state/outcome
+formatting (`ui/tool-view.js`) rather than reimplementing labels.
 
-- While a turn runs, show the ordered process inline (reasoning, tool rows, notices) followed by the
-  streamed answer. When the turn closes, fold the process items into one turn disclosure labelled
-  with localized duration and counts ("Worked for 12s · 3 tool calls"), leaving the final answer
-  visible; errors/stopped turns keep error rows discoverable and never pretend success.
-- A live status line after the current turn shows elapsed time without announcing every tick; the
-  composer keeps Stop/Cancel. Compaction/context/retry/interrupt notices are first-class notice rows
-  in the turn process and link to Context/Control Center where appropriate.
-- Independent of process folding, each tool row keeps its own disclosure state and the Results /
-  Activity pages remain the full history views.
+- **Lifecycle states:** `preparing` (arguments being validated), `running` (spinner/shimmer + live
+  label), `ok` (default), `error` (first failure line preserved, danger cue), `stopped` (muted
+  stopped label). Error and stopped rows omit misleading success suffixes; screen readers receive a
+  visually hidden state label.
+- **Collapsed line:** leading icon, localized tool title, one-line summary with target path/URL/
+  command, and optional trailing exit code, duration, and diff totals. File targets become clickable
+  only after `ok`; clicking opens Preview or the native app according to `fileOpenMode` (#175).
+- **Expanded body (lazy, bounded):** mounted on first open. Generic fallback shows bounded
+  formatted arguments/result details. Specialized cards for Soma tools:
+  - `write_file` -> file card: path, bytes, open-file action; content stays in Preview/Results.
+  - `run_script` -> terminal card: script path/interpreter, exit-code badge, bounded stdout/stderr,
+    duration; non-zero exits use error styling even if the tool envelope returned a result.
+  - `memory_search` -> search card: match count and bounded literal matches.
+  - `load_skill` -> read/skill card: skill id and bounded body metadata.
+  - MCP and unknown tools -> generic details JSON card with tool name/summary; no raw HTML.
+  - Future terminal/workspace tools extend the same variant map (`read`, `write`, `bash`, `search`,
+    `web`, `others`).
+- **Boundaries and navigation:** raw output respects the existing result body bound
+  (`MAX_HISTORY_PAGE`/history body cap); larger content stays in Results/Preview. The row keeps its
+  `call_id` anchor so "Show in conversation" from Activity (#193) can locate and highlight it. A
+  small Inspect/Results affordance may deep-link to Workbench without making the row itself navigate
+  away when clicked (click toggles inline details, matching DSH).
+- Tool execution is event-driven: a running row updates in place by `call_id` as start/result
+  events arrive, then settles; it never reorders settled turns.
 
-### 7. Delivery slices
+## 7. Process grouping, notices, and live status
 
-1. **Markdown foundation**: `ui/markdown.js` token parser + DOM renderer for GFM subset, code blocks
-   with copy, safe links/image rules, XSS/literal-text tests, catalog keys, streaming incremental
-   update; replace plain assistant `<p>` and plain user/note text where appropriate.
-2. **Structured turn model**: host/app projection and stream events for blocks, reasoning, tool
-   lifecycle, timing; `ui/conversation-model.js` grouping; render turn process disclosure, reasoning
-   rows, tool rows with states; keep history/restore/compaction/accessibility green.
-3. **Tool cards and polish**: specialized read/search/diff/terminal/web cards, live status and
-   elapsed time, file/URL gestures, copy/branch actions, truncation/deep links, optional verbose
-   presentation mode.
-4. **Deferred**: math/KaTeX, syntax highlighting, image galleries/attachments, trajectory inspect.
+- While a turn runs, show ordered process items inline (reasoning, tool rows, notices, intermediate
+  narration) followed by the streamed answer. When the turn closes successfully, fold the process
+  items into one turn disclosure labelled with localized duration and counts, keeping the final
+  answer visible; errors/stopped turns keep error rows discoverable and never pretend success.
+- A live status line after the current turn shows elapsed time/current activity without announcing
+  every tick; the composer keeps Stop/Cancel.
+- Compaction/context/retry/interrupt notices are first-class process rows and link to Context
+  (#155) or Control Center where appropriate. The existing compacted-history divider stays in the
+  thread and keeps working alongside turn folding.
+- Scroll behavior: follow streaming only while the user is near the bottom; folding or expanding a
+  turn preserves the visible anchor, and jumping to Activity/Results lines uses the existing
+  `revealConversation`/locate rules. Respect reduced motion for smooth scroll/folding.
 
-Each slice must land with fixtures/tests (streaming snapshots, malformed Markdown, XSS corpus,
-tool-state transitions, turn fold/expand, stale/closed events) and English docs/acceptance notes.
+## 8. Implementation architecture for Soma
+
+Keep the vanilla ES-module structure and pure modules so behavior is testable in Node without a
+browser:
+
+- `ui/markdown.js`: lexer wrapper + token-to-DOM renderer + incremental block cache. Pure parse/token
+  helpers exported for tests; DOM creation isolated behind a small factory.
+- `ui/conversation-model.js`: pure projection from `history` messages + live stream/status events to
+  `Turn[]`/`Step[]`/blocks, legacy fallback, duration formatting, and presentation policy helpers.
+- `ui/conversation.js`: renders/update turns in `#thread` (user bubble, process rows, reasoning,
+  tool rows, Markdown answers, turn disclosure), preserving node identity by turn/step/call id.
+- `ui/tool-view.js`: shared tool variant/state/summary/body formatting used by conversation rows and
+  Activity/Results, including `data-call-id` and inline trace detail helpers.
+- `ui/app.js`: replaces `appendServerMessage` text/tool-line rendering with the conversation module;
+  routes `model-stream`/new conversation events into the model; keeps `openPreview`,
+  `shell.revealConversation`, Results/Activity, compaction boundary, and composer integration.
+- `ui/style.css`: add a conversation/Markdown/process section using existing surface/typography
+  tokens; avoid raw color literals or new design sprawl.
+- Catalog (`crates/app/src/catalog.rs` + `UI_KEYS`): add all new copy keys (working/thought-for,
+  tool state/title names, copy labels, Markdown table/code/Copy labels, notices) with English
+  fallback and named arguments.
+
+## 9. Delivery slices
+
+Each slice lands with tests, English docs, and no regressions to existing history restore,
+compaction divider, Results/Activity, or terminal behavior.
+
+1. **Markdown foundation:** vendor the `marked` lexer (or internal tokenizer behind the same
+   interface), implement `ui/markdown.js`, safe DOM rendering, code-copy, link/image restrictions,
+   streaming block stability, XSS/malformed/CJK fixtures, catalog keys; render assistant answers
+   through it while keeping current tool lines and turn structure.
+2. **Structured turn projection and tool rows:** add `ui/conversation-model.js`/`ui/conversation.js`
+   and additive history fields for ordered blocks/timing; group legacy history into turns/steps;
+   render reasoning and tool rows with lifecycle states and resettable disclosures; keep existing
+   `model-stream` text streaming working.
+3. **Live process and persistence:** provider/host stream support for reasoning deltas and tool
+   lifecycle events; persisted reasoning/blocks and tool durations with old-data compatibility;
+   running shimmer/elapsed status, turn fold-on-completion, failed/stopped behavior, and scroll
+   anchoring.
+4. **Tool cards and chrome:** specialized cards for write/script/search/skill/MCP, copy/action
+   affordances, Results/Activity cross-links, optional presentation policy modes, and polish for
+   wide tables/code and large histories.
+5. **Deferred:** math/KaTeX, syntax highlighting, local image gallery/attachment resolution,
+   trajectory inspector extensions, and external URL/image bridges if not yet added.
+
+Every slice adds deterministic fixtures for streaming snapshots, malformed Markdown, XSS/literal
+text, tool-state transitions, turn fold/expand, stale/closed events, old-history compatibility, and
+accessibility attributes (including `aria-expanded`/focus and reduced-motion behavior).

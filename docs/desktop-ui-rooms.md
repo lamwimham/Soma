@@ -88,10 +88,12 @@ content model and the Control Center remain.
   reload and change-folder icon controls; rows use folder/file icons, lazy directory expansion
   with loading/empty/error notes, and clicking a file opens a preview tab in the originating pane
   while keeping the Files tab. Preview loads bounded text or binary metadata; errors stay inline.
-- **Results and Activity:** Results is the outcome/artifact shelf; Activity is a turn-grouped
-  timeline of the same committed tool calls with distinct labels, turn headings and optional
-  durations. Conversation tool lines open or focus Results; clicking an artifact or timeline step
-  opens the result preview modal. See [Results and Activity](#results-and-activity-179).
+- **Results and Activity:** Results is the artifact shelf for successful output-producing tool calls;
+  Activity is the complete turn-grouped execution trace of every committed tool call, including
+  failures and process-only steps. Conversation tool lines open or focus Results; file artifacts
+  open Preview or their default app, script/output artifacts open the result preview, while
+  Activity steps expand inline trace details and can locate/highlight their conversation tool line.
+  See [Results and Activity](#results-and-activity-179-193).
 - **Keyboard:** `Cmd/Ctrl+Alt+B` toggles the Workbench; `Cmd/Ctrl+P` opens or focuses Files;
   `Cmd/Ctrl+\` splits the active pane when it has at least two tabs; `Cmd/Ctrl+Alt+Enter` toggles
   Workbench fullscreen;
@@ -171,8 +173,8 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 | --- | --- | --- |
 | Files | Workspace path header (click to change folder), Reload, Change folder; lazily expanded directory tree with loading/empty/error states | Text/code opens Preview in the originating pane; images, PDF, Office, audio/video and archives launch the default associated app (#175); directories expand; current file can be marked |
 | Preview | File name, relative path and bytes header; bounded literal text body; binary/oversize metadata states | Preview header offers **Open** (default app) and **Open With…** (installed application chooser); errors inline/toast with stable codes; deduped per file path |
-| Results | Outcome/artifact shelf: page intro, collected tool cards with outcome badge, summary, tool name and bounded result detail entry | Conversation tool lines open/focus Results; selecting a card opens the result preview modal; empty state shown when none; read-only and literal-text |
-| Activity | Execution timeline: page intro, turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; later background/worker activity (#160) | Selecting a step opens the matching result preview; distinct information architecture from Results (#179); read-only and literal-text |
+| Results | Artifact shelf: page intro, counted deduped successful artifact cards (kind pill File/Script output/Output, path or summary, tool name); errors and process-only context tools excluded | Conversation tool lines open/focus Results; file cards open Preview or the default app by `fileOpenMode`; script/output cards open the bounded result preview modal; empty state shown when none; read-only and literal-text |
+| Activity | Complete execution timeline: page intro, all turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; includes failures and process-only calls; later background/worker activity (#160) | Selecting a step toggles inline trace details (never the Results preview); **Show in conversation** expands compacted history if needed, scrolls to and highlights the matching conversation tool line; distinct from Results (#179/#193); read-only and literal-text |
 | Context (#155) | Latest compaction summary as untrusted literal text, shadowed message range, model/prompt version, input/output token metadata, checkpoint id and timestamp | Opens/focuses from the conversation compacted-history divider (`View summary`) or `soma-resource://context` (`compaction-summary` alias); one per pane; read-only; Guide entry appears only when a checkpoint exists |
 | Terminal (#162) | Scoped PTY session with workspace-root cwd, numbered title, running/exited/closed status, bounded literal output, labeled input and interrupt control | Multiple instances per session (deduped by terminal id); Guide card disabled in Read Only; Workspace Write runs under the shared Seatbelt boundary; closing the tab kills the process group; stale tabs show closed state; no reconnect after restart |
 | Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
@@ -189,25 +191,40 @@ merges it back. Page tabs (Guide, Files, Results, Activity, Context) are unique 
 Open Guide control stays hidden when the pane already has Guide. Resource tabs (Preview by file
 path, Terminal, Browser) allow multiple instances and dedupe by content id.
 
-### Results and Activity (#179)
+### Results and Activity (#179, #193)
 
-Results is output/artifact-oriented: its page intro uses `ui.results.eyebrow/title/subtitle`, then
-a counted section of collected tool cards; each card shows an outcome badge (Result/Error), summary,
-tool name and opens the bounded result preview modal. Conversation tool lines keep deep-linking to
-`/results` and focus the Results page.
+Results is artifact-oriented: `collectArtifacts` in `ui/workbench.js` keeps only successful
+(`outcome: result`) output-producing tool calls, excludes process-only context tools
+(`memory_search`, `load_skill`, `workspace_list`, `workspace_read`) and errors, classifies
+`write_file` as **File**, `run_script` as **Script output**, and other successful non-process tools
+as **Output**, and extracts a target path from the result body JSON (falling back to a complete
+prefix path or the `File written:` summary). File and script artifacts are deduped by kind and
+path, keeping the latest call and presenting artifacts in latest-updated order. Its page intro uses
+`ui.results.eyebrow/title/subtitle`, followed by a counted section of artifact cards with a kind
+pill, path or summary, tool name and deep-link target. File artifacts open Preview for text/code or
+the default application for rich media through `fileOpenMode`; script/output artifacts open the
+bounded result preview modal. Conversation tool lines keep deep-linking to `/results` and focus the
+Results page; empty state copy describes retained outputs.
 
 Activity is process/timeline-oriented: its page intro uses `ui.activity.*`, and the page groups
-tool calls by assistant message in chronological order as turns (`Turn {index}`, formatted turn
-time, call count). Each step has a timeline marker, tool name, outcome badge, summary, optional
-duration (`duration_ms` or `elapsed_ms`, rendered as ms or seconds) and call reference; selecting a
-step opens its matching result preview. Empty states use distinct Results and Activity copy. Both
-pages render committed history only, read-only and literal-text, bounded by the existing history
-page (`MAX_HISTORY_PAGE`), and are persisted per pane by the Workbench dock model.
+every committed tool call (including errors and process-only calls) by assistant message in
+chronological order as turns (`Turn {index}`, formatted turn time, call count). Each step has a
+timeline marker, tool name, outcome badge, summary, optional duration (`duration_ms` or
+`elapsed_ms`, rendered as ms or seconds) and call reference. Selecting a step toggles accessible
+inline trace details (`aria-expanded`/`aria-controls` region with literal formatted body bounded
+by the history body cap, or an explicit "No output recorded." state); it never opens the Results
+preview modal. When a matching `.tool-line[data-call-id]` exists, the detail offers **Show in
+conversation**, which closes transients (Control Center, maximized conversation, Workbench
+fullscreen; in a narrow auto-fullscreen viewport it collapses the Workbench), expands compacted
+history when the line is shadowed, scrolls it into view, focuses the line and briefly highlights
+it with `.is-located`. Empty states use distinct Results and
+Activity copy. Both pages render committed history only, read-only and literal-text, bounded by the
+existing history page (`MAX_HISTORY_PAGE`), and are persisted per pane by the Workbench dock model.
 
 Process data that is not in the committed history yet is a documented follow-up; Activity can
 consume these fields without changing Results when available: stable `turn_id`, tool `duration_ms`
 (or `started_at`/`finished_at`), `worker_id`/`parent_call_id`, and an activity `kind` for
-background/worker entries (#160). No new backend payload is introduced in #179.
+background/worker entries (#160). No new backend payload is introduced in #179 or #193.
 
 ### Context checkpoint surface (#155)
 
@@ -292,7 +309,9 @@ Workbench Results tab described above.
 
 - Empty state with the product promise and composer; thread restores from `history`.
 - User bubbles, assistant text, and one clickable line per tool call (outcome icon, summary,
-  tool name). Clicking a line or a Results item opens a result preview.
+  tool name). Clicking a line opens or focuses Results; Results file artifacts open the file and
+  script/output artifacts open the result preview, while Activity steps expand inline trace
+  details.
 - Assistant text streams into a transient draft with a caret through `model-stream` events;
   the draft is display-only and the committed turn replaces it. A new model round clears the
   previous round's draft, while tool results still appear only in the committed turn.
@@ -413,8 +432,8 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
   slice. The Rooms visual language and top-bar room indicator remain ready for a Voice switch;
   no microphone button or fake voice affordance is shown.
 - **Compact / separate window**: no multi-window Tauri management or compact mode is included.
-- **Deliverables / artifacts**: no artifact model, generation, storage, preview, or export.
-  The Results shelf only lists tool outcomes.
+- **Deliverables / artifacts**: no first-class artifact model, generation, storage, preview, or
+  export. The Results shelf only collects successful tool outputs and references.
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
 - **MCP connection configuration and credential references** (#149), activity timeline, and
