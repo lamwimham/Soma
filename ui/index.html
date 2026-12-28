@@ -85,31 +85,24 @@
         </main>
 
         <aside class="column workbench-column" id="workbenchColumn" aria-label="Workbench" data-i18n-aria-label="a11y.workbench" aria-hidden="true">
-          <header class="wb-head">
-            <div class="wb-tabs" role="tablist" aria-label="Workbench tabs" data-i18n-aria-label="a11y.workbench_tabs">
-              <button class="wb-tab" id="workbenchTabGuide" type="button" role="tab" aria-selected="true" aria-controls="workbenchGuide" data-workbench-tab="guide" data-i18n="ui.workbench.guide">Guide</button>
-              <button class="wb-tab" id="workbenchTabFiles" type="button" role="tab" aria-selected="false" aria-controls="workbenchFiles" data-workbench-tab="files" data-i18n="ui.workbench.files">Files</button>
-              <button class="wb-tab" id="workbenchTabResults" type="button" role="tab" aria-selected="false" aria-controls="workbenchResults" data-workbench-tab="results">
-                <span data-i18n="ui.results.title">Results</span><span class="count" id="workbenchResultsCount">0</span>
-              </button>
-              <button class="wb-tab" id="workbenchTabActivity" type="button" role="tab" aria-selected="false" aria-controls="workbenchActivity" data-workbench-tab="activity" data-i18n="ui.workbench.activity">Activity</button>
-              <button class="wb-tab" id="workbenchTabPreview" type="button" role="tab" aria-selected="false" aria-controls="workbenchPreview" data-workbench-tab="preview" data-i18n="ui.workbench.preview" hidden>Preview</button>
-            </div>
+          <header class="wb-chrome">
+            <p class="eyebrow" data-i18n="ui.rail.workbench">Workbench</p>
             <button class="icon-btn" id="workbenchClose" type="button" aria-label="Close workbench" data-i18n-aria-label="ui.workbench.close">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
             </button>
           </header>
-          <div class="wb-body">
-            <section class="wb-panel wb-guide" id="workbenchGuide" role="tabpanel" aria-labelledby="workbenchTabGuide">
+          <div class="wb-panes" id="workbenchPanes" aria-label="Workbench panes" data-i18n-aria-label="a11y.workbench_panes"></div>
+          <div class="wb-panel-pool" id="workbenchPanelPool" hidden>
+            <section class="wb-panel wb-guide" id="workbenchGuide" role="tabpanel">
               <p class="eyebrow" data-i18n="ui.results.eyebrow">Collected work</p>
               <h2 data-i18n="ui.workbench.guide_title">Shelf for this conversation</h2>
               <p data-i18n="ui.workbench.guide_body">Results and references stay beside the chat. Open a tool line or result to preview it.</p>
               <button class="wb-guide-action" id="guideOpenResults" type="button" data-i18n="ui.workbench.open_results">Open results</button>
             </section>
-            <section class="wb-panel" id="workbenchResults" role="tabpanel" aria-labelledby="workbenchTabResults" hidden>
+            <section class="wb-panel" id="workbenchResults" role="tabpanel" hidden>
               <div class="drawer-body" id="resultsBody"></div>
             </section>
-            <section class="wb-panel" id="workbenchFiles" role="tabpanel" aria-labelledby="workbenchTabFiles" hidden>
+            <section class="wb-panel" id="workbenchFiles" role="tabpanel" hidden>
               <div class="wb-files-toolbar">
                 <p class="eyebrow" data-i18n="ui.workbench.files">Files</p>
                 <button class="wb-tool-btn" id="workspaceRefreshBtn" type="button" data-i18n="ui.workbench.files_refresh">Refresh</button>
@@ -118,11 +111,11 @@
               <p class="memory-status" id="workspaceStatus" role="status" hidden></p>
               <div class="files-tree" id="workspaceTree" role="tree"></div>
             </section>
-            <section class="wb-panel" id="workbenchActivity" role="tabpanel" aria-labelledby="workbenchTabActivity" hidden>
+            <section class="wb-panel" id="workbenchActivity" role="tabpanel" hidden>
               <p class="eyebrow" data-i18n="ui.workbench.activity">Activity</p>
               <div class="activity-list" id="activityBody"></div>
             </section>
-            <section class="wb-panel" id="workbenchPreview" role="tabpanel" aria-labelledby="workbenchTabPreview" hidden>
+            <section class="wb-panel" id="workbenchPreview" role="tabpanel" hidden>
               <div class="wb-preview-head">
                 <div>
                   <p class="eyebrow" data-i18n="ui.workbench.preview">Preview</p>
