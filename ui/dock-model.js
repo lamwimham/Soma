@@ -90,9 +90,10 @@ function clampWidth(px, min, max) {
 }
 
 /** Resolve the right Workbench panel width and track for one frame width. */
-export function computeWorkbenchGeometry(viewportWidth, preference, dock) {
+export function computeWorkbenchGeometry(viewportWidth, preference, dock, options = {}) {
   const viewport = Math.max(0, Number(viewportWidth) || 0);
-  const expanded = !!(dock && dock.expanded);
+  const conversationMaximized = !!(options && options.conversationMaximized);
+  const expanded = !!(dock && dock.expanded) && !conversationMaximized;
   const mode = dock && dock.mode === 'fullscreen' ? 'fullscreen' : 'push';
   const autoFullscreen = viewport > 0 && viewport < AUTO_FULLSCREEN_BREAKPOINT;
   const rawPreference =

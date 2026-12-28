@@ -59,6 +59,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
   const state = {
     dock: Dock.createDockState(),
     rightbarPreference: null,
+    conversationMaximized: false,
     viewportWidth: typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1100,
     controlOpen: false,
     controlSection: 'memory',
@@ -89,11 +90,16 @@ export function createShell({ text, createTabContent, onControlSection }) {
   }
 
   function currentGeometry() {
-    return Dock.computeWorkbenchGeometry(state.viewportWidth, state.rightbarPreference, state.dock);
+    return Dock.computeWorkbenchGeometry(state.viewportWidth, state.rightbarPreference, state.dock, {
+      conversationMaximized: state.conversationMaximized,
+    });
   }
 
   function persistLayoutPreferences() {
-    writeJson(LAYOUT_KEY, { rightbar: state.rightbarPreference });
+    writeJson(LAYOUT_KEY, {
+      rightbar: state.rightbarPreference,
+      conversationMaximized: state.conversationMaximized,
+    });
   }
 
   function persistDock() {
@@ -126,6 +132,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
     } else {
       state.rightbarPreference = null;
     }
+    state.conversationMaximized = saved.conversationMaximized === true;
     const control = readJson(CONTROL_KEY, {});
     state.controlSection = SECTIONS.has(control.section) ? control.section : 'memory';
   }
@@ -163,6 +170,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
 
   function applyGeometry(geo) {
     geometry = geo;
+    const dockOpen = state.dock.expanded && !state.conversationMaximized;
     const centerMin = geo.trackWidth > 0 ? `${Dock.CENTER_MIN}px` : '0px';
     const trackMax = geo.trackWidth > 0 ? `${geo.trackWidth}px` : '0px';
     frame.style.gridTemplateColumns = `minmax(${centerMin}, 1fr) minmax(0px, ${trackMax})`;
@@ -170,15 +178,15 @@ export function createShell({ text, createTabContent, onControlSection }) {
       '--wb-panel-width',
       geo.fullscreen ? 'calc(100vw + 1px)' : `${geo.panelWidth}px`,
     );
-    frame.dataset.rightbarOpen = state.dock.expanded ? 'true' : 'false';
-    frame.dataset.rightbarCollapsed = state.dock.expanded ? 'false' : 'true';
-    frame.dataset.rightbarFullscreen = geo.fullscreen ? 'true' : 'false';
-    workbenchPanel.dataset.open = state.dock.expanded ? 'true' : 'false';
-    workbenchPanel.dataset.fullscreen = geo.fullscreen ? 'true' : 'false';
-    workbenchPanel.setAttribute('aria-hidden', state.dock.expanded ? 'false' : 'true');
+    frame.dataset.rightbarOpen = dockOpen ? 'true' : 'false';
+    frame.dataset.rightbarCollapsed = dockOpen ? 'false' : 'true';
+    frame.dataset.rightbarFullscreen = geo.fullscreen && dockOpen ? 'true' : 'false';
+    workbenchPanel.dataset.open = dockOpen ? 'true' : 'false';
+    workbenchPanel.dataset.fullscreen = geo.fullscreen && dockOpen ? 'true' : 'false';
+    workbenchPanel.setAttribute('aria-hidden', dockOpen ? 'false' : 'true');
 
     if (rightbarHandle) {
-      const visible = state.dock.expanded && !geo.fullscreen && geo.trackWidth > 0;
+      const visible = dockOpen && !geo.fullscreen && geo.trackWidth > 0;
       rightbarHandle.hidden = !visible;
       if (visible) {
         rightbarHandle.style.left = `${geo.viewportWidth - geo.trackWidth}px`;
@@ -188,9 +196,33 @@ export function createShell({ text, createTabContent, onControlSection }) {
       }
     }
     if (workbenchExpandBtn) {
-      workbenchExpandBtn.hidden = state.dock.expanded;
-      workbenchExpandBtn.disabled = !geo.canShow && !geo.autoFullscreen;
-      workbenchExpandBtn.setAttribute('aria-expanded', state.dock.expanded ? 'true' : 'false');
+      let visible = true;
+      let disabled = false;
+      let icon = 'panelOpen';
+      let labelKey = 'ui.workbench.expand';
+      let ariaKey = 'a11y.workbench_expand';
+      let expanded = 'false';
+      if (!state.dock.expanded) {
+        disabled = !geo.canShow && !geo.autoFullscreen;
+      } else if (state.conversationMaximized) {
+        icon = 'restoreConversation';
+        labelKey = 'ui.workbench.restore_workbench';
+        ariaKey = 'a11y.workbench_restore';
+        expanded = 'true';
+      } else if (state.dock.mode === 'fullscreen' || geo.autoFullscreen) {
+        visible = false;
+      } else {
+        icon = 'maximizeConversation';
+        labelKey = 'ui.workbench.maximize_conversation';
+        ariaKey = 'a11y.workbench_maximize_conversation';
+        expanded = 'true';
+      }
+      workbenchExpandBtn.hidden = !visible;
+      workbenchExpandBtn.disabled = disabled;
+      setIcon(workbenchExpandBtn, icon);
+      workbenchExpandBtn.title = text(labelKey);
+      workbenchExpandBtn.setAttribute('aria-label', text(ariaKey));
+      workbenchExpandBtn.setAttribute('aria-expanded', expanded);
     }
     updateSplitControls(geo);
   }
@@ -586,47 +618,97 @@ export function createShell({ text, createTabContent, onControlSection }) {
 
   /* ---------- actions ---------- */
 
+  function revealWorkbenchForOpen() {
+    const wasVisible = state.dock.expanded && !state.conversationMaximized;
+    if (state.conversationMaximized) {
+      state.conversationMaximized = false;
+      persistLayoutPreferences();
+    }
+    return wasVisible;
+  }
+
   function expandAction() {
     if (state.dock.expanded) return;
+    state.conversationMaximized = false;
     state.dock = Dock.expandWorkbench(state.dock);
     persistDock();
+    persistLayoutPreferences();
     render({ animate: true });
   }
 
   function collapseAction() {
     if (!state.dock.expanded) return;
+    state.conversationMaximized = false;
     state.dock = Dock.collapseWorkbench(state.dock);
     persistDock();
+    persistLayoutPreferences();
     render({ animate: true });
     if (workbenchExpandBtn && !workbenchExpandBtn.hidden) {
       workbenchExpandBtn.focus({ preventScroll: true });
     }
   }
 
+  function maximizeConversationAction() {
+    if (!state.dock.expanded || state.conversationMaximized) return;
+    const geo = currentGeometry();
+    if (geo.fullscreen || geo.autoFullscreen) return;
+    state.conversationMaximized = true;
+    persistLayoutPreferences();
+    render({ animate: true });
+  }
+
+  function restoreConversationAction() {
+    if (!state.conversationMaximized) return;
+    state.conversationMaximized = false;
+    persistLayoutPreferences();
+    render({ animate: true });
+  }
+
+  function toggleMaximizeConversationAction() {
+    if (!state.dock.expanded) return;
+    if (state.conversationMaximized) restoreConversationAction();
+    else maximizeConversationAction();
+  }
+
+  function headerCornerAction() {
+    if (!state.dock.expanded) {
+      expandAction();
+      return;
+    }
+    if (state.conversationMaximized) {
+      restoreConversationAction();
+      return;
+    }
+    const geo = currentGeometry();
+    if (geo.fullscreen || geo.autoFullscreen) return;
+    maximizeConversationAction();
+  }
+
   function toggleWorkbenchAction() {
-    if (state.dock.expanded) collapseAction();
-    else expandAction();
+    if (!state.dock.expanded) expandAction();
+    else if (state.conversationMaximized) restoreConversationAction();
+    else collapseAction();
   }
 
   function toggleFullscreenAction() {
-    if (!state.dock.expanded) return;
+    if (!state.dock.expanded || state.conversationMaximized) return;
     state.dock = Dock.toggleFullscreen(state.dock);
     persistDock();
     render();
   }
 
   function openPageAction(kind) {
-    const wasExpanded = state.dock.expanded;
+    const wasVisible = revealWorkbenchForOpen();
     state.dock = Dock.openPage(state.dock, kind);
     persistDock();
-    render({ animate: !wasExpanded });
+    render({ animate: !wasVisible });
   }
 
   function openGuideAction(paneId) {
-    const wasExpanded = state.dock.expanded;
+    const wasVisible = revealWorkbenchForOpen();
     state.dock = Dock.openGuideTab(state.dock, paneId);
     persistDock();
-    render({ animate: !wasExpanded });
+    render({ animate: !wasVisible });
   }
 
   function replaceTabWithPageAction(tabId, kind) {
@@ -646,7 +728,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
   }
 
   function openFileAction(path, fromTabId) {
-    const wasExpanded = state.dock.expanded;
+    const wasVisible = revealWorkbenchForOpen();
     let paneId;
     if (fromTabId) {
       const pane = state.dock.panes.find((entry) => entry.tabs.includes(fromTabId));
@@ -654,7 +736,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
     }
     state.dock = Dock.openPreview(state.dock, path, paneId ? { paneId } : {});
     persistDock();
-    render({ animate: !wasExpanded });
+    render({ animate: !wasVisible });
   }
 
   function activateTab(paneId, tabId) {
@@ -1292,10 +1374,14 @@ export function createShell({ text, createTabContent, onControlSection }) {
       closeControl();
       return true;
     }
-    if (state.dock.expanded) {
+    if (state.dock.expanded && !state.conversationMaximized) {
       const geo = geometry || currentGeometry();
       if (geo.autoFullscreen) {
         collapseAction();
+        return true;
+      }
+      if (state.dock.mode === 'fullscreen') {
+        toggleFullscreenAction();
         return true;
       }
     }
@@ -1303,9 +1389,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
   }
 
   function updateStaticLabels() {
-    if (workbenchExpandBtn) {
-      workbenchExpandBtn.title = text('ui.workbench.expand');
-    }
+    applyGeometry(currentGeometry());
   }
 
   function handleKeydown(event) {
@@ -1314,6 +1398,11 @@ export function createShell({ text, createTabContent, onControlSection }) {
     if (event.altKey && event.code === 'KeyB') {
       event.preventDefault();
       toggleWorkbenchAction();
+      return;
+    }
+    if (event.altKey && event.code === 'KeyM') {
+      event.preventDefault();
+      toggleMaximizeConversationAction();
       return;
     }
     if (!event.altKey && event.code === 'KeyP') {
@@ -1345,7 +1434,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
     applyControlCenter();
     render();
     if (workbenchExpandBtn) {
-      workbenchExpandBtn.addEventListener('click', expandAction);
+      workbenchExpandBtn.addEventListener('click', headerCornerAction);
     }
     if (controlCenterBtn) {
       controlCenterBtn.addEventListener('click', toggleControl);
@@ -1391,6 +1480,8 @@ export function createShell({ text, createTabContent, onControlSection }) {
     openWorkbench: expandAction,
     closeWorkbench: collapseAction,
     toggleWorkbench: toggleWorkbenchAction,
+    maximizeConversation: maximizeConversationAction,
+    restoreConversation: restoreConversationAction,
     toggleFullscreen: toggleFullscreenAction,
     openPage: openPageAction,
     openGuide: openGuideAction,

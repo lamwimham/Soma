@@ -81,15 +81,9 @@
                   <input id="composerInput" type="text" placeholder="Message Soma…" data-i18n-placeholder="ui.chat.placeholder" aria-label="Message input" data-i18n-aria-label="a11y.message_input" disabled>
                 </div>
                 <div class="composer-row">
-                  <div class="composer-modes">
-                    <span class="composer-hint" id="permissionHint" data-i18n="ui.chat.hint.workspace_write">Workspace Write: workspace edits and scripts allowed</span>
-                  </div>
-                  <div class="composer-trailing">
-                    <span class="composer-send-hint"><kbd>Enter</kbd><span data-i18n="ui.chat.send_hint">Enter to send</span></span>
-                    <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
-                      <svg class="lucide lucide-arrow-up" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 7-7 7 7" /> <path d="M12 19V5" /></svg>
-                    </button>
-                  </div>
+                  <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
+                    <svg class="lucide lucide-arrow-up" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 7-7 7 7" /> <path d="M12 19V5" /></svg>
+                  </button>
                 </div>
               </form>
             </div>
@@ -300,6 +294,25 @@
           <i data-i18n="ui.setup.echo_hint">development only</i>
         </button>
       </form>
+    </div>
+  </div>
+
+  <div class="preview-modal open-with-modal" id="openWithModal" role="dialog" aria-modal="true" aria-labelledby="openWithTitle" aria-label="Open with" data-i18n-aria-label="ui.open_with.eyebrow" hidden>
+    <div class="preview-card open-with-card">
+      <header class="preview-head">
+        <div>
+          <p class="eyebrow" data-i18n="ui.open_with.eyebrow">Open with</p>
+          <h2 class="open-with-title" id="openWithTitle" data-i18n="ui.open_with.title">Choose an application</h2>
+        </div>
+        <button class="icon-btn" id="openWithClose" type="button" aria-label="Close" data-i18n-aria-label="ui.open_with.close">
+          <svg class="lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></svg>
+        </button>
+      </header>
+      <div class="preview-body open-with-body">
+        <p class="open-with-file" id="openWithPath"></p>
+        <p class="memory-error" id="openWithError" role="alert" hidden></p>
+        <div class="open-with-list" id="openWithList"></div>
+      </div>
     </div>
   </div>
 

@@ -25,10 +25,12 @@ const requiredKeys = [
   'folderOpen',
   'fullscreen',
   'guide',
+  'maximizeConversation',
   'panelClose',
   'guideSmall',
   'plus',
   'refresh',
+  'restoreConversation',
   'split',
   'tool',
   'workbench',
@@ -67,6 +69,8 @@ const distinctGlyphs = {
   fullscreen: 'M21 16v5h-5',
   exitFullscreen: 'M9 19.8V15',
   panelClose: 'm8 9 3 3-3 3',
+  maximizeConversation: 'M15 3h6v6',
+  restoreConversation: 'm14 10 7-7',
 };
 for (const [key, marker] of Object.entries(distinctGlyphs)) {
   assert.ok(icons[key].includes(marker), `${key} must use the distinct Lucide glyph (${marker})`);

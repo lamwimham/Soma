@@ -49,7 +49,12 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   symlink/escape rejecting, shared workspace errors). `choose_workspace_folder` opens the native
   folder picker from Rust; `set_workspace_root` validates an existing absolute folder, rejects an
   active turn, persists `workspace_root` in `settings.json`, rebuilds the runtime with the current
-  provider, and returns fresh bootstrap state.
+  provider, and returns fresh bootstrap state. `open_workspace_file` and `open_workspace_file_with`
+  open a resolved workspace regular file in the platform default application or a validated local
+  `.app` bundle through `/usr/bin/open` with separate arguments and no shell; `list_open_with_applications`
+  returns a bounded, sorted list of installed application bundles for the **Open With** dialog.
+  All three are UI-only user-initiated commands, not model or plugin tools (see
+  [desktop security](desktop-security.md)).
 - `translate` renders a catalog key with named arguments for dynamic copy.
 
 ## UI direction

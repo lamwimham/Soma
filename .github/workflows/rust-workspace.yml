@@ -26,6 +26,7 @@ jobs:
           for f in ui/*.js; do node --input-type=module --check < "$f"; done
           node scripts/test-workbench.mjs
           node scripts/test-ui-icons.mjs
+          node scripts/test-ui-contract.mjs
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Check the locked workspace

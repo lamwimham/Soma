@@ -334,6 +334,15 @@ pub(crate) fn list_entries(
     Ok(entries)
 }
 
+/// 解析工作区内的普通文件为规范化绝对路径，用于用户发起的系统应用打开。
+pub(crate) fn resolve_file(root: &Path, relative: &str) -> Result<PathBuf, WorkspaceError> {
+    let (target, metadata) = resolve_existing(root, relative)?;
+    if !metadata.is_file() {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    Ok(target)
+}
+
 /// 读取工作区内的 UTF-8 文本文件；二进制或超限文件返回结构化状态/错误。
 pub(crate) fn read_file(root: &Path, relative: &str) -> Result<WorkspaceFile, WorkspaceError> {
     let (target, metadata) = resolve_existing(root, relative)?;
@@ -543,6 +552,56 @@ mod tests {
         assert!(binary.binary);
         assert_eq!(binary.text, None);
         assert_eq!(binary.bytes, 3);
+    }
+
+    #[test]
+    fn resolves_regular_files_and_rejects_other_targets() {
+        let workspace = TempWorkspace::new("resolve");
+        fs::create_dir_all(workspace.root.join("dir")).unwrap();
+        fs::write(workspace.root.join("notes.txt"), "hello").unwrap();
+        fs::write(workspace.root.join("dir/nested.txt"), "nested").unwrap();
+
+        assert_eq!(
+            resolve_file(&workspace.root, "notes.txt").unwrap(),
+            workspace.root.join("notes.txt")
+        );
+        assert_eq!(
+            resolve_file(&workspace.root, "dir/nested.txt").unwrap(),
+            workspace.root.join("dir/nested.txt")
+        );
+        for path in ["../notes.txt", "/etc/passwd", "", "dir/"] {
+            assert_eq!(
+                resolve_file(&workspace.root, path),
+                Err(WorkspaceError::InvalidPath),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            resolve_file(&workspace.root, "missing.txt"),
+            Err(WorkspaceError::NotFound)
+        );
+        assert_eq!(
+            resolve_file(&workspace.root, "dir"),
+            Err(WorkspaceError::InvalidPath)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_file_rejects_symlinks() {
+        let workspace = TempWorkspace::new("resolve-symlink");
+        let outside = TempWorkspace::new("resolve-outside");
+        fs::write(outside.root.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(
+            outside.root.join("secret.txt"),
+            workspace.root.join("secret-link.txt"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_file(&workspace.root, "secret-link.txt"),
+            Err(WorkspaceError::InvalidPath)
+        );
     }
 
     #[cfg(unix)]

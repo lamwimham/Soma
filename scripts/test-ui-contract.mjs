@@ -1,0 +1,98 @@
+// Contract checks for the #175 Chat/Workbench interaction design.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const root = new URL('../', import.meta.url);
+const read = (path) => readFileSync(new URL(path, root), 'utf8');
+
+const html = read('ui/index.html');
+const app = read('ui/app.js');
+const shell = read('ui/shell.js');
+const css = read('ui/style.css');
+const catalog = read('crates/app/src/catalog.rs');
+const commands = read('src-tauri/src/commands.rs');
+const uiRooms = read('docs/desktop-ui-rooms.md');
+const security = read('docs/desktop-security.md');
+
+// 1. Composer hints and dead wrappers are removed.
+for (const forbidden of [
+  'permissionHint',
+  'composer-modes',
+  'composer-trailing',
+  'composer-hint',
+  'composer-send-hint',
+  'ui.chat.hint.',
+  'ui.chat.send_hint',
+  'Enter to send',
+]) {
+  assert.ok(!html.includes(forbidden), `index.html must not contain ${forbidden}`);
+  assert.ok(!css.includes(forbidden), `style.css must not contain ${forbidden}`);
+}
+assert.ok(!app.includes('PERMISSION_HINT_KEYS'), 'app.js must drop PERMISSION_HINT_KEYS');
+assert.ok(!app.includes('permissionHint'), 'app.js must drop permissionHint updates');
+assert.ok(!catalog.includes('ui.chat.hint.read_only'), 'catalog must drop permission hint keys');
+assert.ok(!catalog.includes('ui.chat.hint.workspace_write'), 'catalog must drop permission hint keys');
+assert.ok(!catalog.includes('ui.chat.hint.full_access'), 'catalog must drop permission hint keys');
+assert.ok(!catalog.includes('ui.chat.send_hint'), 'catalog must drop the send hint key');
+for (const removed of [
+  'ui.chat.hint.read_only',
+  'ui.chat.hint.workspace_write',
+  'ui.chat.hint.full_access',
+  'ui.chat.send_hint',
+]) {
+  assert.ok(!commands.includes(`"${removed}"`), `UI_KEYS must drop ${removed}`);
+}
+assert.ok(html.includes('id="composerInput"') && html.includes('id="sendBtn"'), 'composer input and send remain');
+
+// 2. Conversation maximize / restore contract.
+for (const key of [
+  'ui.workbench.maximize_conversation',
+  'ui.workbench.restore_workbench',
+  'a11y.workbench_maximize_conversation',
+  'a11y.workbench_restore',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(shell.includes('conversationMaximized'), 'shell must track conversation maximize state');
+assert.ok(shell.includes('maximizeConversationAction'), 'shell must implement maximize');
+assert.ok(shell.includes('restoreConversationAction'), 'shell must implement restore');
+assert.ok(shell.includes("event.code === 'KeyM'"), 'shell must bind Cmd/Ctrl+Alt+M');
+assert.ok(shell.includes('conversationMaximized: state.conversationMaximized'), 'geometry must receive maximize state');
+assert.ok(shell.includes("icon: 'maximizeConversation'") || shell.includes("'maximizeConversation'"), 'header must use maximize icon');
+assert.ok(shell.includes("'restoreConversation'"), 'header must use restore icon');
+
+// 3. Type-aware native open + Open With.
+for (const key of [
+  'ui.workbench.open_native',
+  'ui.workbench.open_with',
+  'ui.open_with.eyebrow',
+  'ui.open_with.title',
+  'ui.open_with.empty',
+  'ui.open_with.loading',
+  'ui.open_with.close',
+  'error.workspace_open_unavailable',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+for (const command of ['open_workspace_file', 'open_workspace_file_with', 'list_open_with_applications']) {
+  assert.ok(commands.includes(`pub async fn ${command}`) || commands.includes(`pub fn ${command}`), `commands must define ${command}`);
+  assert.ok(app.includes(command), `app.js must invoke ${command}`);
+}
+assert.equal(html.match(/id="previewModal"/g)?.length, 1, 'previewModal must appear exactly once');
+assert.ok(!html.includes('hidden> role='), 'index.html must not contain duplicated attribute text');
+for (const marker of ['id="openWithModal"', 'id="openWithClose"', 'id="openWithList"', 'id="openWithError"', 'id="openWithPath"']) {
+  assert.ok(html.includes(marker), `index.html must include ${marker}`);
+}
+assert.ok(app.includes('fileOpenMode'), 'app.js must classify files by open mode');
+assert.ok(app.includes("openWithModal"), 'app.js must manage the Open With modal');
+
+// 4. Docs record the interaction design and security boundary.
+assert.ok(uiRooms.includes('Maximize conversation'), 'docs must document conversation maximize');
+assert.ok(uiRooms.includes('Open With'), 'docs must document Open With');
+assert.ok(uiRooms.includes('#178') && uiRooms.includes('#179'), 'docs must map follow-up issues');
+assert.ok(security.includes('open_workspace_file'), 'security docs must cover native file opening');
+assert.ok(security.includes('/usr/bin/open'), 'security docs must document the OS opener boundary');
+
+console.log('23 UI contract checks passed');
