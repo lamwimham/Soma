@@ -2,6 +2,57 @@
 
 All notable changes are recorded here. Tags follow [versioning](docs/versioning.md).
 
+## v0.4.0 - 2026-12-29
+
+### Added
+
+- Conversation Markdown rendering foundation (#197/#201): vendored `marked` lexer (MIT notice) with
+  an allowlisted DOM renderer, literal raw-HTML handling, safe link/image policy, streaming
+  settled-block reuse, code copy feedback, GFM tables/task lists, and catalogued accessibility
+  labels.
+- Structured conversation turns (#198/#202): turn/step/block projection, foldable completed-turn
+  process disclosures, reasoning rows with lazy Markdown, tool rows with lifecycle states,
+  durations, target paths, and Activity locate integration.
+- Persisted ordered assistant blocks and live process events (#199/#203): provider
+  `reasoning_content` parsing, schema v4 `conversation_messages.blocks` and
+  `tool_calls.duration_ms` additive v1–v3 migration with legacy block synthesis, and live
+  `reasoning_delta`/`tool_started`/`tool_finished` events over `model-stream`.
+- Specialized tool result cards (#208/#210): file, script, memory-search, skill, and generic
+  result cards with bounded text/matches, safe malformed/truncated fallbacks, file-open action,
+  and Results navigation.
+- Assistant reply copy action and conversation presentation polish (#209/#211): raw reply copy
+  with success/failure feedback, catalog/UI contract labels, and bounded answer widths.
+
+### Fixed
+
+- Streaming response byte budgets (#204/#206): `ModelContext.max_response_bytes` is enforced while
+  streaming with bounded frame buffers, early stop propagated through model/credential transport
+  callbacks without flushing redaction tails, `response_too_large`/`response_limit` mapping, and
+  coverage for non-streaming/default stream paths.
+- Live process ordering and stream event scoping (#205/#207): intermediate streamed text moves
+  into the process timeline before tools, reasoning finalizes on text/tool/reset, every
+  `model-stream` event carries `request_id`, events emit only to the originating window, and stale
+  events are ignored.
+
+### Changed
+
+- Workspace cleanup (#212/#214): removed the always-empty reasoning duration contract and
+  redundant committed `ToolView.state` (history now derives state from outcome while live events
+  retain lifecycle state), removed unused workspace/crate dependencies, inherited package
+  metadata, and brought Cargo checks to zero warnings.
+- Milestone planning aligned in `docs/milestone-alignment.md`: Conversation Rendering (#12) is
+  complete, #213 records deferred architecture boundaries, and Workers (#160) is proposed as the
+  next increment pending business discussion.
+
+### Verification
+
+- Full Rust workspace checks (`fmt`, `check --locked`, `clippy --workspace --locked -- -D warnings`,
+  `test --locked`, `+1.89.0 check --locked`), Tauri checks/tests, and JS model/icon/contract tests
+  pass with `python3 scripts/check-release-version.py`.
+- Headless browser probes cover Markdown, structured turns, live process ordering/event scope,
+  specialized tool cards, reply copy feedback, Results/Activity/Context, and terminal UI behavior;
+  the signed local macOS `.app`/`.dmg` package is validated.
+
 ## v0.3.0 - 2026-12-28
 
 ### Added
