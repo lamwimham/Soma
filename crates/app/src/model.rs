@@ -249,6 +249,7 @@ mod provider_contract {
 
     fn text_response(text: &str) -> ModelResponse {
         ModelResponse {
+            reasoning: String::new(),
             text: text.into(),
             tool_calls: vec![],
             stop_reason: ModelStopReason::EndTurn,
@@ -348,6 +349,7 @@ mod provider_contract {
             max_tokens: None,
         };
         let response = ModelResponse {
+            reasoning: String::new(),
             text: String::new(),
             tool_calls: vec![tool_call("call_2", "get_weather", json!({"city": "Paris"}))],
             stop_reason: ModelStopReason::ToolCalls,
@@ -539,6 +541,7 @@ mod provider_contract {
             ),
         ] {
             let response = ModelResponse {
+                reasoning: String::new(),
                 text: String::new(),
                 tool_calls,
                 stop_reason,
@@ -579,6 +582,7 @@ mod provider_contract {
             ),
         ] {
             let response = ModelResponse {
+                reasoning: String::new(),
                 text: String::new(),
                 tool_calls,
                 stop_reason,
@@ -599,6 +603,7 @@ mod provider_contract {
             (calls.clone(), ModelStopReason::ToolCalls),
         ] {
             let response = ModelResponse {
+                reasoning: String::new(),
                 text: "x".into(),
                 tool_calls,
                 stop_reason,

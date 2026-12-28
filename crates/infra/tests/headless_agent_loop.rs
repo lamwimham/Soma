@@ -125,6 +125,7 @@ fn now() -> DateTime<Utc> {
 
 fn text_response(text: &str) -> ModelResponse {
     ModelResponse {
+        reasoning: String::new(),
         text: text.to_owned(),
         tool_calls: Vec::new(),
         stop_reason: ModelStopReason::EndTurn,
@@ -134,6 +135,7 @@ fn text_response(text: &str) -> ModelResponse {
 
 fn tool_response(calls: Vec<ModelToolCall>) -> ModelResponse {
     ModelResponse {
+        reasoning: String::new(),
         text: String::new(),
         tool_calls: calls,
         stop_reason: ModelStopReason::ToolCalls,
@@ -254,6 +256,9 @@ impl ModelProvider for StreamingScriptedProvider {
         observer: &dyn ModelStreamObserver,
     ) -> Result<ModelResponse, ModelProviderError> {
         let response = self.next();
+        if !response.reasoning.is_empty() {
+            observer.on_reasoning_delta(&response.reasoning);
+        }
         if !response.text.is_empty() {
             observer.on_text_delta(&response.text);
         }
@@ -268,6 +273,13 @@ impl ModelProvider for StreamingScriptedProvider {
 #[derive(Default)]
 struct RecordingStreamObserver {
     events: Mutex<Vec<String>>,
+    tool_durations: Mutex<Vec<Option<u64>>>,
+}
+
+impl RecordingStreamObserver {
+    fn tool_durations(&self) -> Vec<Option<u64>> {
+        self.tool_durations.lock().unwrap().clone()
+    }
 }
 
 impl ModelStreamObserver for RecordingStreamObserver {
@@ -275,8 +287,40 @@ impl ModelStreamObserver for RecordingStreamObserver {
         self.events.lock().unwrap().push("round".to_owned());
     }
 
+    fn on_reasoning_delta(&self, delta: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("reasoning:{delta}"));
+    }
+
     fn on_text_delta(&self, delta: &str) {
         self.events.lock().unwrap().push(format!("delta:{delta}"));
+    }
+
+    fn on_tool_started(&self, call_id: &str, name: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("tool_started:{call_id}:{name}"));
+    }
+
+    fn on_tool_finished(
+        &self,
+        call_id: &str,
+        _name: &str,
+        outcome: &ToolOutcome,
+        duration_ms: Option<u64>,
+    ) {
+        let state = match outcome {
+            ToolOutcome::Result { .. } => "ok".to_owned(),
+            ToolOutcome::Error { code } => format!("error:{code}"),
+        };
+        self.tool_durations.lock().unwrap().push(duration_ms);
+        self.events
+            .lock()
+            .unwrap()
+            .push(format!("tool_finished:{call_id}:{state}"));
     }
 }
 
@@ -748,14 +792,16 @@ async fn memory_search_commits_the_correlated_result_before_the_final_reply() {
         &history[1].body,
         MessageBody::Assistant {
             text: None,
-            tool_calls
+            tool_calls,
+            ..
         } if tool_calls.len() == 1 && tool_calls[0].call_id == "call_1"
     ));
     assert!(matches!(
         &history[2].body,
         MessageBody::Assistant {
             text: Some(reply),
-            tool_calls
+            tool_calls,
+            ..
         } if reply == "You prefer tea." && tool_calls.is_empty()
     ));
 }
@@ -768,6 +814,7 @@ async fn streaming_observer_sees_a_reset_for_each_model_round() {
 
     let provider = StreamingScriptedProvider::new(vec![
         ModelResponse {
+            reasoning: String::new(),
             text: "Checking. ".to_owned(),
             tool_calls: vec![memory_search_call("call_1", "tea")],
             stop_reason: ModelStopReason::ToolCalls,
@@ -807,8 +854,131 @@ async fn streaming_observer_sees_a_reset_for_each_model_round() {
         vec![
             "round".to_owned(),
             "delta:Checking. ".to_owned(),
+            "tool_started:call_1:memory_search".to_owned(),
+            "tool_finished:call_1:ok".to_owned(),
             "round".to_owned(),
             "delta:You prefer tea.".to_owned(),
+        ]
+    );
+    assert!(observer.tool_durations()[0].is_some());
+}
+
+#[tokio::test]
+async fn streams_reasoning_tool_lifecycle_and_persists_blocks_and_durations() {
+    let db = Database::new();
+    let store = db.open();
+    let _ = seed_memory(&store, &agent_did(), "Tea is preferred.").await;
+
+    let provider = StreamingScriptedProvider::new(vec![
+        ModelResponse {
+            text: "Checking. ".to_owned(),
+            reasoning: "Plan search.".to_owned(),
+            tool_calls: vec![memory_search_call("call_1", "tea")],
+            stop_reason: ModelStopReason::ToolCalls,
+            usage: None,
+        },
+        ModelResponse {
+            text: "You prefer tea.".to_owned(),
+            reasoning: "Synthesize.".to_owned(),
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::EndTurn,
+            usage: None,
+        },
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let observer = RecordingStreamObserver::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_model_stream(&observer);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("What do I like?".into()),
+        "Be concise.",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(outcome.reply.as_deref(), Some("You prefer tea."));
+    assert_eq!(outcome.tool_calls.len(), 1);
+    assert!(outcome.tool_calls[0].duration_ms.is_some());
+    assert_eq!(
+        observer.events.lock().unwrap().clone(),
+        vec![
+            "round".to_owned(),
+            "reasoning:Plan search.".to_owned(),
+            "delta:Checking. ".to_owned(),
+            "tool_started:call_1:memory_search".to_owned(),
+            "tool_finished:call_1:ok".to_owned(),
+            "round".to_owned(),
+            "reasoning:Synthesize.".to_owned(),
+            "delta:You prefer tea.".to_owned(),
+        ]
+    );
+    assert!(observer.tool_durations()[0].is_some());
+
+    drop(agent_loop);
+    drop(memory);
+    drop(store);
+    let reopened = db.open();
+    let history = reopened.history(&scope, None, 10).await.unwrap();
+    assert_eq!(history.len(), 3);
+    let MessageBody::Assistant {
+        text,
+        tool_calls,
+        blocks,
+    } = &history[1].body
+    else {
+        panic!("expected assistant tool step");
+    };
+    assert_eq!(text.as_deref(), Some("Checking. "));
+    assert_eq!(tool_calls.len(), 1);
+    assert!(tool_calls[0].duration_ms.is_some());
+    assert_eq!(
+        blocks,
+        &vec![
+            agent_core::conversation::AssistantBlock::Reasoning {
+                text: "Plan search.".to_owned(),
+                duration_ms: None,
+            },
+            agent_core::conversation::AssistantBlock::Text {
+                text: "Checking. ".to_owned(),
+            },
+            agent_core::conversation::AssistantBlock::ToolCall {
+                call_id: "call_1".to_owned(),
+            },
+        ]
+    );
+    let MessageBody::Assistant {
+        text,
+        tool_calls,
+        blocks,
+    } = &history[2].body
+    else {
+        panic!("expected assistant final step");
+    };
+    assert_eq!(text.as_deref(), Some("You prefer tea."));
+    assert!(tool_calls.is_empty());
+    assert_eq!(
+        blocks,
+        &vec![
+            agent_core::conversation::AssistantBlock::Reasoning {
+                text: "Synthesize.".to_owned(),
+                duration_ms: None,
+            },
+            agent_core::conversation::AssistantBlock::Text {
+                text: "You prefer tea.".to_owned(),
+            },
         ]
     );
 }
@@ -1612,8 +1782,10 @@ async fn retry_resumes_from_the_committed_tool_step() {
             original.execution_id,
             0,
             TurnUpdate::ToolStep {
+                reasoning: None,
                 assistant_text: Some("Looking it up.".to_owned()),
                 calls: vec![agent_core::conversation::ToolCallRecord {
+                    duration_ms: None,
                     call_id: "call_1".to_owned(),
                     name: "memory_search".to_owned(),
                     arguments: json!({"query": "tea"}),

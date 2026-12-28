@@ -32,6 +32,7 @@ fn normalizes_text_completions_to_the_neutral_shape() {
     assert_eq!(
         response,
         ModelResponse {
+            reasoning: String::new(),
             text: "Welcome".into(),
             tool_calls: vec![],
             stop_reason: ModelStopReason::EndTurn,
@@ -277,4 +278,26 @@ fn normalized_output_contains_no_vendor_protocol_keys() {
     for vendor_key in ["choices", "finish_reason", "function", "\"type\"", "\"id\""] {
         assert!(!encoded.contains(vendor_key), "{vendor_key}");
     }
+}
+
+#[test]
+fn normalizes_reasoning_content_separately_from_answer_text() {
+    let body = r#"{
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": "Final answer",
+                "reasoning_content": "Step one.\nStep two."
+            },
+            "finish_reason": "stop"
+        }]
+    }"#;
+    let response = normalize_chat_completion(body).unwrap();
+    assert_eq!(response.reasoning, "Step one.\nStep two.");
+    assert_eq!(response.text, "Final answer");
+    let encoded: serde_json::Value = serde_json::to_value(&response).unwrap();
+    assert_eq!(
+        encoded,
+        json!({"text": "Final answer", "reasoning": "Step one.\nStep two."})
+    );
 }

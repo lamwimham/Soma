@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::conversation::ToolOutcome;
 use crate::identity::{AgentDid, DeviceId, TaskId};
 
 /// 由宿主提供的执行关联信息。适配器应仅发送模型服务所需的字段。
@@ -99,6 +100,9 @@ fn is_end_turn(reason: &ModelStopReason) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelResponse {
     pub text: String,
+    /// 供应商单独返回的推理文本；只用于展示与持久化，不写回模型上下文。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ModelToolCall>,
     #[serde(default, skip_serializing_if = "is_end_turn")]
@@ -191,16 +195,32 @@ pub enum ModelProviderError {
     ContextOverflow,
 }
 
-/// 接收模型文本增量的观察者。
+/// 接收模型文本与工具生命周期实时事件的观察者。
 ///
-/// 回调在模型请求的异步读取路径中触发，实现必须快速返回且不得阻塞网络读取。
-/// 文本增量只是展示用的临时草稿；最终消息仍由 `ModelResponse` 提交。
+/// 回调在模型请求与工具执行路径中触发，实现必须快速返回且不得阻塞执行。
+/// 实时事件只用于展示；最终消息与工具结果仍以提交的历史为准。
 pub trait ModelStreamObserver: Send + Sync {
     /// 每一次新的模型调用开始前调用，用于清理上一轮未提交的临时文本。
     fn on_round_started(&self) {}
 
+    /// 追加一段供应商单独返回的推理文本增量。
+    fn on_reasoning_delta(&self, _delta: &str) {}
+
     /// 追加一段已经确认属于 assistant 的文本增量。
     fn on_text_delta(&self, delta: &str);
+
+    /// 工具调用开始执行或即将被校验/拒绝；用于展示运行中的工具行。
+    fn on_tool_started(&self, _call_id: &str, _name: &str) {}
+
+    /// 工具调用得到最终结果（含校验失败或未执行）；不携带原始结果正文。
+    fn on_tool_finished(
+        &self,
+        _call_id: &str,
+        _name: &str,
+        _outcome: &ToolOutcome,
+        _duration_ms: Option<u64>,
+    ) {
+    }
 }
 
 #[async_trait]
@@ -219,6 +239,9 @@ pub trait ModelProvider: Send + Sync {
         observer: &dyn ModelStreamObserver,
     ) -> Result<ModelResponse, ModelProviderError> {
         let response = self.generate(context, request).await?;
+        if !response.reasoning.is_empty() {
+            observer.on_reasoning_delta(&response.reasoning);
+        }
         if !response.text.is_empty() {
             observer.on_text_delta(&response.text);
         }

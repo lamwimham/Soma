@@ -364,4 +364,31 @@ assert.ok(app.includes('turnMeta') && app.includes('.turn-feedback'), 'app.js mu
 assert.ok(uiRooms.includes('Structured conversation turns') && uiRooms.includes('#198'), 'desktop UI docs must record structured conversation turns');
 assert.ok(read('docs/conversation-rendering.md').includes('Slice 2 implemented'), 'conversation rendering doc must record Slice 2 implementation status');
 
+// 11. Persisted ordered blocks and live process events (#199).
+const coreConversation = read('crates/core/src/conversation.rs');
+const coreModel = read('crates/core/src/model.rs');
+const infraModel = read('crates/infra/src/model.rs');
+const localStore = read('crates/infra/src/local/conversation.rs');
+const localSchema = read('crates/infra/src/local/schema.sql');
+const localV4 = read('crates/infra/src/local/schema.v4.sql');
+const localMod = read('crates/infra/src/local/mod.rs');
+const capabilitiesDocs = read('docs/agent-capabilities.md');
+assert.ok(coreConversation.includes('enum AssistantBlock') && coreConversation.includes('blocks: Vec<AssistantBlock>') && coreConversation.includes('pub duration_ms: Option<u64>'), 'core conversation must model ordered blocks and tool duration');
+assert.ok(coreModel.includes('pub reasoning: String') && coreModel.includes('on_reasoning_delta') && coreModel.includes('on_tool_started') && coreModel.includes('on_tool_finished'), 'core model contract must expose reasoning and live tool hooks');
+assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_reasoning_delta'), 'provider adapter must parse reasoning_content separately');
+assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 4;') && localMod.includes('schema.v4.sql'), 'local store must migrate to schema v4');
+assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
+for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
+  assert.ok(commands.includes(marker), `Tauri event/history mapping must include ${marker}`);
+}
+assert.ok(conversationSource.includes('export function createLiveProcess'), 'conversation.js must expose the live process renderer');
+for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'createLiveProcess', 'liveProcess']) {
+  assert.ok(app.includes(marker), `app.js must route live event marker ${marker}`);
+}
+assert.ok(read('docs/conversation-rendering.md').includes('Slice 3 implemented'), 'conversation rendering doc must record Slice 3 implementation status');
+assert.ok(uiRooms.includes('Slice 3 (#199)') && uiRooms.includes('#199, shipped'), 'desktop UI docs must record live process/persistence');
+assert.ok(security.includes('model-stream') && security.includes('never enter model context'), 'security docs must record reasoning/event boundaries');
+assert.ok(capabilitiesDocs.includes('reasoning_content') && capabilitiesDocs.includes('duration_ms'), 'agent capabilities docs must record reasoning persistence/events');
+
 console.log('UI contract checks passed');

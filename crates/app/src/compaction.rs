@@ -206,7 +206,9 @@ fn render_transcript(messages: &[ConversationMessage], tool_limit: usize) -> Str
                 transcript.push_str(text);
                 transcript.push_str("\n\n");
             }
-            MessageBody::Assistant { text, tool_calls } => {
+            MessageBody::Assistant {
+                text, tool_calls, ..
+            } => {
                 transcript.push_str("[Assistant]\n");
                 if let Some(text) = text.as_deref().filter(|text| !text.trim().is_empty()) {
                     transcript.push_str(text);
@@ -355,6 +357,7 @@ mod tests {
             execution,
             id,
             MessageBody::Assistant {
+                blocks: Vec::new(),
                 text: Some(text.to_owned()),
                 tool_calls: Vec::new(),
             },
@@ -415,8 +418,10 @@ mod tests {
                     6,
                     2,
                     MessageBody::Assistant {
+                        blocks: Vec::new(),
                         text: None,
                         tool_calls: vec![ToolCallRecord {
+                            duration_ms: None,
                             call_id: "call_1".to_owned(),
                             name: "memory_search".to_owned(),
                             arguments: json!({"query": "tea"}),
@@ -454,6 +459,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let ok = ModelResponse {
+            reasoning: String::new(),
             text: "## Objective\nContinue the task.".to_owned(),
             tool_calls: Vec::new(),
             stop_reason: ModelStopReason::EndTurn,
@@ -465,18 +471,21 @@ mod tests {
         assert!(validate_summary(&ok, &prepared, &config()).is_ok());
 
         let empty = ModelResponse {
+            reasoning: String::new(),
             text: "   ".to_owned(),
             ..ok.clone()
         };
         assert!(validate_summary(&empty, &prepared, &config()).is_err());
 
         let truncated = ModelResponse {
+            reasoning: String::new(),
             stop_reason: ModelStopReason::MaxTokens,
             ..ok.clone()
         };
         assert!(validate_summary(&truncated, &prepared, &config()).is_err());
 
         let tool_call = ModelResponse {
+            reasoning: String::new(),
             tool_calls: vec![ModelToolCall {
                 call_id: "call_1".to_owned(),
                 name: "memory_search".to_owned(),
@@ -487,6 +496,7 @@ mod tests {
         assert!(validate_summary(&tool_call, &prepared, &config()).is_err());
 
         let huge = ModelResponse {
+            reasoning: String::new(),
             text: "x".repeat(config().max_summary_bytes + 1),
             ..ok
         };

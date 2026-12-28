@@ -5,6 +5,7 @@
 import { create, setIcon } from './dom.js';
 import { projectConversation } from './conversation-model.js';
 import {
+  createLiveProcess,
   renderConversation,
   resetConversation,
   revealConversationTool,
@@ -43,6 +44,7 @@ const state = {
     busy: false,
     cancelRequested: false,
     workingEl: null,
+    liveProcess: null,
     streamEl: null,
     streamText: '',
     memoryItems: [],
@@ -338,6 +340,29 @@ const state = {
     else shell.openFile(path);
   }
 
+  function ensureLiveProcess() {
+    if (state.liveProcess) return state.liveProcess;
+    const live = createLiveProcess({
+      labels: conversationLabels(),
+      markdownLabels: markdownLabels(),
+      actions: { openFile: openWorkspacePath },
+    });
+    state.liveProcess = live;
+    const thread = $('thread');
+    const anchor = state.streamEl && state.streamEl.parentNode === thread ? state.streamEl : null;
+    if (anchor) thread.insertBefore(live.element, anchor);
+    else thread.appendChild(live.element);
+    updateEmptyState();
+    return live;
+  }
+
+  function removeLiveProcess() {
+    if (state.liveProcess && state.liveProcess.element.isConnected) {
+      state.liveProcess.element.remove();
+    }
+    state.liveProcess = null;
+  }
+
   function renderThread(projectedTurns) {
     const turns =
       projectedTurns ||
@@ -413,6 +438,28 @@ const state = {
     if (!payload) return;
     if (payload.kind === 'reset') {
       removeStreamingDraft();
+      if (state.liveProcess) state.liveProcess.beginRound();
+      return;
+    }
+    if (payload.kind === 'reasoning_delta') {
+      if (typeof payload.text === 'string' && payload.text) {
+        ensureLiveProcess().reasoningDelta(payload.text);
+        scrollThread();
+      }
+      return;
+    }
+    if (payload.kind === 'tool_started') {
+      if (typeof payload.call_id === 'string' && payload.call_id) {
+        ensureLiveProcess().toolStarted(payload.call_id, payload.name);
+        scrollThread();
+      }
+      return;
+    }
+    if (payload.kind === 'tool_finished') {
+      if (typeof payload.call_id === 'string' && payload.call_id) {
+        ensureLiveProcess().toolFinished(payload);
+        scrollThread();
+      }
       return;
     }
     if (payload.kind !== 'delta' || typeof payload.text !== 'string' || !payload.text) return;
@@ -2736,6 +2783,7 @@ const state = {
     if (mode === 'send' && !outgoing) return;
     state.cancelRequested = false;
     removeStreamingDraft();
+    removeLiveProcess();
     removeOptimisticUser();
     disableRetryButtons();
     document.querySelectorAll('.turn-feedback').forEach((row) => row.remove());
@@ -2764,6 +2812,7 @@ const state = {
     const cancelled = !!turn && (turn.status === 'cancelled' || (state.cancelRequested && turn.status !== 'completed'));
     removeStreamingDraft();
     removeWorking();
+    removeLiveProcess();
     removeOptimisticUser();
     const messages = turn && Array.isArray(turn.messages) ? turn.messages : state.serverMessages;
     state.serverMessages = messages;
@@ -2837,6 +2886,7 @@ const state = {
       const messages = await invoke('history');
       state.serverMessages = Array.isArray(messages) ? messages : [];
       state.turnMeta = {};
+      removeLiveProcess();
       resetConversation($('thread'));
       $('thread').replaceChildren();
       renderThread();
@@ -2846,6 +2896,7 @@ const state = {
     } catch (_) {
       state.serverMessages = [];
       state.turnMeta = {};
+      removeLiveProcess();
       resetConversation($('thread'));
       $('thread').replaceChildren();
       appendErrorCard(text('error.generic'), false);
@@ -2864,6 +2915,7 @@ const state = {
     state.serverMessages = [];
     state.turnMeta = {};
     state.workingEl = null;
+    state.liveProcess = null;
     state.streamEl = null;
     state.streamText = '';
     state.cancelRequested = false;

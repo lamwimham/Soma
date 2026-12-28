@@ -67,6 +67,7 @@ fn decodes_legacy_text_responses_with_defaults() {
     assert_eq!(
         response,
         ModelResponse {
+            reasoning: String::new(),
             text: "Welcome".into(),
             tool_calls: vec![],
             stop_reason: ModelStopReason::EndTurn,
@@ -92,6 +93,7 @@ fn omits_optional_fields_for_text_only_values() {
     assert_eq!(encode(&request), wire(&fixture, &["m0", "request"]));
 
     let response = ModelResponse {
+        reasoning: String::new(),
         text: "Welcome".into(),
         tool_calls: vec![],
         stop_reason: ModelStopReason::EndTurn,
@@ -149,6 +151,7 @@ fn encodes_stop_reason_wire_names() {
         ),
     ] {
         let response = ModelResponse {
+            reasoning: String::new(),
             text: "x".into(),
             tool_calls: vec![],
             stop_reason: reason,
@@ -284,6 +287,7 @@ fn encodes_optional_usage_and_max_tokens_without_changing_legacy_shapes() {
     );
 
     let response = ModelResponse {
+        reasoning: String::new(),
         text: "Welcome".into(),
         tool_calls: vec![],
         stop_reason: ModelStopReason::EndTurn,

@@ -217,9 +217,9 @@ function buildToolRow(block, ctx, view) {
       : '';
   if (duration) top.appendChild(make(ctx.doc, 'span', 'tool-duration', duration));
   body.appendChild(top);
-  body.appendChild(
-    make(ctx.doc, 'strong', 'tool-row-summary', tool.summary || titleText || tool.name || ''),
-  );
+  if (tool.summary) {
+    body.appendChild(make(ctx.doc, 'strong', 'tool-row-summary', tool.summary));
+  }
   toggle.appendChild(mark);
   toggle.appendChild(body);
   toggle.appendChild(createChevron(ctx, 'tool-row-chevron'));
@@ -460,4 +460,167 @@ export function revealConversationTool(container, callId) {
     if (toggle) toggle.click();
   }
   return line;
+}
+
+/** Lightweight live process view for the active turn's reasoning and tool lifecycle events. */
+export function createLiveProcess(options = {}) {
+  const doc = options.document || (typeof globalThis !== 'undefined' ? globalThis.document : null);
+  if (!doc) throw new Error('document is required to render live conversation events');
+  const ctx = {
+    doc,
+    labels: options.labels && typeof options.labels === 'object' ? options.labels : {},
+    markdownLabels:
+      options.markdownLabels && typeof options.markdownLabels === 'object'
+        ? options.markdownLabels
+        : {},
+    actions: options.actions && typeof options.actions === 'object' ? options.actions : {},
+  };
+  const view = {
+    expandedReasoning: new Set(),
+    expandedTools: new Set(),
+    turnExpansion: new Map(),
+  };
+  const root = make(doc, 'div', 'live-process');
+  let reasoningSequence = 0;
+  let currentReasoning = null;
+  const toolEntries = new Map();
+
+  const replaceRow = (oldRow, newRow) => {
+    if (oldRow && oldRow.parentNode === root) {
+      root.insertBefore(newRow, oldRow);
+      root.removeChild(oldRow);
+    } else {
+      root.appendChild(newRow);
+    }
+  };
+
+  const reasoningBlock = (id, text, state) => ({
+    id,
+    kind: 'reasoning',
+    role: 'process',
+    text,
+    state,
+    durationMs: null,
+  });
+
+  const toolBlock = (tool) => ({
+    id: `live-tool-${tool.callId}`,
+    kind: 'tool_call',
+    role: 'process',
+    tool,
+  });
+
+  const finalizeReasoning = () => {
+    if (!currentReasoning) return;
+    const current = currentReasoning;
+    currentReasoning = null;
+    if (!current.text.trim()) {
+      if (current.row && current.row.parentNode === root) root.removeChild(current.row);
+      return;
+    }
+    const row = buildReasoningRow(
+      reasoningBlock(current.id, current.text, 'done'),
+      ctx,
+      view,
+    );
+    replaceRow(current.row, row);
+  };
+
+  const finishTool = (payload) => {
+    const event = payload && typeof payload === 'object' ? payload : {};
+    const callId = typeof event.call_id === 'string' ? event.call_id : '';
+    if (!callId) return;
+    const existing = toolEntries.get(callId) || null;
+    const allowedStates = ['preparing', 'running', 'ok', 'error', 'stopped'];
+    const state = allowedStates.includes(event.state)
+      ? event.state
+      : event.outcome === 'error'
+        ? 'error'
+        : 'ok';
+    const durationMs =
+      typeof event.duration_ms === 'number' &&
+      Number.isFinite(event.duration_ms) &&
+      event.duration_ms >= 0
+        ? event.duration_ms
+        : null;
+    const tool = {
+      callId,
+      name:
+        typeof event.name === 'string'
+          ? event.name
+          : existing && existing.tool.name
+            ? existing.tool.name
+            : '',
+      outcome: typeof event.outcome === 'string' ? event.outcome : '',
+      state,
+      summary: typeof event.summary === 'string' ? event.summary : '',
+      body: null,
+      durationMs,
+      path: '',
+    };
+    const row = buildToolRow(toolBlock(tool), ctx, view);
+    if (existing) {
+      replaceRow(existing.row, row);
+      existing.tool = tool;
+      existing.row = row;
+    } else {
+      toolEntries.set(callId, { tool, row });
+      root.appendChild(row);
+    }
+  };
+
+  return {
+    element: root,
+    beginRound() {
+      finalizeReasoning();
+    },
+    reasoningDelta(delta) {
+      const text = typeof delta === 'string' ? delta : '';
+      if (!text) return;
+      if (!currentReasoning) {
+        reasoningSequence += 1;
+        currentReasoning = { id: `live-reasoning-${reasoningSequence}`, text: '', row: null };
+      }
+      currentReasoning.text += text;
+      const row = buildReasoningRow(
+        reasoningBlock(currentReasoning.id, currentReasoning.text, 'running'),
+        ctx,
+        view,
+      );
+      replaceRow(currentReasoning.row, row);
+      currentReasoning.row = row;
+    },
+    toolStarted(callId, name) {
+      const id = typeof callId === 'string' ? callId : '';
+      if (!id) return;
+      const existing = toolEntries.get(id) || null;
+      const tool = {
+        callId: id,
+        name: typeof name === 'string' ? name : existing ? existing.tool.name : '',
+        outcome: '',
+        state: 'running',
+        summary: '',
+        body: null,
+        durationMs: null,
+        path: '',
+      };
+      const row = buildToolRow(toolBlock(tool), ctx, view);
+      if (existing) {
+        replaceRow(existing.row, row);
+        existing.tool = tool;
+        existing.row = row;
+      } else {
+        toolEntries.set(id, { tool, row });
+        root.appendChild(row);
+      }
+    },
+    toolFinished(payload) {
+      finishTool(payload);
+    },
+    clear() {
+      currentReasoning = null;
+      toolEntries.clear();
+      while (root.lastChild) root.removeChild(root.lastChild);
+    },
+  };
 }

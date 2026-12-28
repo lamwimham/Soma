@@ -47,6 +47,7 @@ CREATE TABLE conversation_messages (
     execution_id TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     text TEXT,
+    blocks TEXT CHECK (blocks IS NULL OR json_type(blocks) = 'array'),
     created_at TEXT NOT NULL,
     CHECK (role <> 'user' OR text IS NOT NULL),
     UNIQUE (agent_did, conversation_id, message_id),
@@ -66,6 +67,7 @@ CREATE TABLE tool_calls (
     tool_name TEXT NOT NULL CHECK (length(tool_name) > 0),
     arguments TEXT NOT NULL CHECK (json_type(arguments) = 'object'),
     outcome TEXT NOT NULL CHECK (json_type(outcome) = 'object'),
+    duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
     PRIMARY KEY (agent_did, conversation_id, message_id, position),
     UNIQUE (agent_did, conversation_id, execution_id, call_id),
     FOREIGN KEY (agent_did, conversation_id, execution_id, message_id)

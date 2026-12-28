@@ -336,7 +336,9 @@ pub(crate) fn expand_message(
 ) -> Vec<ModelMessage> {
     match &message.body {
         MessageBody::User(text) => vec![text_message(ModelRole::User, text.clone())],
-        MessageBody::Assistant { text, tool_calls } => {
+        MessageBody::Assistant {
+            text, tool_calls, ..
+        } => {
             let mut messages = Vec::with_capacity(1 + tool_calls.len());
             messages.push(ModelMessage {
                 role: ModelRole::Assistant,
@@ -488,6 +490,7 @@ mod tests {
 
     fn call(call_id: &str, outcome: ToolOutcome) -> ToolCallRecord {
         ToolCallRecord {
+            duration_ms: None,
             call_id: call_id.to_owned(),
             name: "memory_search".to_owned(),
             arguments: json!({"query": "tea"}),
@@ -618,6 +621,7 @@ mod tests {
                 exec(9),
                 2,
                 MessageBody::Assistant {
+                    blocks: Vec::new(),
                     text: Some("old reply".to_owned()),
                     tool_calls: Vec::new(),
                 },
@@ -627,6 +631,7 @@ mod tests {
                 exec(8),
                 4,
                 MessageBody::Assistant {
+                    blocks: Vec::new(),
                     text: Some("latest reply".to_owned()),
                     tool_calls: Vec::new(),
                 },
@@ -636,6 +641,7 @@ mod tests {
                 exec(7),
                 6,
                 MessageBody::Assistant {
+                    blocks: Vec::new(),
                     text: None,
                     tool_calls: vec![call(
                         "call_current",
@@ -690,6 +696,7 @@ mod tests {
         let history = vec![message(
             1,
             MessageBody::Assistant {
+                blocks: Vec::new(),
                 text: Some("Looking that up.".to_owned()),
                 tool_calls: vec![first.clone(), second.clone()],
             },
@@ -720,6 +727,7 @@ mod tests {
             exec(8),
             1,
             MessageBody::Assistant {
+                blocks: Vec::new(),
                 text: None,
                 tool_calls: vec![call(
                     "call_old",
@@ -758,6 +766,7 @@ mod tests {
             message(
                 2,
                 MessageBody::Assistant {
+                    blocks: Vec::new(),
                     text: None,
                     tool_calls: vec![call(
                         "call_now",

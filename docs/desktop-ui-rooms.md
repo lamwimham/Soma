@@ -315,8 +315,13 @@ states (`preparing`/`running`/`ok`/`error`/`stopped`), optional durations, a laz
 literal result body, and an **Open file** action for successful file artifacts; `.tool-line`
 keeps `data-call-id` so Activity **Show in conversation** expands folded turns, expands compacted
 history when needed, scrolls, focuses, and highlights the row. Disclosure state is preserved across
-turn updates and reset per session. Backend persistence and live reasoning/tool events remain #199;
-specialized tool cards/message actions remain #200. Catalog keys `ui.conversation.*` and
+turn updates and reset per session. Slice 3 (#199) persists ordered blocks
+(`conversation_messages.blocks`) and optional tool `duration_ms` with additive schema v4 migration,
+parses provider reasoning separately, and streams reasoning/tool lifecycle events over
+`model-stream`; the active turn renders a lightweight `live-process` strip for streaming reasoning
+previews and running/finished tool rows, then swaps to the committed turn. Tool events carry only
+call id, name, state, bounded summary, outcome, and optional duration — never arguments or result
+bodies. Specialized tool cards/message actions remain #200. Catalog keys `ui.conversation.*` and
 `a11y.reasoning_details` cover labels.
 
 ### Issue map
@@ -326,8 +331,8 @@ specialized tool cards/message actions remain #200. Catalog keys `ui.conversatio
 - #178: Split semantics move the active tab, single-tab split disabled, no duplicate Guide.
 - #179/#193: Results vs Activity differentiation and artifact/timeline split.
 - #187/#197–#200: Conversation Rendering milestone (#12): Markdown foundation (#197, shipped),
-  structured turns/process rows (#198, shipped), persisted blocks/live events (#199), specialized
-  tool cards/actions (#200).
+  structured turns/process rows (#198, shipped), persisted blocks/live events (#199, shipped),
+  specialized tool cards/actions (#200).
 - #155 Context/compaction summary; #162 Terminal (shipped); #163 Browser; #164 extension tabs; #160
   Workers column and embedded worker conversations.
 
@@ -582,9 +587,11 @@ no shell, filesystem, or network plugin is installed for the webview.
 - `node scripts/test-conversation-model.mjs` covers legacy/optional block projection, malformed
   records, tool states/durations/paths, final-answer selection, and turn metadata overrides.
   `node scripts/test-conversation.mjs` covers fold/expand behavior, failed turns, reasoning
-  disclosures/lazy Markdown, tool details/file links, state reuse across updates, and Activity
-  locate expansion; browser mock probes verify the same structure, keyboard clicks, and copy/open
-  actions in the real page.
+  disclosures/lazy Markdown, tool details/file links, state reuse across updates, live reasoning/
+  tool lifecycle rows, and Activity locate expansion; browser mock probes verify the same
+  structure, keyboard clicks, copy/open actions, and live-event streaming in the real page. Host/
+  infra tests verify schema v4 migration, legacy block synthesis, reasoning persistence, tool
+  durations, and live lifecycle event ordering.
 - The DOM-free Workbench model and geometry are covered by `node scripts/test-workbench.mjs`
   (12 checks: width clamping, center protection, fullscreen thresholds, guide seeding/replacement,
   split/close/move/drop/floating, preview dedupe, legacy P1/P2 migration, and malformed-state

@@ -644,6 +644,7 @@ impl<'a> AgentLoop<'a> {
 
             // 7. 没有工具调用即为最终回复。
             if response.tool_calls.is_empty() {
+                let reasoning = non_empty_reasoning(&response.reasoning);
                 let reply = response.text;
                 if reply.trim().is_empty() {
                     self.commit_stop(&facts, &execution, ExecutionStop::Failed)
@@ -658,6 +659,7 @@ impl<'a> AgentLoop<'a> {
                         execution.revision,
                         TurnUpdate::Complete {
                             reply: reply.clone(),
+                            reasoning,
                         },
                         facts.now,
                     )
@@ -705,6 +707,7 @@ impl<'a> AgentLoop<'a> {
                     execution.revision,
                     TurnUpdate::ToolStep {
                         assistant_text: batch.assistant_text,
+                        reasoning: batch.reasoning,
                         calls: batch.calls.clone(),
                     },
                     facts.now,
@@ -755,6 +758,7 @@ impl<'a> AgentLoop<'a> {
             if let MessageBody::Assistant {
                 text,
                 tool_calls: calls,
+                ..
             } = &message.body
             {
                 model_rounds = model_rounds.saturating_add(1);
@@ -1050,30 +1054,50 @@ impl<'a> AgentLoop<'a> {
                 break;
             }
             state.used_call_ids.insert(call.call_id.clone());
+            if let Some(observer) = self.model_stream {
+                observer.on_tool_started(&call.call_id, &call.name);
+            }
             if stop.is_some() || tools_were_disabled || timed_out {
-                calls.push(record(call, crate::tools::error(tools::NOT_EXECUTED)));
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(tools::NOT_EXECUTED),
+                    None,
+                    &mut calls,
+                );
                 continue;
             }
             if cancellation.is_cancelled() {
-                calls.push(record(call, crate::tools::error(tools::CANCELLED)));
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(tools::CANCELLED),
+                    None,
+                    &mut calls,
+                );
                 stop = Some(ExecutionStop::Cancelled);
                 continue;
             }
             let Some(tool) = self.tools.find(&call.name) else {
-                calls.push(record(
+                self.finish_tool_call(
                     call,
-                    crate::tools::error(crate::tools::UNKNOWN_TOOL),
-                ));
+                    crate::tools::error(tools::UNKNOWN_TOOL),
+                    None,
+                    &mut calls,
+                );
                 continue;
             };
             if state.dispatched_calls >= self.config.max_tool_calls {
-                calls.push(record(call, crate::tools::error(tools::TOOL_CALL_LIMIT)));
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(tools::TOOL_CALL_LIMIT),
+                    None,
+                    &mut calls,
+                );
                 continue;
             }
             let invocation = match tool.prepare(&call.arguments, &self.config) {
                 Ok(invocation) => invocation,
                 Err(code) => {
-                    calls.push(record(call, crate::tools::error(code)));
+                    self.finish_tool_call(call, crate::tools::error(code), None, &mut calls);
                     continue;
                 }
             };
@@ -1085,11 +1109,21 @@ impl<'a> AgentLoop<'a> {
                     match resolve_skill(self.skills.summaries(), id, *scope) {
                         Ok(metadata) => Some(metadata),
                         Err(SkillResolveError::NotFound) => {
-                            calls.push(record(call, crate::tools::error(tools::SKILL_NOT_FOUND)));
+                            self.finish_tool_call(
+                                call,
+                                crate::tools::error(tools::SKILL_NOT_FOUND),
+                                None,
+                                &mut calls,
+                            );
                             continue;
                         }
                         Err(SkillResolveError::Ambiguous) => {
-                            calls.push(record(call, crate::tools::error(tools::SKILL_AMBIGUOUS)));
+                            self.finish_tool_call(
+                                call,
+                                crate::tools::error(tools::SKILL_AMBIGUOUS),
+                                None,
+                                &mut calls,
+                            );
                             continue;
                         }
                     }
@@ -1114,7 +1148,12 @@ impl<'a> AgentLoop<'a> {
                 })
                 .await
             {
-                calls.push(record(call, crate::tools::error(authorization_code(error))));
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(authorization_code(error)),
+                    None,
+                    &mut calls,
+                );
                 continue;
             }
 
@@ -1134,34 +1173,31 @@ impl<'a> AgentLoop<'a> {
             if effect == ToolEffect::SideEffecting {
                 if let Some(journal) = self.journal {
                     if journal.begin_dispatch(facts.scope, &attempt).await.is_err() {
-                        calls.push(record(
+                        self.finish_tool_call(
                             call,
                             crate::tools::error(crate::tools::JOURNAL_UNAVAILABLE),
-                        ));
+                            None,
+                            &mut calls,
+                        );
                         continue;
                     }
                 }
             }
             let attempt = (effect == ToolEffect::SideEffecting).then_some(&attempt);
+            let tool_started = Instant::now();
+            let mut cancelled_during_tool = false;
             let execute = tool.execute(&context, &invocation, skill);
             let outcome = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
+                    cancelled_during_tool = true;
                     let code = if effect == ToolEffect::SideEffecting {
                         tools::UNKNOWN_OUTCOME
                     } else {
                         tools::CANCELLED
                     };
                     let outcome = crate::tools::error(code);
-                    let outcome = self
-                        .finish_dispatch(facts.scope, attempt, outcome)
-                        .await;
-                    let outcome = self
-                        .record_tool_outcome(facts, execution, tool, call, skill, outcome)
-                        .await;
-                    calls.push(record(call, outcome));
-                    stop = Some(ExecutionStop::Cancelled);
-                    continue;
+                    self.finish_dispatch(facts.scope, attempt, outcome).await
                 }
                 result = tokio::time::timeout(self.config.tool_call_timeout, execute) => {
                     let outcome = match result {
@@ -1176,7 +1212,7 @@ impl<'a> AgentLoop<'a> {
                         }
                         // 取消可能发生在工具内部；结果已不可信，统一记为取消并停止派发。
                         Ok(_) if cancellation.is_cancelled() => {
-                            stop = Some(ExecutionStop::Cancelled);
+                            cancelled_during_tool = true;
                             tools::error(if effect == ToolEffect::SideEffecting {
                                 tools::UNKNOWN_OUTCOME
                             } else {
@@ -1192,20 +1228,38 @@ impl<'a> AgentLoop<'a> {
                         .await
                 }
             };
+            let duration_ms = Some(elapsed_ms(tool_started));
             let outcome = self
                 .record_tool_outcome(facts, execution, tool, call, skill, outcome)
                 .await;
-            calls.push(record(call, outcome));
+            if cancelled_during_tool {
+                stop = Some(ExecutionStop::Cancelled);
+            }
+            self.finish_tool_call(call, outcome, duration_ms, &mut calls);
         }
 
         Ok(BatchOutcome {
             assistant_text: (!response.text.trim().is_empty()).then(|| response.text.clone()),
+            reasoning: non_empty_reasoning(&response.reasoning),
             calls: if duplicate { Vec::new() } else { calls },
             stop,
             duplicate,
             tools_disabled: timed_out,
             tools_were_disabled,
         })
+    }
+
+    fn finish_tool_call(
+        &self,
+        call: &ModelToolCall,
+        outcome: ToolOutcome,
+        duration_ms: Option<u64>,
+        calls: &mut Vec<ToolCallRecord>,
+    ) {
+        if let Some(observer) = self.model_stream {
+            observer.on_tool_finished(&call.call_id, &call.name, &outcome, duration_ms);
+        }
+        calls.push(record(call, outcome, duration_ms));
     }
 }
 
@@ -1278,6 +1332,7 @@ fn turn_stats(
 
 struct BatchOutcome {
     assistant_text: Option<String>,
+    reasoning: Option<String>,
     calls: Vec<ToolCallRecord>,
     stop: Option<ExecutionStop>,
     duplicate: bool,
@@ -1285,13 +1340,18 @@ struct BatchOutcome {
     tools_were_disabled: bool,
 }
 
-fn record(call: &ModelToolCall, outcome: ToolOutcome) -> ToolCallRecord {
+fn record(call: &ModelToolCall, outcome: ToolOutcome, duration_ms: Option<u64>) -> ToolCallRecord {
     ToolCallRecord {
         call_id: call.call_id.clone(),
         name: call.name.clone(),
         arguments: call.arguments.clone(),
         outcome,
+        duration_ms,
     }
+}
+
+fn non_empty_reasoning(value: &str) -> Option<String> {
+    (!value.trim().is_empty()).then(|| value.to_owned())
 }
 
 fn authorization_code(error: AuthorizationError) -> &'static str {

@@ -647,4 +647,84 @@ check('reveals a tool row inside a folded turn for Activity locate', () => {
   assert.equal(container.querySelectorAll('.conversation-turn').length, 1);
 });
 
+check('streams live reasoning and tool lifecycle rows in place', () => {
+  const document = createFakeDocument();
+  const live = conversation.createLiveProcess({
+    document,
+    labels,
+    markdownLabels,
+    actions: { openFile: () => {} },
+  });
+  const root = live.element;
+  live.reasoningDelta('Planning ');
+  live.reasoningDelta('the step.');
+  let reasoningRows = root.querySelectorAll('.reasoning-row');
+  assert.equal(reasoningRows.length, 1);
+  assert.equal(reasoningRows[0].dataset.state, 'running');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-title').textContent, 'Thinking');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-preview').textContent, 'Planning the step.');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-preview').dataset.streaming, 'true');
+  assert.equal(root.querySelectorAll('.tool-row').length, 0);
+
+  live.toolStarted('call_1', 'run_script');
+  let toolRows = root.querySelectorAll('.tool-row');
+  assert.equal(toolRows.length, 1);
+  assert.equal(toolRows[0].dataset.state, 'running');
+  assert.equal(toolRows[0].dataset.callId, 'call_1');
+  assert.equal(toolRows[0].querySelector('.tool-row-title').textContent, 'Run script');
+  assert.equal(toolRows[0].querySelector('.tool-state-badge').textContent, 'Running');
+  assert.equal(toolRows[0].querySelector('.tool-row-summary'), null);
+  const runningRow = toolRows[0];
+
+  live.toolFinished({
+    call_id: 'call_1',
+    name: 'run_script',
+    state: 'ok',
+    outcome: 'result',
+    summary: 'Tool completed.',
+    duration_ms: 320,
+  });
+  toolRows = root.querySelectorAll('.tool-row');
+  assert.equal(toolRows.length, 1);
+  assert.notEqual(toolRows[0], runningRow, 'finished event updates the same row slot');
+  assert.equal(toolRows[0].dataset.state, 'ok');
+  assert.equal(toolRows[0].querySelector('.tool-row-summary').textContent, 'Tool completed.');
+  assert.equal(toolRows[0].querySelector('.tool-duration').textContent, '320 ms');
+  assert.equal(toolRows[0].querySelector('.tool-line').dataset.callId, 'call_1');
+  assert.equal(toolRows[0].querySelector('.tool-row-open'), null, 'live rows do not synthesize file paths');
+
+  live.beginRound();
+  reasoningRows = root.querySelectorAll('.reasoning-row');
+  assert.equal(reasoningRows.length, 1);
+  assert.equal(reasoningRows[0].dataset.state, 'done');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-title').textContent, 'Thought');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-preview').dataset.streaming, undefined);
+  assert.equal(root.children[0], reasoningRows[0], 'settled reasoning remains before tool rows');
+
+  live.reasoningDelta('Second thought.');
+  live.toolStarted('call_2', 'write_file');
+  live.toolFinished({
+    call_id: 'call_2',
+    name: 'write_file',
+    state: 'error',
+    outcome: 'error',
+    summary: 'Tool failed: denied',
+    duration_ms: 15,
+  });
+  reasoningRows = root.querySelectorAll('.reasoning-row');
+  toolRows = root.querySelectorAll('.tool-row');
+  assert.equal(reasoningRows.length, 2);
+  assert.equal(toolRows.length, 2);
+  assert.deepEqual(
+    root.children.map((node) => node.className.split(' ')[0]),
+    ['reasoning-row', 'tool-row', 'reasoning-row', 'tool-row'],
+  );
+  assert.equal(reasoningRows[1].dataset.state, 'running');
+  assert.equal(toolRows[1].dataset.state, 'error');
+  assert.equal(toolRows[1].querySelector('.tool-state-badge').textContent, 'Error');
+
+  live.clear();
+  assert.equal(root.children.length, 0);
+});
+
 console.log(`\n${passed} conversation rendering checks passed`);

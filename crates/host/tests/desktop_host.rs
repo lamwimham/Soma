@@ -192,6 +192,7 @@ impl ModelProvider for ScriptedProvider {
 
 fn text_response(text: &str) -> ModelResponse {
     ModelResponse {
+        reasoning: String::new(),
         text: text.to_owned(),
         tool_calls: Vec::new(),
         stop_reason: ModelStopReason::EndTurn,
@@ -201,6 +202,7 @@ fn text_response(text: &str) -> ModelResponse {
 
 fn tool_response(call: ModelToolCall) -> ModelResponse {
     ModelResponse {
+        reasoning: String::new(),
         text: String::new(),
         tool_calls: vec![call],
         stop_reason: ModelStopReason::ToolCalls,
