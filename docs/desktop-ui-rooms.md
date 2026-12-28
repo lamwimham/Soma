@@ -319,9 +319,12 @@ turn updates and reset per session. Slice 3 (#199) persists ordered blocks
 (`conversation_messages.blocks`) and optional tool `duration_ms` with additive schema v4 migration,
 parses provider reasoning separately, and streams reasoning/tool lifecycle events over
 `model-stream`; the active turn renders a lightweight `live-process` strip for streaming reasoning
-previews and running/finished tool rows, then swaps to the committed turn. Tool events carry only
-call id, name, state, bounded summary, outcome, and optional duration — never arguments or result
-bodies. Specialized tool cards/message actions remain #200. Catalog keys `ui.conversation.*` and
+previews, intermediate process text, and running/finished tool rows, then swaps to the committed
+turn. Live rows follow event order (streamed text before a tool moves into the process timeline),
+reasoning settles when text or a tool starts, and events carry the turn `request_id` to the
+originating window so stale events are ignored (#205). Tool events carry only call id, name, state,
+bounded summary, outcome, and optional duration — never arguments or result bodies. Specialized
+tool cards/message actions remain #200. Catalog keys `ui.conversation.*` and
 `a11y.reasoning_details` cover labels.
 
 ### Issue map
@@ -332,7 +335,8 @@ bodies. Specialized tool cards/message actions remain #200. Catalog keys `ui.con
 - #179/#193: Results vs Activity differentiation and artifact/timeline split.
 - #187/#197–#200: Conversation Rendering milestone (#12): Markdown foundation (#197, shipped),
   structured turns/process rows (#198, shipped), persisted blocks/live events (#199, shipped),
-  specialized tool cards/actions (#200).
+  follow-up streaming-budget (#204) and live-process ordering/scope (#205) fixes, specialized tool
+  cards/actions (#200).
 - #155 Context/compaction summary; #162 Terminal (shipped); #163 Browser; #164 extension tabs; #160
   Workers column and embedded worker conversations.
 
@@ -530,8 +534,9 @@ New or extended Tauri commands:
 
 Events:
 
-- `model-stream` payload: `{ kind: "reset" | "delta", text: string }` for the transient reply
-  draft.
+- `model-stream` payload: `request_id` plus `kind` (`reset`/`delta`/`reasoning_delta`/`tool_started`/
+  `tool_finished`), optional display fields, and `text` for increments. Events are emitted only to
+  the originating window and the UI filters by the active stream's `request_id`.
 
 The UI registers the `model-stream` listener before calling `bootstrap`. The Tauri capability
 grants `core:default` and `core:event:default`; the Rust-side `tauri-plugin-dialog` registration is

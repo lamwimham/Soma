@@ -386,6 +386,11 @@ assert.ok(conversationSource.includes('export function createLiveProcess'), 'con
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'createLiveProcess', 'liveProcess']) {
   assert.ok(app.includes(marker), `app.js must route live event marker ${marker}`);
 }
+for (const marker of ['activeStreamId', 'flushStreamingDraftToProcess', 'endReasoning', 'addProcessText', 'request_id']) {
+  assert.ok(app.includes(marker), `app.js must handle ordered live process and stream scope marker ${marker}`);
+}
+assert.ok(commands.includes('request_id: String') && commands.includes('request_id: request_id.to_string()'), 'Tauri stream events must carry the turn request id');
+assert.ok(commands.includes('WebviewWindow') && commands.includes('window.emit("model-stream"'), 'Tauri stream events must target the originating window');
 assert.ok(read('docs/conversation-rendering.md').includes('Slice 3 implemented'), 'conversation rendering doc must record Slice 3 implementation status');
 assert.ok(uiRooms.includes('Slice 3 (#199)') && uiRooms.includes('#199, shipped'), 'desktop UI docs must record live process/persistence');
 assert.ok(security.includes('model-stream') && security.includes('never enter model context'), 'security docs must record reasoning/event boundaries');

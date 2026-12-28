@@ -26,7 +26,7 @@ use agent_infra::mcp::{
     McpResourceContent, McpResourceItem,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
@@ -911,12 +911,24 @@ pub async fn open_workspace_file_with(
 }
 
 #[tauri::command]
-pub async fn send_message(state: State<'_, AppState>, input: String) -> Result<TurnView, UiError> {
-    run_input(state, TurnInput::UserMessage(input.trim().to_owned())).await
+pub async fn send_message(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    input: String,
+) -> Result<TurnView, UiError> {
+    run_input(
+        state,
+        window,
+        TurnInput::UserMessage(input.trim().to_owned()),
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn retry_turn(state: State<'_, AppState>) -> Result<TurnView, UiError> {
+pub async fn retry_turn(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+) -> Result<TurnView, UiError> {
     let latest = state
         .host()
         .latest_execution(&state.scope())
@@ -924,7 +936,7 @@ pub async fn retry_turn(state: State<'_, AppState>) -> Result<TurnView, UiError>
         .map_err(|error| ui_error(&state, &error))?;
     match latest.state {
         ExecutionState::Stopped(ExecutionStop::Failed | ExecutionStop::Interrupted) => {
-            run_input(state, TurnInput::Retry(latest.execution_id)).await
+            run_input(state, window, TurnInput::Retry(latest.execution_id)).await
         }
         _ => Err(UiError {
             code: "invalid_input".to_owned(),
@@ -947,6 +959,7 @@ pub fn cancel_turn(state: State<'_, AppState>) -> bool {
 /// 把模型读取路径与工具生命周期的临时事件转发给当前窗口；它们只用于展示。
 #[derive(Clone, Serialize)]
 struct ModelStreamEvent {
+    request_id: String,
     kind: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     text: String,
@@ -965,12 +978,13 @@ struct ModelStreamEvent {
 }
 
 impl ModelStreamEvent {
-    fn reset() -> Self {
-        Self::text("reset", "")
+    fn reset(request_id: &str) -> Self {
+        Self::text(request_id, "reset", "")
     }
 
-    fn text(kind: &'static str, text: &str) -> Self {
+    fn text(request_id: &str, kind: &'static str, text: &str) -> Self {
         Self {
+            request_id: request_id.to_owned(),
             kind,
             text: text.to_owned(),
             call_id: None,
@@ -982,8 +996,9 @@ impl ModelStreamEvent {
         }
     }
 
-    fn tool_started(call_id: &str, name: &str) -> Self {
+    fn tool_started(request_id: &str, call_id: &str, name: &str) -> Self {
         Self {
+            request_id: request_id.to_owned(),
             kind: "tool_started",
             text: String::new(),
             call_id: Some(call_id.to_owned()),
@@ -996,6 +1011,7 @@ impl ModelStreamEvent {
     }
 
     fn tool_finished(
+        request_id: &str,
         translator: &Translator,
         call_id: &str,
         name: &str,
@@ -1008,6 +1024,7 @@ impl ModelStreamEvent {
         };
         let summary = bounded_text(&tool_summary(translator, name, outcome), 512).0;
         Self {
+            request_id: request_id.to_owned(),
             kind: "tool_finished",
             text: String::new(),
             call_id: Some(call_id.to_owned()),
@@ -1021,35 +1038,44 @@ impl ModelStreamEvent {
 }
 
 struct TauriModelStream {
-    app: AppHandle,
+    window: WebviewWindow,
     translator: Translator,
+    request_id: String,
 }
 
 impl TauriModelStream {
     fn emit(&self, event: ModelStreamEvent) {
-        let _ = self.app.emit("model-stream", event);
+        let _ = self.window.emit("model-stream", event);
     }
 }
 
 impl ModelStreamObserver for TauriModelStream {
     fn on_round_started(&self) {
-        self.emit(ModelStreamEvent::reset());
+        self.emit(ModelStreamEvent::reset(&self.request_id));
     }
 
     fn on_reasoning_delta(&self, delta: &str) {
         if !delta.is_empty() {
-            self.emit(ModelStreamEvent::text("reasoning_delta", delta));
+            self.emit(ModelStreamEvent::text(
+                &self.request_id,
+                "reasoning_delta",
+                delta,
+            ));
         }
     }
 
     fn on_text_delta(&self, delta: &str) {
         if !delta.is_empty() {
-            self.emit(ModelStreamEvent::text("delta", delta));
+            self.emit(ModelStreamEvent::text(&self.request_id, "delta", delta));
         }
     }
 
     fn on_tool_started(&self, call_id: &str, name: &str) {
-        self.emit(ModelStreamEvent::tool_started(call_id, name));
+        self.emit(ModelStreamEvent::tool_started(
+            &self.request_id,
+            call_id,
+            name,
+        ));
     }
 
     fn on_tool_finished(
@@ -1060,6 +1086,7 @@ impl ModelStreamObserver for TauriModelStream {
         duration_ms: Option<u64>,
     ) {
         self.emit(ModelStreamEvent::tool_finished(
+            &self.request_id,
             &self.translator,
             call_id,
             name,
@@ -1088,7 +1115,11 @@ impl Drop for ActiveTurnGuard<'_> {
     }
 }
 
-async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnView, UiError> {
+async fn run_input(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    input: TurnInput,
+) -> Result<TurnView, UiError> {
     if !state.provider().is_ready() {
         return Err(UiError {
             code: "setup_required".to_owned(),
@@ -1109,8 +1140,9 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
     };
     let host = state.host();
     let stream = TauriModelStream {
-        app: state.app_handle(),
+        window,
         translator: state.translator.clone(),
+        request_id: request_id.to_string(),
     };
     let outcome = host
         .run_turn_streaming(&state.scope(), request_id, input, &cancellation, &stream)
@@ -2268,11 +2300,21 @@ mod tests {
         assert_eq!(bounded_text("hello", 10), ("hello".to_owned(), false));
         assert_eq!(bounded_text("a你b", 4), ("a…".to_owned(), true));
         let translator = Translator::default();
-        let started =
-            serde_json::to_value(ModelStreamEvent::tool_started("call_1", "run_script")).unwrap();
+        let reset = serde_json::to_value(ModelStreamEvent::reset("req-1")).unwrap();
+        assert_eq!(
+            reset,
+            serde_json::json!({"request_id": "req-1", "kind": "reset"})
+        );
+        let started = serde_json::to_value(ModelStreamEvent::tool_started(
+            "req-1",
+            "call_1",
+            "run_script",
+        ))
+        .unwrap();
         assert_eq!(
             started,
             serde_json::json!({
+                "request_id": "req-1",
                 "kind": "tool_started",
                 "call_id": "call_1",
                 "name": "run_script",
@@ -2283,6 +2325,7 @@ mod tests {
         assert!(started.get("arguments").is_none());
 
         let finished = serde_json::to_value(ModelStreamEvent::tool_finished(
+            "req-1",
             &translator,
             "call_1",
             "write_file",
@@ -2293,6 +2336,7 @@ mod tests {
         assert_eq!(
             finished,
             serde_json::json!({
+                "request_id": "req-1",
                 "kind": "tool_finished",
                 "call_id": "call_1",
                 "name": "write_file",
@@ -2306,6 +2350,7 @@ mod tests {
         assert!(finished.get("value").is_none());
 
         let cancelled = serde_json::to_value(ModelStreamEvent::tool_finished(
+            "req-1",
             &translator,
             "call_2",
             "run_script",

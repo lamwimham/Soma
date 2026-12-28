@@ -526,6 +526,22 @@ export function createLiveProcess(options = {}) {
     replaceRow(current.row, row);
   };
 
+  const addProcessText = (text) => {
+    const value = typeof text === 'string' ? text : '';
+    if (!value.trim()) return;
+    const row = make(
+      doc,
+      'div',
+      'turn-process-text turn-process-part answer-text markdown-body',
+    );
+    updateMarkdown(row, value, {
+      document: doc,
+      labels: ctx.markdownLabels,
+      streaming: false,
+    });
+    root.appendChild(row);
+  };
+
   const finishTool = (payload) => {
     const event = payload && typeof payload === 'object' ? payload : {};
     const callId = typeof event.call_id === 'string' ? event.call_id : '';
@@ -574,6 +590,10 @@ export function createLiveProcess(options = {}) {
     beginRound() {
       finalizeReasoning();
     },
+    endReasoning() {
+      finalizeReasoning();
+    },
+    addProcessText,
     reasoningDelta(delta) {
       const text = typeof delta === 'string' ? delta : '';
       if (!text) return;
@@ -593,6 +613,7 @@ export function createLiveProcess(options = {}) {
     toolStarted(callId, name) {
       const id = typeof callId === 'string' ? callId : '';
       if (!id) return;
+      finalizeReasoning();
       const existing = toolEntries.get(id) || null;
       const tool = {
         callId: id,

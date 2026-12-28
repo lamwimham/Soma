@@ -667,6 +667,11 @@ check('streams live reasoning and tool lifecycle rows in place', () => {
   assert.equal(root.querySelectorAll('.tool-row').length, 0);
 
   live.toolStarted('call_1', 'run_script');
+  reasoningRows = root.querySelectorAll('.reasoning-row');
+  assert.equal(reasoningRows.length, 1);
+  assert.equal(reasoningRows[0].dataset.state, 'done');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-title').textContent, 'Thought');
+  assert.equal(reasoningRows[0].querySelector('.reasoning-preview').dataset.streaming, undefined);
   let toolRows = root.querySelectorAll('.tool-row');
   assert.equal(toolRows.length, 1);
   assert.equal(toolRows[0].dataset.state, 'running');
@@ -719,12 +724,57 @@ check('streams live reasoning and tool lifecycle rows in place', () => {
     root.children.map((node) => node.className.split(' ')[0]),
     ['reasoning-row', 'tool-row', 'reasoning-row', 'tool-row'],
   );
-  assert.equal(reasoningRows[1].dataset.state, 'running');
+  assert.equal(reasoningRows[1].dataset.state, 'done');
   assert.equal(toolRows[1].dataset.state, 'error');
   assert.equal(toolRows[1].querySelector('.tool-state-badge').textContent, 'Error');
 
   live.clear();
   assert.equal(root.children.length, 0);
+});
+
+check('keeps process text in event order and supports ending reasoning before tools', () => {
+  const document = createFakeDocument();
+  const live = conversation.createLiveProcess({
+    document,
+    labels,
+    markdownLabels,
+    actions: { openFile: () => {} },
+  });
+  const root = live.element;
+  live.reasoningDelta('Plan the edit.');
+  live.endReasoning();
+  live.addProcessText('');
+  live.addProcessText('   ');
+  live.addProcessText('Checking **files**.');
+  live.toolStarted('call_1', 'write_file');
+  live.toolFinished({
+    call_id: 'call_1',
+    name: 'write_file',
+    state: 'ok',
+    outcome: 'result',
+    summary: 'File written: notes/todo.txt',
+    duration_ms: 12,
+  });
+
+  assert.deepEqual(
+    root.children.map((node) => node.className.split(' ')[0]),
+    ['reasoning-row', 'turn-process-text', 'tool-row'],
+  );
+  const reasoning = root.querySelector('.reasoning-row');
+  assert.equal(reasoning.dataset.state, 'done');
+  const processText = root.querySelector('.turn-process-text');
+  assert.ok(processText.classList.contains('answer-text'));
+  assert.ok(processText.classList.contains('markdown-body'));
+  assert.ok(processText.textContent.includes('Checking files.'));
+  assert.ok(processText.querySelector('strong'));
+
+  live.reasoningDelta('Follow-up thought.');
+  assert.deepEqual(
+    root.children.map((node) => node.className.split(' ')[0]),
+    ['reasoning-row', 'turn-process-text', 'tool-row', 'reasoning-row'],
+    'a later reasoning segment appends after earlier process rows',
+  );
+  assert.equal(root.querySelectorAll('.reasoning-row')[1].dataset.state, 'running');
 });
 
 console.log(`\n${passed} conversation rendering checks passed`);
