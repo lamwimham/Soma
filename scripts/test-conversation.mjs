@@ -52,6 +52,29 @@ const labels = {
   outcomeError: 'Error',
   noOutput: 'No output recorded.',
   openFile: 'Open file',
+  cardTool: 'Tool',
+  cardSummary: 'Summary',
+  cardPath: 'Path',
+  cardBytes: 'Size',
+  cardBytesValue: (bytes) => `${bytes} bytes`,
+  cardScript: 'Script',
+  cardInterpreter: 'Interpreter',
+  cardExitCode: 'Exit code',
+  cardExitUnknown: 'Unknown',
+  cardStdout: 'Output',
+  cardStderr: 'Errors',
+  cardMatches: 'Matches',
+  cardMatchCount: (count) => `${count} match${count === 1 ? '' : 'es'}`,
+  cardNoMatches: 'No matches.',
+  cardSkill: 'Skill',
+  cardScope: 'Scope',
+  cardVersion: 'Version',
+  cardDescription: 'Description',
+  cardDigest: 'Digest',
+  cardInstructions: 'Instructions',
+  cardDuration: 'Duration',
+  cardTruncated: 'Truncated',
+  openResults: 'View in Results',
   formatDuration: (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)}s`),
   turnLabel: (index) => `Turn ${index}`,
   toolTitle: (name) =>
@@ -345,15 +368,17 @@ function renderTurns(messages, options = {}) {
     turnMeta: options.turnMeta || {},
   });
   const opened = [];
+  const results = [];
   conversation.renderConversation(container, turns, {
     document,
     labels,
     markdownLabels,
     actions: {
       openFile: (path) => opened.push(path),
+      openResults: (callId) => results.push(callId),
     },
   });
-  return { document, container, turns, opened };
+  return { document, container, turns, opened, results };
 }
 
 function baseMessages(extraAssistant = {}) {
@@ -502,7 +527,10 @@ check('renders a completed turn folded with visible answer and expandable proces
   firstToolToggle.click();
   assert.equal(firstToolToggle.getAttribute('aria-expanded'), 'true');
   assert.equal(firstToolDetail.hidden, false);
-  assert.ok(firstToolDetail.querySelector('pre').textContent.includes('"path": "notes/todo.txt"'));
+  const fileCard = firstToolDetail.querySelector('.tool-card-file');
+  assert.ok(fileCard);
+  assert.ok(fileCard.textContent.includes('notes/todo.txt'));
+  assert.ok(fileCard.textContent.includes('3 bytes'));
 
   reasoningToggle.click();
   assert.equal(reasoningToggle.getAttribute('aria-expanded'), 'false');
@@ -775,6 +803,178 @@ check('keeps process text in event order and supports ending reasoning before to
     'a later reasoning segment appends after earlier process rows',
   );
   assert.equal(root.querySelectorAll('.reasoning-row')[1].dataset.state, 'running');
+});
+
+check('renders specialized tool result cards with bounded safe fallbacks', () => {
+  const rendered = renderTurns([
+    {
+      message_id: 50,
+      role: 'user',
+      text: 'inspect tool cards',
+      created_at: '2026-12-28T12:00:00.000Z',
+    },
+    {
+      message_id: 51,
+      role: 'assistant',
+      blocks: [
+        { kind: 'tool_call', call_id: 'script_ok' },
+        { kind: 'tool_call', call_id: 'script_fail' },
+        { kind: 'tool_call', call_id: 'search' },
+        { kind: 'tool_call', call_id: 'skill' },
+        { kind: 'tool_call', call_id: 'file_bad' },
+        { kind: 'tool_call', call_id: 'mcp' },
+        { kind: 'tool_call', call_id: 'search_empty' },
+      ],
+      tool_calls: [
+        {
+          call_id: 'script_ok',
+          name: 'run_script',
+          outcome: 'result',
+          summary: 'Tool completed.',
+          body: JSON.stringify({
+            path: 'scripts/check.py',
+            interpreter: 'python3',
+            exit_code: 0,
+            stdout: 'all good\n',
+            stderr: '',
+          }),
+          duration_ms: 120,
+        },
+        {
+          call_id: 'script_fail',
+          name: 'run_script',
+          outcome: 'result',
+          summary: 'Tool completed.',
+          body: JSON.stringify({
+            path: 'scripts/fail.sh',
+            interpreter: '/bin/sh',
+            exit_code: 3,
+            stdout: 'x'.repeat(3000),
+            stderr: 'failed\n',
+          }),
+          duration_ms: 90,
+        },
+        {
+          call_id: 'search',
+          name: 'memory_search',
+          outcome: 'result',
+          summary: '2 memory matches',
+          body: JSON.stringify({
+            matches: [
+              { content: 'Tea is preferred.', kind: 'preference', source_ref: 'chat' },
+              { content: 'y'.repeat(600), kind: 'fact', source_ref: 'memory' },
+              ...Array.from({ length: 9 }, (_, index) => ({
+                content: `extra ${index}`,
+                kind: 'fact',
+              })),
+            ],
+          }),
+        },
+        {
+          call_id: 'skill',
+          name: 'load_skill',
+          outcome: 'result',
+          summary: 'Skill loaded: cooking',
+          body: JSON.stringify({
+            id: 'cooking',
+            name: 'Cooking',
+            description: 'Kitchen guidance',
+            version: '1.2',
+            scope: 'project',
+            content_digest: 'abc123',
+            content: 'Stir gently.\n' + 'z'.repeat(2500),
+          }),
+        },
+        {
+          call_id: 'file_bad',
+          name: 'write_file',
+          outcome: 'result',
+          summary: 'File written: notes/bad.txt',
+          body: '{"path":"notes/bad.txt","bytes":',
+        },
+        {
+          call_id: 'mcp',
+          name: 'mcp/alpha/echo',
+          outcome: 'result',
+          summary: 'Echoed text.',
+          body: '{"content":[{"type":"text","text":"hi"}]}',
+        },
+        {
+          call_id: 'search_empty',
+          name: 'memory_search',
+          outcome: 'result',
+          summary: '0 memory matches',
+          body: '{"matches":[]}',
+        },
+      ],
+      created_at: '2026-12-28T12:00:02.000Z',
+    },
+  ]);
+  const container = rendered.container;
+  const process = container.querySelector('.turn-step-process');
+  assert.equal(process.hidden, false, 'process-only turn stays expanded');
+  const rows = process.querySelectorAll('.tool-row');
+  const rowFor = (callId) => rows.find((row) => row.dataset.callId === callId);
+  const openCard = (callId) => {
+    const row = rowFor(callId);
+    row.querySelector('.tool-line').click();
+    return row.querySelector('.tool-row-detail');
+  };
+
+  const scriptOk = openCard('script_ok').querySelector('.tool-card-script');
+  assert.ok(scriptOk);
+  assert.ok(scriptOk.textContent.includes('scripts/check.py'));
+  assert.ok(scriptOk.textContent.includes('python3'));
+  assert.ok(scriptOk.textContent.includes('Exit code'));
+  assert.ok(scriptOk.querySelector('.tool-card-stdout').textContent.includes('all good'));
+  assert.ok(scriptOk.querySelector('.tool-card-stderr'), 'empty stderr still has a labeled section');
+  assert.equal(scriptOk.querySelector('.tool-card-duration').textContent, '120 ms');
+  assert.ok(!scriptOk.querySelector('.tool-card-exit').classList.contains('is-error'));
+  scriptOk.querySelector('.tool-card-stdout').textContent.includes('all good');
+
+  const scriptFail = openCard('script_fail').querySelector('.tool-card-script');
+  assert.ok(scriptFail);
+  assert.ok(scriptFail.querySelector('.tool-card-exit').classList.contains('is-error'));
+  assert.ok(scriptFail.querySelector('.tool-card-stderr').textContent.includes('failed'));
+  const stdout = scriptFail.querySelector('.tool-card-stdout').textContent;
+  assert.ok(stdout.length <= 1601, `stdout must be bounded: ${stdout.length}`);
+  assert.ok(stdout.endsWith('…'));
+  assert.ok(scriptFail.querySelector('.tool-card-truncated').textContent.includes('Truncated'));
+
+  const search = openCard('search').querySelector('.tool-card-search');
+  assert.ok(search);
+  assert.ok(search.textContent.includes('11 matches'));
+  const matches = search.querySelectorAll('.tool-card-match');
+  assert.equal(matches.length, 8, 'match list is capped');
+  assert.ok(matches[0].textContent.includes('Tea is preferred.'));
+  assert.ok(matches[0].querySelector('.tool-card-match-meta').textContent.includes('preference'));
+  const secondMatch = matches[1].querySelector('.tool-card-match-content').textContent;
+  assert.ok(secondMatch.length <= 241 && secondMatch.endsWith('…'));
+
+  const skill = openCard('skill').querySelector('.tool-card-skill');
+  assert.ok(skill);
+  assert.ok(skill.textContent.includes('cooking'));
+  assert.ok(skill.textContent.includes('Cooking'));
+  assert.ok(skill.textContent.includes('project'));
+  assert.ok(skill.textContent.includes('1.2'));
+  assert.ok(skill.textContent.includes('abc123'));
+  const instructions = skill.querySelector('.tool-card-instructions').textContent;
+  assert.ok(instructions.length <= 1601 && instructions.endsWith('…'));
+
+  const malformed = openCard('file_bad').querySelector('.tool-card-generic');
+  assert.ok(malformed, 'malformed specialized body falls back to generic details');
+  assert.ok(malformed.querySelector('pre').textContent.includes('notes/bad.txt'));
+  assert.equal(openCard('search_empty').querySelector('.tool-card-empty').textContent, 'No matches.');
+
+  const generic = openCard('mcp').querySelector('.tool-card-generic');
+  assert.ok(generic);
+  assert.ok(generic.textContent.includes('mcp/alpha/echo'));
+  assert.ok(generic.textContent.includes('Echoed text.'));
+  assert.ok(generic.querySelector('pre').textContent.includes('"text": "hi"'));
+  const resultsButton = generic.querySelector('.tool-card-open-results');
+  assert.ok(resultsButton);
+  resultsButton.click();
+  assert.deepEqual(rendered.results, ['mcp']);
 });
 
 console.log(`\n${passed} conversation rendering checks passed`);

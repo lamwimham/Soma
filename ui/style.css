@@ -541,6 +541,23 @@ body.has-messages .thread-wrap { display: block; }
 }
 .tool-row-detail-body { margin: 0; max-height: 180px; overflow: auto; color: var(--ink-2); font-family: var(--font-mono); font-size: 11px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-row-detail-empty { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 18px; }
+.tool-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.tool-card-field { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.tool-card-label { flex: none; min-width: 64px; color: var(--ink-3); font-size: 10px; line-height: 16px; letter-spacing: 0.02em; text-transform: uppercase; }
+.tool-card-value { min-width: 0; color: var(--ink); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
+.tool-card-value.tool-card-exit, .tool-card-value.tool-card-duration { font-family: var(--font-mono); font-size: 11px; }
+.tool-card-exit.is-error { color: var(--danger); font-weight: 600; }
+.tool-card-section { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tool-card-pre { margin: 0; padding: 7px 9px; max-height: 180px; overflow: auto; border: 0.5px solid var(--border-l3); border-radius: var(--radius-sm); background: #fff; color: var(--ink-2); font-family: var(--font-mono); font-size: 11px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-card-truncated { color: var(--ink-3); font-size: 10px; line-height: 14px; }
+.tool-card-matches { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tool-card-match { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border: 0.5px solid var(--border-l3); border-radius: var(--radius-sm); background: #fff; }
+.tool-card-match-content { color: var(--ink); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
+.tool-card-match-meta { color: var(--ink-3); font-family: var(--font-mono); font-size: 10px; line-height: 14px; overflow-wrap: anywhere; }
+.tool-card-empty { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 18px; }
+.tool-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool-card-action { height: 24px; padding: 0 9px; border: 1px solid var(--border-l3); border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); font-size: 11px; line-height: 16px; cursor: pointer; }
+.tool-card-action:hover { background: var(--interactive); color: var(--ink); }
 .visually-hidden {
   position: absolute !important;
   width: 1px;

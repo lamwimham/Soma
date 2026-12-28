@@ -344,6 +344,29 @@ for (const key of [
   'ui.conversation.tool.load_skill',
   'ui.conversation.tool.workspace_read',
   'ui.conversation.tool.workspace_list',
+  'ui.conversation.card_tool',
+  'ui.conversation.card_summary',
+  'ui.conversation.card_path',
+  'ui.conversation.card_bytes',
+  'ui.conversation.card_bytes_value',
+  'ui.conversation.card_script',
+  'ui.conversation.card_interpreter',
+  'ui.conversation.card_exit_code',
+  'ui.conversation.card_exit_unknown',
+  'ui.conversation.card_stdout',
+  'ui.conversation.card_stderr',
+  'ui.conversation.card_matches',
+  'ui.conversation.card_match_count',
+  'ui.conversation.card_no_matches',
+  'ui.conversation.card_skill',
+  'ui.conversation.card_scope',
+  'ui.conversation.card_version',
+  'ui.conversation.card_description',
+  'ui.conversation.card_digest',
+  'ui.conversation.card_instructions',
+  'ui.conversation.card_duration',
+  'ui.conversation.card_truncated',
+  'ui.conversation.open_results',
   'a11y.reasoning_details',
 ]) {
   assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
@@ -352,7 +375,7 @@ for (const key of [
 assert.ok(conversationModelSource.includes('export function projectConversation'), 'conversation-model.js must export the pure projection');
 assert.ok(!conversationModelSource.includes('createElement') && !conversationModelSource.includes('document.'), 'conversation-model.js must stay DOM-free');
 assert.ok(conversationSource.includes('export function renderConversation') && conversationSource.includes('export function resetConversation') && conversationSource.includes('export function revealConversationTool'), 'conversation.js must expose render/reset/reveal helpers');
-for (const marker of ['reasoning-row', 'tool-row', 'turn-process-toggle', 'aria-expanded', 'aria-controls', 'tool-line', 'dataset.callId']) {
+for (const marker of ['reasoning-row', 'tool-row', 'turn-process-toggle', 'aria-expanded', 'aria-controls', 'tool-line', 'dataset.callId', 'tool-card', 'tool-card-file', 'tool-card-script', 'tool-card-search', 'tool-card-skill', 'tool-card-generic', 'tool-card-open-results']) {
   assert.ok(conversationSource.includes(marker), `conversation.js must implement ${marker}`);
 }
 for (const forbidden of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write']) {
@@ -386,7 +409,7 @@ assert.ok(conversationSource.includes('export function createLiveProcess'), 'con
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'createLiveProcess', 'liveProcess']) {
   assert.ok(app.includes(marker), `app.js must route live event marker ${marker}`);
 }
-for (const marker of ['activeStreamId', 'flushStreamingDraftToProcess', 'endReasoning', 'addProcessText', 'request_id']) {
+for (const marker of ['activeStreamId', 'flushStreamingDraftToProcess', 'endReasoning', 'addProcessText', 'request_id', 'openResults']) {
   assert.ok(app.includes(marker), `app.js must handle ordered live process and stream scope marker ${marker}`);
 }
 assert.ok(commands.includes('request_id: String') && commands.includes('request_id: request_id.to_string()'), 'Tauri stream events must carry the turn request id');

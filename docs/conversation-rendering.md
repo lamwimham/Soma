@@ -283,8 +283,9 @@ Implemented in #198 for projected blocks; live reasoning deltas arrive with #199
 Slice 2 (#198) renders the generic disclosure row, lifecycle states, localized titles, lazy
 bounded inline body, file-open action, durations, and `.tool-line[data-call-id]` anchors. Slice 3
 (#199) feeds live `tool_started`/`tool_finished` updates into a live process strip and persists
-`duration_ms`/`state` into committed history. Slice 4 (#200) adds specialized cards and message
-actions; Activity/Results keep their existing formatting.
+`duration_ms`/`state` into committed history. Slice 4 is split into #208 (specialized result cards
+and bounded Results/Preview links) and #209 (message actions and presentation polish);
+Activity/Results keep their existing formatting.
 
 Every tool call becomes a disclosure row with a shared generic shape plus tool-specific expanded
 cards. The conversation, Activity (#193), and later Results links should share state/outcome
@@ -305,6 +306,11 @@ formatting where practical rather than reimplementing labels.
   - `memory_search` -> search card: match count and bounded literal matches.
   - `load_skill` -> read/skill card: skill id and bounded body metadata.
   - MCP and unknown tools -> generic details JSON card with tool name/summary; no raw HTML.
+  - Specialized cards mount lazily, cap text at 1600 characters and match lists at 8 entries, and
+    fall back to the generic bounded card when result JSON is missing, truncated, or malformed.
+    Literal values are inserted with DOM text APIs; `.tool-card-open-file` reuses the validated
+    workspace file-open boundary and `.tool-card-open-results` opens the Results Workbench page for
+    artifact-producing tools without reintroducing the preview modal.
   - Future terminal/workspace tools extend the same variant map (`read`, `write`, `bash`, `search`,
     `web`, `others`).
 - **Boundaries and navigation:** raw output respects the existing result body bound
@@ -377,9 +383,10 @@ compaction divider, Results/Activity, or terminal behavior.
    deltas and tool lifecycle events; persisted reasoning/blocks and tool durations with old-data
    compatibility; live process rows during the active turn; running shimmer/elapsed status,
    turn fold-on-completion, failed/stopped behavior, and scroll anchoring.
-4. **Tool cards and chrome:** specialized cards for write/script/search/skill/MCP, copy/action
-   affordances, Results/Activity cross-links, optional presentation policy modes, and polish for
-   wide tables/code and large histories.
+4. **Tool cards and chrome (split):** #208 implements specialized cards for
+   write/script/search/skill/MCP with bounded fallbacks and Results/Preview links; #209 covers
+   message copy/action affordances, optional presentation policy modes, and polish for wide
+   tables/code and large histories.
 5. **Deferred:** math/KaTeX, syntax highlighting, local image gallery/attachment resolution,
    trajectory inspector extensions, and external URL/image bridges if not yet added.
 
