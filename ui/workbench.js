@@ -5,7 +5,7 @@ export const WORKBENCH_TABS = [
   { id: 'files', kind: 'files', titleKey: 'ui.workbench.files', icon: 'folderClosed' },
   { id: 'results', kind: 'results', titleKey: 'ui.results.title', icon: 'check' },
   { id: 'activity', kind: 'activity', titleKey: 'ui.workbench.activity', icon: 'clock' },
-  { id: 'preview', kind: 'preview', titleKey: 'ui.workbench.preview', icon: 'file' },
+  { id: 'preview', kind: 'preview', titleKey: 'ui.workbench.preview', icon: 'fileFilled' },
 ];
 
 export const TAB_TITLES = Object.fromEntries(
