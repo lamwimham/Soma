@@ -7,9 +7,10 @@ files are copied inline into `ui/icons.js` and static markup in `ui/index.html`.
 ## Interface icons
 
 - **Lucide Icons v1.96.0** — ISC License — <https://lucide.dev/> — source icons used:
-  `arrow-left`, `arrow-right`, `arrow-up`, `check`, `chevron-down`, `chevron-left`, `chevron-right`,
-  `clock`, `columns-2`, `compass`, `file`, `folder-sync`, `lock`, `maximize`, `minimize`, `panel-right`,
-  `panel-right-open`, `plus`, `refresh-cw`, `sliders-horizontal`, `sprout`, `triangle-alert`, `wrench`, `x`.
+  `arrow-left`, `arrow-right`, `arrow-up`, `book-open`, `check`, `chevron-down`, `chevron-left`,
+  `chevron-right`, `clock`, `expand`, `file`, `folder-sync`, `lock`, `panel-right`, `panel-right-close`,
+  `panel-right-open`, `plus`, `refresh-cw`, `settings`, `shrink`, `split-square-horizontal`, `sprout`,
+  `triangle-alert`, `wrench`, `x`.
   Lucide's license notice also lists Feather-derived icons under the MIT License (Cole Bemis).
 - **Phosphor Icons v2.1.1** — MIT License — <https://phosphoricons.com/> — filled icons used:
   `file-fill`, `folder-fill`, `folder-open-fill`.

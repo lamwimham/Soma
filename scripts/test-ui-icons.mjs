@@ -25,6 +25,7 @@ const requiredKeys = [
   'folderOpen',
   'fullscreen',
   'guide',
+  'panelClose',
   'guideSmall',
   'plus',
   'refresh',
@@ -55,6 +56,20 @@ for (const key of requiredKeys) {
     assert.ok(markup.includes('stroke-width="2"'), `${key} must keep the Lucide 2px stroke`);
     assert.ok(!markup.includes('class="lucide'), `${key} must not carry vendor CSS classes`);
   }
+}
+
+// These controls need visibly distinct Lucide glyphs instead of old lookalikes.
+const distinctGlyphs = {
+  control: 'M9.671 4.136',
+  guide: 'M12 5v16',
+  guideSmall: 'M12 5v16',
+  split: 'M12 2v20',
+  fullscreen: 'M21 16v5h-5',
+  exitFullscreen: 'M9 19.8V15',
+  panelClose: 'm8 9 3 3-3 3',
+};
+for (const [key, marker] of Object.entries(distinctGlyphs)) {
+  assert.ok(icons[key].includes(marker), `${key} must use the distinct Lucide glyph (${marker})`);
 }
 
 assert.ok(source.includes('Lucide Icons 1.96.0') && source.includes('ISC'), 'icons.js must record Lucide version and license');
@@ -95,6 +110,8 @@ for (const svg of inlineSvgs) {
   );
 }
 assert.ok(html.includes('lucide-sprout'), 'brand and hero marks must use Lucide sprout');
+assert.ok(html.includes('lucide-settings'), 'header settings must use the distinct Lucide settings glyph');
+assert.ok(html.includes('lucide-panel-right-open'), 'header Workbench expand must use Lucide panel-right-open');
 assert.ok(html.includes('M216,72H131.31'), 'workspace folder chip must use the Phosphor folder fill');
 
 const notices = read('THIRD_PARTY_NOTICES.md');
