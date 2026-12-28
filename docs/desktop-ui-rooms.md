@@ -56,6 +56,32 @@ surface:
 
 The original Chat slice below remains the record of the MVP scope that preceded this IA revision.
 
+## Desktop IA P1: Workbench resource tabs
+
+The Workbench now extends the P0 `Guide`/`Results` pair with read-only session resources:
+
+- **Tabs:** `Guide`, `Files`, `Results`, `Activity`, and a dynamic `Preview` tab that appears after
+  opening a file. Tabs persist per session in `soma.dock.v1.<sessionId>` (including the preview
+  path); the Preview tab closes without leaving stale state.
+- **Resource addresses:** `ui/workbench.js` owns the tab/resource registry. File links use
+  `soma-resource://file/<encoded path>`, simple pages use `soma-resource://results|activity|guide`;
+  conversation tool lines open/focus Results instead of a drawer, and Control Center addresses use
+  `control://<section>` (error cards deep-link to Connections/Model where relevant).
+- **Files tree:** `workspace_list` lists workspace directories lazily with directories first,
+  relative paths and bounded entries; symlinks and path escapes are excluded. `workspace_read`
+  returns bounded UTF-8 text (128 KiB cap) or binary metadata; both read-only commands use the
+  configured workspace root, reject traversal/symlink escapes with stable workspace error codes,
+  and never mutate files or bypass policy modes. No shell/network capability is added.
+- **Preview:** shows the file path, bounded bytes and literal text (no HTML insertion); binary and
+  oversized files show stable explanatory states.
+- **Activity:** lists tool calls from committed history with outcome and time; selecting one keeps
+  the existing result preview modal.
+- **Control Center:** adds a section filter and error-card deep links; Memory/Skills/Connections
+  behavior is unchanged.
+- **Still open in #159:** two horizontal dock panes/split controls and richer file/result actions
+  (for example opening a specific result resource) remain follow-ups; Terminal (#162), Browser
+  (#163), and extension tabs (#164) require separate backend/security work.
+
 ## Scope shipped in the Chat first slice (#115 and follow-ups)
 
 ### Chat room

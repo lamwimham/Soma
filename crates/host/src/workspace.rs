@@ -25,9 +25,42 @@ pub(crate) const WRITE_FILE_ACTION: &str = "workspace.write";
 pub(crate) const WRITE_FILE_RESOURCE: &str = "workspace/file";
 
 const MAX_WRITE_FILE_BYTES: usize = 256 * 1024;
+const MAX_READ_FILE_BYTES: usize = 128 * 1024;
+const MAX_LIST_ENTRIES: usize = 200;
 const MAX_WORKSPACE_PATH_BYTES: usize = 512;
 const MAX_WORKSPACE_PATH_DEPTH: usize = 16;
 const PERMISSION_DENIED: &str = "permission_denied";
+
+/// 工作区目录项（只读、结构化，供 Workbench Files/Preview 使用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+}
+
+/// 工作区文件读取结果；二进制文件只返回大小，不返回正文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceFile {
+    pub path: String,
+    pub bytes: usize,
+    pub binary: bool,
+    pub text: Option<String>,
+}
+
+/// 只读工作区文件访问的稳定错误类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error("workspace path is invalid")]
+    InvalidPath,
+    #[error("workspace resource was not found")]
+    NotFound,
+    #[error("workspace file is too large")]
+    TooLarge,
+    #[error("workspace is unavailable")]
+    Unavailable,
+}
 
 /// 创建并规范化工作区根目录。根目录由用户配置，后续所有路径都相对它解析。
 pub(crate) fn canonical_root(path: &Path) -> Result<PathBuf, HostError> {
@@ -246,6 +279,118 @@ fn write_file(root: &Path, relative: &str, content: &str) -> Result<(), &'static
     Ok(())
 }
 
+/// 只读列出工作区目录；目录不存在、越界或包含符号链接时返回稳定错误。
+pub(crate) fn list_entries(
+    root: &Path,
+    relative: Option<&str>,
+) -> Result<Vec<WorkspaceEntry>, WorkspaceError> {
+    let parent = relative.map(str::trim).filter(|value| !value.is_empty());
+    let directory = match parent {
+        Some(path) => {
+            let (resolved, metadata) = resolve_existing(root, path)?;
+            if !metadata.is_dir() {
+                return Err(WorkspaceError::InvalidPath);
+            }
+            resolved
+        }
+        None => root.to_path_buf(),
+    };
+    let read_dir = fs::read_dir(&directory).map_err(|_| WorkspaceError::Unavailable)?;
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        if entries.len() >= MAX_LIST_ENTRIES {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let metadata = match fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let is_dir = metadata.is_dir();
+        if !is_dir && !metadata.is_file() {
+            continue;
+        }
+        let path = match parent {
+            Some(parent) => format!("{parent}/{name}"),
+            None => name.clone(),
+        };
+        entries.push(WorkspaceEntry {
+            name,
+            path,
+            is_dir,
+            size: (!is_dir).then_some(metadata.len()),
+        });
+    }
+    entries.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    Ok(entries)
+}
+
+/// 读取工作区内的 UTF-8 文本文件；二进制或超限文件返回结构化状态/错误。
+pub(crate) fn read_file(root: &Path, relative: &str) -> Result<WorkspaceFile, WorkspaceError> {
+    let (target, metadata) = resolve_existing(root, relative)?;
+    if !metadata.is_file() {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    if metadata.len() > MAX_READ_FILE_BYTES as u64 {
+        return Err(WorkspaceError::TooLarge);
+    }
+    let bytes = fs::read(&target).map_err(|_| WorkspaceError::Unavailable)?;
+    if bytes.len() > MAX_READ_FILE_BYTES {
+        return Err(WorkspaceError::TooLarge);
+    }
+    let bytes_len = bytes.len();
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(WorkspaceFile {
+            path: relative.to_owned(),
+            bytes: bytes_len,
+            binary: false,
+            text: Some(text),
+        }),
+        Err(_) => Ok(WorkspaceFile {
+            path: relative.to_owned(),
+            bytes: bytes_len,
+            binary: true,
+            text: None,
+        }),
+    }
+}
+
+fn resolve_existing(
+    root: &Path,
+    relative: &str,
+) -> Result<(PathBuf, fs::Metadata), WorkspaceError> {
+    let components = validate_relative_path(relative).map_err(|_| WorkspaceError::InvalidPath)?;
+    let mut target = root.to_path_buf();
+    for component in components {
+        target.push(component);
+        let metadata = fs::symlink_metadata(&target).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                WorkspaceError::NotFound
+            } else {
+                WorkspaceError::Unavailable
+            }
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(WorkspaceError::InvalidPath);
+        }
+    }
+    let canonical = fs::canonicalize(&target).map_err(|_| WorkspaceError::Unavailable)?;
+    if !canonical.starts_with(root) {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    let metadata = fs::metadata(&canonical).map_err(|_| WorkspaceError::Unavailable)?;
+    Ok((canonical, metadata))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +482,94 @@ mod tests {
             Err(INVALID_ARGUMENTS)
         );
         assert!(!outside.root.join("escaped.txt").exists());
+    }
+
+    #[test]
+    fn lists_directories_first_and_reads_bounded_text() {
+        let workspace = TempWorkspace::new("read");
+        fs::create_dir_all(workspace.root.join("notes/archive")).unwrap();
+        fs::write(workspace.root.join("z.txt"), "zeta").unwrap();
+        fs::write(workspace.root.join("notes/readme.md"), "# Notes").unwrap();
+
+        let root_entries = list_entries(&workspace.root, None).unwrap();
+        assert_eq!(root_entries[0].name, "notes");
+        assert!(root_entries[0].is_dir);
+        assert_eq!(root_entries[0].path, "notes");
+        assert_eq!(root_entries[1].name, "z.txt");
+        assert_eq!(root_entries[1].size, Some(4));
+
+        let nested = list_entries(&workspace.root, Some("notes")).unwrap();
+        assert_eq!(nested[0].path, "notes/archive");
+        assert_eq!(nested[1].path, "notes/readme.md");
+
+        let file = read_file(&workspace.root, "notes/readme.md").unwrap();
+        assert_eq!(file.path, "notes/readme.md");
+        assert!(!file.binary);
+        assert_eq!(file.text.as_deref(), Some("# Notes"));
+        assert_eq!(file.bytes, 7);
+    }
+
+    #[test]
+    fn rejects_unsafe_missing_directories_and_oversized_reads() {
+        let workspace = TempWorkspace::new("read-reject");
+        fs::create_dir_all(workspace.root.join("dir")).unwrap();
+        fs::write(
+            workspace.root.join("big.txt"),
+            vec![b'a'; MAX_READ_FILE_BYTES + 1],
+        )
+        .unwrap();
+        fs::write(workspace.root.join("binary.bin"), [0xff, 0xfe, 0x00]).unwrap();
+
+        for path in ["../outside", "/etc/passwd", "dir/../../x", "", "dir/"] {
+            assert_eq!(
+                read_file(&workspace.root, path),
+                Err(WorkspaceError::InvalidPath),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            read_file(&workspace.root, "missing.txt"),
+            Err(WorkspaceError::NotFound)
+        );
+        assert_eq!(
+            read_file(&workspace.root, "dir"),
+            Err(WorkspaceError::InvalidPath)
+        );
+        assert_eq!(
+            read_file(&workspace.root, "big.txt"),
+            Err(WorkspaceError::TooLarge)
+        );
+        let binary = read_file(&workspace.root, "binary.bin").unwrap();
+        assert!(binary.binary);
+        assert_eq!(binary.text, None);
+        assert_eq!(binary.bytes, 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_and_list_skip_or_reject_symlinks() {
+        let workspace = TempWorkspace::new("read-symlink");
+        let outside = TempWorkspace::new("read-outside");
+        fs::write(outside.root.join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(&outside.root, workspace.root.join("link")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.root.join("secret.txt"),
+            workspace.root.join("secret-link.txt"),
+        )
+        .unwrap();
+
+        assert_eq!(
+            read_file(&workspace.root, "link/secret.txt"),
+            Err(WorkspaceError::InvalidPath)
+        );
+        assert_eq!(
+            read_file(&workspace.root, "secret-link.txt"),
+            Err(WorkspaceError::InvalidPath)
+        );
+        assert_eq!(
+            list_entries(&workspace.root, Some("link")),
+            Err(WorkspaceError::InvalidPath)
+        );
+        assert!(list_entries(&workspace.root, None).unwrap().is_empty());
     }
 }

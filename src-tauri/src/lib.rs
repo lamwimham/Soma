@@ -22,6 +22,8 @@ pub fn run() {
             commands::retry_turn,
             commands::cancel_turn,
             commands::history,
+            commands::workspace_list,
+            commands::workspace_read,
             commands::memory_search,
             commands::memory_capture,
             commands::memory_inspect,

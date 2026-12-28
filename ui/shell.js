@@ -3,7 +3,7 @@
 const LAYOUT_KEY = 'soma.layout.v1';
 const DOCK_PREFIX = 'soma.dock.v1.';
 const CONTROL_KEY = 'soma.control.v1';
-const TABS = new Set(['guide', 'results']);
+const TABS = new Set(['guide', 'files', 'results', 'activity', 'preview']);
 const SECTIONS = new Set(['memory', 'skills', 'connections', 'model', 'permissions', 'diagnostics']);
 
 function readJson(key, fallback) {
@@ -36,10 +36,15 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
   const railCollapseBtn = document.getElementById('railCollapseBtn');
   const railOpenBtn = document.getElementById('railOpenBtn');
   const guideOpenResults = document.getElementById('guideOpenResults');
+  const previewTab = document.getElementById('workbenchTabPreview');
+  const previewTabClose = document.getElementById('previewTabClose');
   const tabButtons = Array.from(document.querySelectorAll('[data-workbench-tab]'));
   const tabPanels = {
     guide: document.getElementById('workbenchGuide'),
+    files: document.getElementById('workbenchFiles'),
     results: document.getElementById('workbenchResults'),
+    activity: document.getElementById('workbenchActivity'),
+    preview: document.getElementById('workbenchPreview'),
   };
   const sectionButtons = Array.from(document.querySelectorAll('[data-control-section]'));
   const sectionPanes = Array.from(document.querySelectorAll('[data-control-pane]'));
@@ -48,6 +53,7 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
     railCollapsed: false,
     workbenchOpen: false,
     workbenchTab: 'guide',
+    previewPath: null,
     controlOpen: false,
     controlSection: 'memory',
     sessionId: null,
@@ -67,6 +73,11 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
     if (workbenchBtn) {
       workbenchBtn.classList.toggle('active', state.workbenchOpen);
       workbenchBtn.setAttribute('aria-expanded', state.workbenchOpen ? 'true' : 'false');
+    }
+    const hasPreview = typeof state.previewPath === 'string' && state.previewPath.length > 0;
+    if (previewTab) previewTab.hidden = !hasPreview;
+    if (state.workbenchTab === 'preview' && !hasPreview) {
+      state.workbenchTab = 'guide';
     }
     tabButtons.forEach((button) => {
       const selected = button.dataset.workbenchTab === state.workbenchTab;
@@ -105,6 +116,7 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
       writeJson(`${DOCK_PREFIX}${state.sessionId}`, {
         open: state.workbenchOpen,
         tab: state.workbenchTab,
+        previewPath: state.previewPath,
       });
     }
   }
@@ -118,6 +130,7 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
     state.railCollapsed = layout.railCollapsed === true;
     state.workbenchOpen = layout.workbenchOpen === true;
     state.workbenchTab = TABS.has(layout.workbenchTab) ? layout.workbenchTab : 'guide';
+    if (state.workbenchTab === 'preview') state.workbenchTab = 'guide';
     const control = readJson(CONTROL_KEY, {});
     state.controlSection = SECTIONS.has(control.section) ? control.section : 'memory';
     applyRail();
@@ -129,37 +142,73 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
     state.sessionId = sessionId || null;
     state.workbenchOpen = false;
     state.workbenchTab = 'guide';
+    state.previewPath = null;
     if (state.sessionId) {
       const dock = readJson(`${DOCK_PREFIX}${state.sessionId}`, null);
       if (dock) {
         state.workbenchOpen = dock.open === true;
         state.workbenchTab = TABS.has(dock.tab) ? dock.tab : 'guide';
+        state.previewPath =
+          typeof dock.previewPath === 'string' && dock.previewPath.length > 0
+            ? dock.previewPath
+            : null;
       }
     }
     applyWorkbench();
+    if (typeof onWorkbenchTab === 'function') {
+      onWorkbenchTab(state.workbenchTab, state.workbenchOpen, state.previewPath);
+    }
+  }
+
+  function notifyWorkbench() {
+    if (typeof onWorkbenchTab === 'function') {
+      onWorkbenchTab(state.workbenchTab, state.workbenchOpen, state.previewPath);
+    }
   }
 
   function setWorkbenchTab(tab) {
     if (!TABS.has(tab)) return;
+    if (tab === 'preview' && !state.previewPath) return;
     state.workbenchTab = tab;
     applyWorkbench();
     persistLayout();
-    if (typeof onWorkbenchTab === 'function') onWorkbenchTab(tab, state.workbenchOpen);
+    notifyWorkbench();
   }
 
   function openWorkbench(tab) {
-    if (tab && TABS.has(tab)) state.workbenchTab = tab;
+    if (tab && TABS.has(tab) && (tab !== 'preview' || state.previewPath)) {
+      state.workbenchTab = tab;
+    }
     state.workbenchOpen = true;
     applyWorkbench();
     persistLayout();
-    if (typeof onWorkbenchTab === 'function') onWorkbenchTab(state.workbenchTab, true);
+    notifyWorkbench();
   }
 
   function closeWorkbench() {
     state.workbenchOpen = false;
     applyWorkbench();
     persistLayout();
-    if (typeof onWorkbenchTab === 'function') onWorkbenchTab(state.workbenchTab, false);
+    notifyWorkbench();
+  }
+
+  function openPreview(path) {
+    if (typeof path !== 'string' || !path) return;
+    state.previewPath = path;
+    state.workbenchTab = 'preview';
+    state.workbenchOpen = true;
+    applyWorkbench();
+    persistLayout();
+    notifyWorkbench();
+  }
+
+  function closePreview() {
+    if (!state.previewPath) return;
+    state.previewPath = null;
+    if (state.workbenchTab === 'preview') state.workbenchTab = 'guide';
+    applyWorkbench();
+    persistLayout();
+    notifyWorkbench();
   }
 
   function toggleWorkbench() {
@@ -215,6 +264,7 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
     loadLayout();
     if (workbenchBtn) workbenchBtn.addEventListener('click', toggleWorkbench);
     if (workbenchClose) workbenchClose.addEventListener('click', closeWorkbench);
+    if (previewTabClose) previewTabClose.addEventListener('click', closePreview);
     if (guideOpenResults) guideOpenResults.addEventListener('click', () => setWorkbenchTab('results'));
     tabButtons.forEach((button) => {
       button.addEventListener('click', () => setWorkbenchTab(button.dataset.workbenchTab));
@@ -249,6 +299,8 @@ export function createShell({ text, onWorkbenchTab, onControlSection }) {
     closeWorkbench,
     toggleWorkbench,
     setWorkbenchTab,
+    openPreview,
+    closePreview,
     openControl,
     closeControl,
     setControlSection,

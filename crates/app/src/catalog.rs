@@ -659,6 +659,26 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("a11y.workbench_tabs", "Workbench tabs"),
     ("a11y.rail_expand", "Show tools"),
     ("a11y.rail_collapse", "Hide tools"),
+    ("ui.workbench.files", "Files"),
+    ("ui.workbench.activity", "Activity"),
+    ("ui.workbench.preview", "Preview"),
+    ("ui.workbench.files_refresh", "Refresh"),
+    ("ui.workbench.files_empty", "This folder is empty."),
+    ("ui.workbench.preview_empty", "Choose a file to preview it here."),
+    (
+        "ui.workbench.preview_binary",
+        "Binary file ({bytes} bytes). Preview is not available.",
+    ),
+    ("ui.workbench.preview_meta", "{bytes} bytes"),
+    ("ui.workbench.preview_path", "Path"),
+    ("ui.workbench.activity_empty", "No activity yet."),
+    ("ui.workbench.activity_tool", "{name} · {outcome}"),
+    ("error.workspace_invalid_path", "That workspace path is not allowed."),
+    ("error.workspace_not_found", "The file or folder was not found."),
+    ("error.workspace_too_large", "The file is too large to preview."),
+    ("error.workspace_unavailable", "The workspace is unavailable."),
+    ("ui.control.filter", "Filter settings"),
+    ("ui.error.open_settings", "Open settings"),
 ];
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ mod scripts;
 mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
+pub use workspace::{WorkspaceEntry, WorkspaceError, WorkspaceFile};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,6 +103,8 @@ pub enum HostError {
     InvalidConfig,
     #[error(transparent)]
     Mcp(#[from] McpError),
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
     #[error("the action was denied by policy or approval")]
     Denied,
 }
@@ -913,6 +916,28 @@ impl DesktopHost {
             .mcp
             .read_remote_skill_file(server_id, name, path)
             .await?)
+    }
+
+    /// 只读列出工作区目录；未配置工作区或路径越界时返回稳定错误。
+    pub fn workspace_list(&self, relative: Option<&str>) -> Result<Vec<WorkspaceEntry>, HostError> {
+        let root = self
+            .config
+            .workspace_root
+            .as_ref()
+            .ok_or(HostError::InvalidConfig)?;
+        let root = workspace::canonical_root(root)?;
+        Ok(workspace::list_entries(&root, relative)?)
+    }
+
+    /// 只读读取工作区内的文本文件（上限 128 KiB，二进制返回元数据）。
+    pub fn workspace_read(&self, relative: &str) -> Result<WorkspaceFile, HostError> {
+        let root = self
+            .config
+            .workspace_root
+            .as_ref()
+            .ok_or(HostError::InvalidConfig)?;
+        let root = workspace::canonical_root(root)?;
+        Ok(workspace::read_file(&root, relative)?)
     }
 
     pub async fn history(
