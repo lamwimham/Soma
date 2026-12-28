@@ -11,6 +11,8 @@ pub struct ModelContext {
     pub agent_did: AgentDid,
     pub device_id: DeviceId,
     pub task_id: TaskId,
+    /// 本次模型调用的响应字节预算；适配器必须在读取和累积阶段执行该上限。
+    pub max_response_bytes: usize,
 }
 
 /// 一次模型调用的输入。
@@ -193,6 +195,8 @@ pub enum ModelProviderError {
     UnsupportedCapability,
     #[error("model context window is exhausted")]
     ContextOverflow,
+    #[error("model response exceeded the configured byte budget")]
+    ResponseTooLarge,
 }
 
 /// 接收模型文本与工具生命周期实时事件的观察者。
@@ -232,6 +236,7 @@ pub trait ModelProvider: Send + Sync {
     ) -> Result<ModelResponse, ModelProviderError>;
 
     /// 可选的流式生成。默认实现只在完整响应返回后交付一次文本，保持旧适配器兼容。
+    /// 返回增量前先校验响应字节预算，超限时不得向观察者发送任何增量。
     async fn generate_stream(
         &self,
         context: &ModelContext,
@@ -239,6 +244,12 @@ pub trait ModelProvider: Send + Sync {
         observer: &dyn ModelStreamObserver,
     ) -> Result<ModelResponse, ModelProviderError> {
         let response = self.generate(context, request).await?;
+        let exceeds_budget = serde_json::to_vec(&response)
+            .map(|encoded| encoded.len() > context.max_response_bytes)
+            .unwrap_or(true);
+        if exceeds_budget {
+            return Err(ModelProviderError::ResponseTooLarge);
+        }
         if !response.reasoning.is_empty() {
             observer.on_reasoning_delta(&response.reasoning);
         }

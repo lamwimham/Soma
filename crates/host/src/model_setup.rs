@@ -381,6 +381,7 @@ mod tests {
             agent_did: AgentDid::try_from("did:web:agent.example".to_owned()).unwrap(),
             device_id: DeviceId::from(Uuid::from_u128(2)),
             task_id: TaskId::from(Uuid::from_u128(3)),
+            max_response_bytes: 32 * 1024,
         }
     }
 

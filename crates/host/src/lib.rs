@@ -1725,7 +1725,7 @@ impl ModelTransport for HostModelTransport {
     async fn send_stream(
         &self,
         body: Vec<u8>,
-        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
     ) -> Result<(), ModelTransportError> {
         let (action, evaluation, grant) = self.prepare_authorized(body).await?;
         let events = AuditEvents {

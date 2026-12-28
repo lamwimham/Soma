@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_core::credentials::{
@@ -59,6 +60,7 @@ pub trait CredentialTransport: Send + Sync {
     /// 流式发送；仅成功响应通过回调交付原始字节。
     ///
     /// 返回的响应在成功时 body 为空；失败时可携带未脱敏的错误正文，由凭据边界脱敏后再分类。
+    /// 回调返回 `true` 表示继续读取，返回 `false` 表示停止读取并丢弃后续响应字节。
     /// 默认实现退化为一次完整响应；适配器可在成功响应上逐块交付。回调只应收到
     /// 已由凭据边界脱敏后的数据。
     async fn send_stream(
@@ -66,11 +68,11 @@ pub trait CredentialTransport: Send + Sync {
         destination: &HttpsEndpoint,
         body: &[u8],
         authorization: &[u8],
-        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
     ) -> Result<CredentialTransportResponse, ()> {
         let response = self.send_once(destination, body, authorization).await?;
         if (200..=299).contains(&response.status) {
-            on_chunk(&response.body);
+            let _ = on_chunk(&response.body);
         }
         Ok(response)
     }
@@ -195,12 +197,13 @@ impl CredentialProxy for HostCredentialBoundary {
         action: &PreparedAction,
         policy: &PolicyEvaluation,
         credential: &CredentialReference,
-        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
     ) -> Result<CredentialResponse, CredentialError> {
         let outbound = self
             .prepare_authorized(grants, grant, action, policy, credential)
             .await?;
         let redactor = Mutex::new(StreamRedactor::new(&outbound.secret));
+        let stopped = AtomicBool::new(false);
         let response = self
             .transport
             .send_stream(
@@ -208,10 +211,17 @@ impl CredentialProxy for HostCredentialBoundary {
                 &outbound.body,
                 outbound.authorization.as_slice(),
                 &|chunk| {
+                    if stopped.load(Ordering::Relaxed) {
+                        return false;
+                    }
                     let mut redactor = redactor
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    redactor.push(chunk, on_chunk);
+                    let keep_going = redactor.push(chunk, on_chunk);
+                    if !keep_going {
+                        stopped.store(true, Ordering::Relaxed);
+                    }
+                    keep_going
                 },
             )
             .await
@@ -220,10 +230,12 @@ impl CredentialProxy for HostCredentialBoundary {
             return Err(CredentialError::RedirectDenied);
         }
         if (200..=299).contains(&response.status) {
-            redactor
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .finish(on_chunk);
+            if !stopped.load(Ordering::Relaxed) {
+                redactor
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .finish(on_chunk);
+            }
             return Ok(CredentialResponse::from_outbound(
                 response.status,
                 Vec::new(),
@@ -253,10 +265,13 @@ impl StreamRedactor {
         }
     }
 
-    fn push(&mut self, chunk: &[u8], on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync)) {
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
+    ) -> bool {
         if self.pattern.is_empty() {
-            on_chunk(chunk);
-            return;
+            return on_chunk(chunk);
         }
         self.pending.extend_from_slice(chunk);
         while let Some(offset) = self
@@ -264,25 +279,32 @@ impl StreamRedactor {
             .windows(self.pattern.len())
             .position(|candidate| candidate == self.pattern.as_slice())
         {
-            if offset > 0 {
-                on_chunk(&self.pending[..offset]);
+            if offset > 0 && !on_chunk(&self.pending[..offset]) {
+                return false;
             }
-            on_chunk(b"[REDACTED]");
+            if !on_chunk(b"[REDACTED]") {
+                return false;
+            }
             self.pending.drain(..offset + self.pattern.len());
         }
         let keep = self.pattern.len().saturating_sub(1);
         if self.pending.len() > keep {
             let emit_len = self.pending.len() - keep;
-            on_chunk(&self.pending[..emit_len]);
+            if !on_chunk(&self.pending[..emit_len]) {
+                return false;
+            }
             self.pending.drain(..emit_len);
         }
+        true
     }
 
-    fn finish(&mut self, on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync)) {
+    fn finish(&mut self, on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync)) -> bool {
         if !self.pending.is_empty() {
-            on_chunk(&self.pending);
+            let keep_going = on_chunk(&self.pending);
             self.pending.clear();
+            return keep_going;
         }
+        true
     }
 }
 
@@ -625,7 +647,7 @@ mod tests {
             destination: &HttpsEndpoint,
             body: &[u8],
             authorization: &[u8],
-            on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+            on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
         ) -> Result<CredentialTransportResponse, ()> {
             self.0.calls.fetch_add(1, Ordering::Relaxed);
             self.0.requests.lock().unwrap().push(RecordedRequest {
@@ -639,12 +661,14 @@ mod tests {
                 match chunks {
                     Some(chunks) => {
                         for chunk in chunks {
-                            on_chunk(&chunk);
+                            if !on_chunk(&chunk) {
+                                break;
+                            }
                         }
                     }
                     None => {
                         let body = self.0.response_body.lock().unwrap().clone();
-                        on_chunk(&body);
+                        let _ = on_chunk(&body);
                     }
                 }
                 return Ok(CredentialTransportResponse::new(status, Vec::new()));
@@ -888,7 +912,10 @@ mod tests {
                 &action,
                 &policy,
                 &reference,
-                &|chunk| sink.lock().unwrap().push(chunk.to_vec()),
+                &|chunk| {
+                    sink.lock().unwrap().push(chunk.to_vec());
+                    true
+                },
             )
             .await
             .unwrap();
@@ -906,6 +933,50 @@ mod tests {
             .body
             .windows(SENTINEL.len())
             .any(|candidate| candidate == SENTINEL));
+    }
+
+    #[tokio::test]
+    async fn stopping_authorized_stream_discards_pending_tail_and_later_chunks() {
+        let system = TestSystem::new();
+        let destination = "https://api.example.test/v1/generate";
+        let reference = system.store_credential(system.scope(destination));
+        let action = system.action(&reference, destination, &agent_did());
+        let policy = system.policy(&action, false);
+        let grant = system.issue_grant(&action, &policy).await;
+        let first = vec![b'a'; 200];
+        let second = vec![b'b'; 200];
+        let third = vec![b'c'; 200];
+        system.transport.set_response(200, Vec::new());
+        system
+            .transport
+            .set_stream_chunks(vec![first.clone(), second, third]);
+        let chunks = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::clone(&chunks);
+        let count = Arc::clone(&calls);
+
+        let status = system
+            .boundary
+            .execute_authorized_stream(
+                &system.grants,
+                grant,
+                &action,
+                &policy,
+                &reference,
+                &|chunk| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    sink.lock().unwrap().push(chunk.to_vec());
+                    false
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(status.status(), 200);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let delivered = chunks.lock().unwrap().concat();
+        assert_eq!(delivered.len(), first.len() - (SENTINEL.len() - 1));
+        assert!(delivered.iter().all(|byte| *byte == b'a'));
     }
 
     #[tokio::test]
@@ -1364,7 +1435,7 @@ impl CredentialTransport for ReqwestCredentialTransport {
         destination: &HttpsEndpoint,
         body: &[u8],
         authorization: &[u8],
-        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
     ) -> Result<CredentialTransportResponse, ()> {
         let authorization = std::str::from_utf8(authorization).map_err(|_| ())?;
         let mut response = self
@@ -1383,7 +1454,9 @@ impl CredentialTransport for ReqwestCredentialTransport {
             return Ok(CredentialTransportResponse::new(status, body));
         }
         while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-            on_chunk(&chunk);
+            if !on_chunk(&chunk) {
+                break;
+            }
         }
         Ok(CredentialTransportResponse::new(status, Vec::new()))
     }

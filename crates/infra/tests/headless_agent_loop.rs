@@ -33,6 +33,7 @@ use agent_core::security::{
 };
 use agent_core::skill::{SkillMetadata, SkillScope};
 use agent_infra::local::SqliteAgentStore;
+use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
@@ -861,6 +862,85 @@ async fn streaming_observer_sees_a_reset_for_each_model_round() {
         ]
     );
     assert!(observer.tool_durations()[0].is_some());
+}
+
+#[derive(Clone)]
+struct BudgetChunkTransport {
+    chunks: Arc<Vec<Vec<u8>>>,
+    delivered: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl ModelTransport for BudgetChunkTransport {
+    async fn send(&self, _body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError> {
+        Err(ModelTransportError::Unavailable)
+    }
+
+    async fn send_stream(
+        &self,
+        _body: Vec<u8>,
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
+    ) -> Result<(), ModelTransportError> {
+        for chunk in self.chunks.iter() {
+            self.delivered.fetch_add(1, Ordering::SeqCst);
+            if !on_chunk(chunk) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn streaming_response_budget_stops_transport_and_observer_early() {
+    let db = Database::new();
+    let store = db.open();
+    let event =
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"0123456789\"},\"finish_reason\":null}]}\n\n";
+    let mut chunks = vec![event.to_vec(); 12];
+    chunks.push(b"data: [DONE]\n\n".to_vec());
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let provider = ChatCompletionsProvider::new(
+        BudgetChunkTransport {
+            chunks: Arc::new(chunks),
+            delivered: Arc::clone(&delivered),
+        },
+        "test-model",
+    );
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let observer = RecordingStreamObserver::default();
+    let config = AgentLoopConfig {
+        max_response_bytes: 16,
+        ..default_config()
+    };
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config)
+        .with_model_stream(&observer);
+    let scope = new_scope();
+    let result = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Say hi".into()),
+        "",
+    )
+    .await;
+
+    assert!(matches!(result, Err(AgentLoopError::ResponseLimit)));
+    assert_eq!(
+        delivered.load(Ordering::SeqCst),
+        2,
+        "transport must stop after the chunk that exceeds the budget"
+    );
+    assert_eq!(
+        observer.events.lock().unwrap().clone(),
+        vec!["round".to_owned(), "delta:0123456789".to_owned()],
+        "deltas beyond the budget must not reach the observer"
+    );
+    assert_eq!(
+        store.latest_execution(&scope).await.unwrap().state,
+        ExecutionState::Stopped(ExecutionStop::Failed)
+    );
 }
 
 #[tokio::test]

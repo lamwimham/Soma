@@ -161,13 +161,14 @@ fn validate_response(response: &ModelResponse) -> Result<(), ModelProviderError>
 #[cfg(test)]
 mod provider_contract {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     use super::generate_reply;
     use agent_core::identity::AgentDid;
     use agent_core::model::{
         ModelContext, ModelMessage, ModelProvider, ModelProviderError, ModelRequest,
         ModelRequestIssue, ModelResponse, ModelResponseIssue, ModelRole, ModelStopReason,
-        ModelToolCall, ModelToolDefinition,
+        ModelStreamObserver, ModelToolCall, ModelToolDefinition,
     };
     use async_trait::async_trait;
     use serde_json::{json, Value};
@@ -240,6 +241,7 @@ mod provider_contract {
             agent_did: AgentDid::try_from("did:web:agent.example".to_owned()).unwrap(),
             device_id: serde_json::from_str(r#""01890f15-a00f-7d14-8259-b40d66bf9513""#).unwrap(),
             task_id: serde_json::from_str(r#""01890f15-a00f-7d14-8259-b40d66bf9514""#).unwrap(),
+            max_response_bytes: 32 * 1024,
         }
     }
 
@@ -689,6 +691,10 @@ mod provider_contract {
                 ModelProviderError::UnsupportedCapability,
                 r#"{"code":"unsupported_capability"}"#,
             ),
+            (
+                ModelProviderError::ResponseTooLarge,
+                r#"{"code":"response_too_large"}"#,
+            ),
         ] {
             assert_eq!(serde_json::to_string(&error).unwrap(), expected);
             assert_eq!(
@@ -709,5 +715,49 @@ mod provider_contract {
             .await
             .unwrap();
         assert_eq!(response, text_response("Welcome"));
+    }
+
+    struct LargeProvider;
+
+    #[async_trait]
+    impl ModelProvider for LargeProvider {
+        async fn generate(
+            &self,
+            _context: &ModelContext,
+            _request: &ModelRequest,
+        ) -> Result<ModelResponse, ModelProviderError> {
+            Ok(text_response(&"x".repeat(64)))
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        deltas: Mutex<Vec<String>>,
+        reasoning: Mutex<Vec<String>>,
+    }
+
+    impl ModelStreamObserver for RecordingObserver {
+        fn on_reasoning_delta(&self, delta: &str) {
+            self.reasoning.lock().unwrap().push(delta.to_owned());
+        }
+
+        fn on_text_delta(&self, delta: &str) {
+            self.deltas.lock().unwrap().push(delta.to_owned());
+        }
+    }
+
+    #[tokio::test]
+    async fn default_generate_stream_enforces_budget_before_emitting_deltas() {
+        let observer = RecordingObserver::default();
+        let context = ModelContext {
+            max_response_bytes: 16,
+            ..context_fixture()
+        };
+        let result = LargeProvider
+            .generate_stream(&context, &request_fixture(), &observer)
+            .await;
+        assert_eq!(result, Err(ModelProviderError::ResponseTooLarge));
+        assert!(observer.deltas.lock().unwrap().is_empty());
+        assert!(observer.reasoning.lock().unwrap().is_empty());
     }
 }
