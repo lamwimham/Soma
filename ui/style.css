@@ -288,6 +288,7 @@ body.has-messages .thread-wrap { display: block; }
   cursor: pointer;
 }
 .tool-line:hover { background: var(--interactive); color: var(--ink); }
+.tool-line.is-located { background: var(--blue-soft); color: var(--blue); }
 .tool-check { width: 16px; height: 16px; display: inline-grid; place-items: center; border-radius: 50%; background: var(--interactive); color: var(--ink-2); flex: none; }
 .tool-check svg { width: 11px; height: 11px; }
 .tool-line.error .tool-check { background: var(--danger-bg); color: var(--danger); }
@@ -627,9 +628,8 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .artifact:hover { background: var(--interactive); }
 .artifact-icon { width: 32px; height: 32px; border-radius: var(--radius-md); display: grid; place-items: center; flex: none; background: var(--blue-soft); color: var(--blue); }
 .artifact-icon svg { width: 16px; height: 16px; }
-.artifact-icon.error { background: var(--danger-bg); color: var(--danger); }
 .artifact-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
-.artifact-kind { font-size: 11px; line-height: 16px; color: var(--ink-3); }
+.artifact-kind { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--blue-soft); color: var(--blue); font-size: 10px; line-height: 18px; font-weight: 500; }
 .artifact-info strong { font-size: 13px; font-weight: 500; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .artifact-meta { font-size: 11px; line-height: 16px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .artifact-arrow { flex: none; display: inline-flex; color: var(--caption); }
@@ -656,7 +656,7 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .activity-steps::before { content: ""; position: absolute; left: 19px; top: 10px; bottom: 10px; width: 1px; background: var(--border-l3); }
 .activity-step { position: relative; }
 .activity-item { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 8px 8px 8px 6px; border: 0; border-radius: var(--radius-md); background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.activity-item:hover { background: var(--interactive); }
+.activity-item:hover, .activity-item[aria-expanded="true"] { background: var(--interactive); }
 .activity-step-marker { position: relative; z-index: 1; flex: none; display: grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--border-l4); border-radius: 50%; background: var(--bg-base); font-size: 10px; line-height: 1; color: var(--ink-2); }
 .activity-item-body { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
 .activity-item-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -664,6 +664,16 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .activity-duration { flex: none; font-size: 10px; line-height: 16px; color: var(--ink-3); }
 .activity-item-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--ink); }
 .activity-item-meta { font-family: var(--font-mono); font-size: 10px; line-height: 16px; color: var(--ink-3); }
+.activity-chevron { flex: none; align-self: center; display: inline-flex; color: var(--caption); transition: transform 0.15s ease; }
+.activity-chevron svg { width: 14px; height: 14px; }
+.activity-item[aria-expanded="true"] .activity-chevron { transform: rotate(180deg); }
+.activity-detail { display: flex; flex-direction: column; gap: 8px; margin: 0 8px 8px 36px; padding: 8px 10px; border: 0.5px solid var(--border-l3); border-radius: var(--radius-md); background: rgb(249, 250, 251); }
+.activity-detail[hidden] { display: none; }
+.activity-detail-body { margin: 0; max-height: 180px; overflow: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: #fff; color: var(--ink-2); font-family: var(--font-mono); font-size: 11px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-detail-empty { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 18px; }
+.activity-detail-actions { display: flex; justify-content: flex-end; }
+.activity-locate { height: 26px; padding: 0 8px; border: 1px solid var(--border-l4); border-radius: var(--radius-sm); background: #fff; color: var(--ink); font-family: inherit; font-size: 11px; line-height: 16px; cursor: pointer; }
+.activity-locate:hover { background: var(--interactive); }
 .activity-empty { padding: 16px 8px; max-width: 320px; }
 .context-body { display: flex; flex-direction: column; gap: 14px; padding: 12px 16px 24px; }
 .context-empty { padding: 12px 8px; max-width: 360px; }

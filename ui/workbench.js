@@ -45,6 +45,61 @@ export function toolDurationMs(tool) {
   return null;
 }
 
+const PROCESS_ONLY_TOOLS = new Set([
+  'memory_search',
+  'load_skill',
+  'workspace_list',
+  'workspace_read',
+]);
+
+function toolArtifactPath(tool, name, body) {
+  if (body) {
+    try {
+      const data = JSON.parse(body);
+      if (data && typeof data.path === 'string' && data.path) return data.path;
+    } catch (_) {
+      // 历史结果可能按字节截断，继续尝试读取开头仍然完整的 path 字段。
+      const match = /"path"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(body);
+      if (match) {
+        try {
+          const path = JSON.parse(`"${match[1]}"`);
+          if (typeof path === 'string' && path) return path;
+        } catch (_) {
+          // 忽略无法解码的截断路径。
+        }
+      }
+    }
+  }
+  if (name === 'write_file') {
+    const match = /^File written:\s*(.+)$/.exec(String(tool.summary || ''));
+    if (match) return match[1].trim();
+  }
+  return '';
+}
+
+/** 从提交的工具调用中收集可保留的产出物：排除过程型查询和失败调用，按文件/脚本路径保留最新一份。 */
+export function collectArtifacts(tools) {
+  if (!Array.isArray(tools)) return [];
+  const byKey = new Map();
+  let index = 0;
+  for (const tool of tools) {
+    index += 1;
+    if (!tool || typeof tool !== 'object' || tool.outcome === 'error') continue;
+    const name = String(tool.name || '');
+    if (PROCESS_ONLY_TOOLS.has(name)) continue;
+    const body = typeof tool.body === 'string' ? tool.body : '';
+    const path = toolArtifactPath(tool, name, body);
+    const kind = name === 'write_file' ? 'file' : name === 'run_script' ? 'script' : 'output';
+    const callId = typeof tool.call_id === 'string' ? tool.call_id : '';
+    const key = kind === 'output'
+      ? `output:${callId || index}`
+      : `${kind}:${path || callId || index}`;
+    if (byKey.has(key)) byKey.delete(key);
+    byKey.set(key, { kind, path, key, tool });
+  }
+  return Array.from(byKey.values());
+}
+
 export const WORKBENCH_TABS = [
   { id: 'guide', kind: 'guide', titleKey: 'ui.workbench.guide', icon: 'guideSmall' },
   { id: 'files', kind: 'files', titleKey: 'ui.workbench.files', icon: 'folderClosed' },

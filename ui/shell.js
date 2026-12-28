@@ -666,6 +666,18 @@ export function createShell({ text, createTabContent, onControlSection }) {
     render({ animate: true });
   }
 
+  function revealConversationAction() {
+    if (state.controlOpen) closeControl();
+    if (state.conversationMaximized) restoreConversationAction();
+    if (!state.dock.expanded) return;
+    const geo = geometry || currentGeometry();
+    if (state.dock.mode === 'fullscreen' && !geo.autoFullscreen) {
+      toggleFullscreenAction();
+      return;
+    }
+    if (geo.fullscreen) collapseAction();
+  }
+
   function toggleMaximizeConversationAction() {
     if (!state.dock.expanded) return;
     if (state.conversationMaximized) restoreConversationAction();
@@ -1501,6 +1513,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
     toggleWorkbench: toggleWorkbenchAction,
     maximizeConversation: maximizeConversationAction,
     restoreConversation: restoreConversationAction,
+    revealConversation: revealConversationAction,
     toggleFullscreen: toggleFullscreenAction,
     openPage: openPageAction,
     openGuide: openGuideAction,
