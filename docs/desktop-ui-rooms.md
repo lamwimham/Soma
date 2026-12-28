@@ -69,7 +69,7 @@ content model and the Control Center remain.
   draw above the docked surface, and offer dock-back and close controls; floats remain visible
   while the dock is collapsed.
 - **State and migration:** per-session state persists in `soma.dock.v2.<sessionId>` (`version: 2`,
-  `expanded`, `mode`, `panes`, `tabs`, `activePaneId`, `floats`, `splitRatio`, `nextId`). Missing
+  `expanded`, `mode`, `panes`, `tabs`, `activePaneId`, `floats`, `splitRatio`, `nextId`); Workbench width and conversation-maximize presentation persist in `soma.layout.v2` (`{ rightbar, conversationMaximized }`). Missing
   v2 state migrates the legacy P1/P2 `soma.dock.v1.<sessionId>` shape into one pane strip
   (flattening the old two-pane split, preserving pages and preview path, and retaining the old
   `open` flag); malformed v2 state is repaired (unknown kinds, duplicate ids, duplicate pages,
@@ -86,6 +86,124 @@ content model and the Control Center remain.
   `Cmd/Ctrl+\` splits the active pane; `Cmd/Ctrl+Alt+Enter` toggles Workbench fullscreen;
   `Cmd/Ctrl+,` toggles Control Center; Escape closes an open menu, then Control Center, then an
   auto-fullscreen Workbench.
+
+## Workbench interaction model (2026-12-28)
+
+This section records the follow-up interaction and UX design from #175. Soma's three-column
+plan names the conversation column first, the Workbench column second (the "middle column"),
+and the future Workers column third (#160); until Workers ships, the Workbench is the
+edge-anchored right dock.
+
+### Column roles and presentation states
+
+The Workbench has four explicit presentation states plus the narrow-window override:
+
+| State | Frame | Entered by | Left by |
+| --- | --- | --- | --- |
+| Collapsed | Conversation fills the frame; Workbench hidden | Panel Collapse, `Cmd/Ctrl+Alt+B` | Header Workbench control restores last tabs/panes/width; a fresh session opens Guide |
+| Docked | Conversation and Workbench side by side | Header control, contextual open, shortcut | Panel Collapse, conversation Maximize, Workbench Fullscreen |
+| Conversation Maximized | Conversation fills the frame; Workbench hidden with all state preserved (#175) | Conversation header Maximize control, `Cmd/Ctrl+Alt+M` | Restore Workbench control, `Cmd/Ctrl+Alt+M`, `Cmd/Ctrl+Alt+B` |
+| Workbench Fullscreen | Workbench covers the frame; conversation preserved | Panel Fullscreen control, `Cmd/Ctrl+Alt+Enter` | Fullscreen control, Escape, shortcut |
+| Auto-fullscreen (<768px) | Workbench overlays the frame; conversation Maximize is unavailable | Narrow viewport with Workbench expanded | Collapse / Escape returns to conversation |
+
+The conversation header carries one adaptive corner control:
+
+- Workbench collapsed: `panel-right-open` "Open Workbench" (restores previous tabs/panes/width;
+  a fresh session opens Guide).
+- Workbench docked: `maximize-2` "Maximize conversation" (hides the Workbench track and panel
+  without mutating Workbench state).
+- Conversation maximized: `minimize-2` "Restore Workbench" (returns to the exact previous split
+  layout and width).
+- When Workbench is collapsed, Maximize is not shown because the conversation already has full
+  width. Workbench fullscreen/auto-fullscreen hides the conversation header behind the panel.
+
+Workbench panel chrome keeps Fullscreen (`expand`/`shrink`) and Collapse (`panel-right-close`).
+Collapse clears the maximize flag; Maximize leaves `expanded: true` and preserves panes, tabs,
+active tab, split ratio, floats, and the persisted width. `soma.layout.v2` stores
+`{ rightbar, conversationMaximized }`; `soma.dock.v2.<sessionId>` keeps the Workbench state.
+Maximize only changes presentation and never unmounts tab content (Files expansion, Preview text,
+and terminal/browser state survive).
+
+Shortcuts:
+
+- `Cmd/Ctrl+Alt+B` — toggle Workbench visibility; while conversation-maximized it restores the
+  split.
+- `Cmd/Ctrl+Alt+M` — maximize/restore the conversation while Workbench is docked.
+- `Cmd/Ctrl+Alt+Enter` — toggle Workbench fullscreen.
+- `Cmd/Ctrl+\` — split the active pane (#178 semantics).
+- `Cmd/Ctrl+P` — open/focus Files.
+- Escape priority: close menu/popover -> exit Workbench fullscreen or narrow overlay -> leave
+  Control Center; normal docked panels are not collapsed by Escape.
+
+Focus returns to the triggering control after Collapse/Restore; reduced-motion disables the
+track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the adaptive state.
+
+### Default and contextual content
+
+- First Workbench open seeds Guide. Later opens restore the last active tab, panes and width.
+- Contextual opens expand the Workbench and reveal the matching resource without replacing the
+  conversation: a conversation tool line opens/focuses Results; a text/code file opens Preview in
+  the originating pane; a compaction boundary opens Context (#155); a worker conversation opens
+  an embedded conversation tab (#160). Model/MCP error deep links open Control Center rather than
+  Workbench.
+- Guide is a launcher: Workspace files, Results, Activity, plus conditional Context (#155) when a
+  checkpoint exists, Terminal (#162) and Browser (#163) only when their capability and security
+  gates ship, and extension entries (Plan, Deliverables, Schedule, Timeline, Inspector,
+  embedded conversations, #164) only when registered. Entries with unavailable permission modes
+  (for example Terminal in Read Only) are disabled with an explanation; no dead affordances.
+- Picking a Guide entry replaces the Guide tab in that pane; page kinds are unique per pane.
+
+### Tab content contracts
+
+| Tab | Content | Key interactions |
+| --- | --- | --- |
+| Files | Workspace path header (click to change folder), Reload, Change folder; lazily expanded directory tree with loading/empty/error states | Text/code opens Preview in the originating pane; images, PDF, Office, audio/video and archives launch the default associated app (#175); directories expand; current file can be marked |
+| Preview | File name, relative path and bytes header; bounded literal text body; binary/oversize metadata states | Preview header offers **Open** (default app) and **Open With…** (installed application chooser); errors inline/toast with stable codes; deduped per file path |
+| Results | Collected tool outcomes (success/error, summary, tool name, outcome, time) and result detail entry | Conversation tool lines open/focus Results; selecting a result shows its bounded detail; empty state shown when none |
+| Activity | Chronological execution trace grouped by turn/time with tool calls, outcomes and duration; later background/worker activity (#160) | Selecting an entry reveals its matching result or conversation location; distinct from Results (#179) |
+| Context (#155) | Latest compaction summary as untrusted literal text, shadowed range, model/prompt version, token metadata and timestamp | Opens/focuses from the conversation compacted-history divider or `soma-resource://...`; one per pane; read-only |
+| Terminal (#162) | Scoped PTY session with workspace-root cwd, exit state, bounded output | Multiple instances; Read Only denies creation/input; Workspace Write runs sandboxed; closing kills the process group; no reconnect after restart |
+| Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
+| Extension tabs (#164) | Plan, Deliverables/Changes, Schedule task, Timeline, Session Inspector, embedded conversations | Opened/focused through the Workbench resource registry; stateful tabs keep mounted; embedded conversations carry independent session state without elevated authority |
+
+### Pane, split and dedupe rules
+
+The split rule is being refined in #178 to eliminate duplicate Guide panes: Split right will
+move the active tab to a new right pane, leave remaining tabs in the source pane, and be disabled
+for panes with fewer than two tabs. Edge-drop splits require two tabs in the source pane and never
+seed a duplicate Guide; a lone tab can still float outside the panel. At most two horizontal panes
+remain; closing a non-root pane's last tab merges it back. Page tabs (Guide, Files, Results,
+Activity, Context) are unique per pane; resource tabs (Preview by file path, Terminal, Browser)
+allow multiple instances and dedupe by content id. The existing seed-Guide split behavior persists
+until #178 lands.
+
+### Type-aware file opening (#175)
+
+The Files tree classifies files by type: text/code remains on the in-app Preview; non-previewable
+binary/rich media (images, PDF, Office documents, audio/video, archives) resolves and launches
+the default macOS application. The Preview header and tab context menu offer **Open** and **Open
+With…**. The native open commands live in the Rust host: resolve and canonicalize the target
+inside the workspace root (rejecting traversal, symlink escapes, directories and missing files),
+validate an `Open With…` choice as an existing `.app` directory under the installed application
+folders, and invoke `/usr/bin/open` with separate arguments and no shell interpolation. These
+are user-initiated only and are not exposed as model/plugin tools. Failures surface inline/toast
+with stable `workspace_*` codes including `workspace_open_unavailable`.
+
+### Composer surface (#175)
+
+The composer no longer renders explanatory copy: the permission-mode hint and `Enter to send`
+hint are removed along with their DOM wrappers, CSS, catalog keys and translate allowlist
+entries. Permission modes remain selectable in Control Center, and the composer/send controls
+keep their accessible labels.
+
+### Issue map
+
+- #175: conversation Maximize/Restore, type-aware file opening (Open / Open With…), remove
+  composer helper copy.
+- #178: Split semantics move the active tab, single-tab split disabled, no duplicate Guide.
+- #179: Results vs Activity differentiation.
+- #155 Context/compaction summary; #162 Terminal; #163 Browser; #164 extension tabs; #160
+  Workers column and embedded worker conversations.
 
 ## Workspace folder choice
 
