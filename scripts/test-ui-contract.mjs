@@ -105,4 +105,35 @@ assert.ok(shell.includes('split_requires_tabs'), 'shell must explain the two-tab
 assert.ok(catalog.includes('"ui.workbench.split_requires_tabs"') && commands.includes('"ui.workbench.split_requires_tabs"'), 'split requirement copy must be in catalog and UI_KEYS');
 assert.ok(uiRooms.includes('Split right moves the active tab') && !uiRooms.includes('persists until #178 lands'), 'docs must record shipped #178 split rules');
 
-console.log('30 UI contract checks passed');
+// 6. Results vs Activity information architecture (#179).
+const workbenchSource = read('ui/workbench.js');
+for (const key of [
+  'ui.activity.eyebrow',
+  'ui.activity.title',
+  'ui.activity.subtitle',
+  'ui.activity.turn',
+  'ui.activity.call_count_one',
+  'ui.activity.call_count_other',
+  'ui.activity.call',
+  'ui.activity.reveal',
+  'ui.activity.empty',
+  'ui.activity.duration_ms',
+  'ui.activity.duration_seconds',
+  'a11y.activity_timeline',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(workbenchSource.includes('export function collectActivityTurns'), 'workbench helpers must group Activity by turn');
+assert.ok(workbenchSource.includes('export function toolDurationMs'), 'workbench helpers must read optional durations');
+assert.ok(app.includes('collectActivityTurns'), 'app.js must render Activity from grouped turns');
+assert.ok(app.includes('activity-timeline') && app.includes('activity-turn'), 'Activity must render a timeline grouped by turn');
+assert.ok(app.includes('outcome-badge'), 'Results and Activity must render explicit outcome badges');
+assert.ok(app.includes("'ui.results.eyebrow'") && app.includes("'ui.results.title'") && app.includes("'ui.results.subtitle'"), 'Results must render its own page intro');
+assert.ok(app.includes("'ui.activity.eyebrow'") && app.includes("'ui.activity.title'") && app.includes("'ui.activity.subtitle'"), 'Activity must render its own page intro');
+assert.ok(app.includes('ui.activity.duration_'), 'Activity must format optional durations');
+assert.ok(!uiRooms.includes('Activity lists the same\n  calls with outcome and time'), 'docs must no longer describe Activity as the same list');
+assert.ok(uiRooms.includes('turn-grouped') || uiRooms.includes('grouped by turn'), 'docs must describe Activity grouping');
+assert.ok(uiRooms.includes('duration_ms'), 'docs must list follow-up Activity data fields');
+
+console.log('41 UI contract checks passed');

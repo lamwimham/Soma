@@ -4,7 +4,12 @@
    text are inserted with textContent, never as HTML. */
 import { create, setIcon } from './dom.js';
 import { createShell } from './shell.js';
-import { fileOpenMode, resolveResource } from './workbench.js';
+import {
+  collectActivityTurns,
+  fileOpenMode,
+  resolveResource,
+  toolDurationMs,
+} from './workbench.js';
 
 const tauri = window.__TAURI__ || {};
 const invoke = (command, args = {}) => tauri.core.invoke(command, args);
@@ -254,6 +259,7 @@ const state = {
     const button = create('button', `tool-line${isError ? ' error' : ''}`);
     button.type = 'button';
     button.title = text('ui.results.view');
+    button.dataset.callId = tool.call_id || '';
     const mark = create('span', 'tool-check');
     setIcon(mark, isError ? 'alert' : 'check');
     button.append(
@@ -410,6 +416,34 @@ const state = {
     return outcome === 'error' ? text('ui.results.outcome_error') : text('ui.results.outcome_result');
   }
 
+  function createOutcomeBadge(tool) {
+    const isError = !!tool && tool.outcome === 'error';
+    return create(
+      'span',
+      `outcome-badge${isError ? ' is-error' : ''}`,
+      resultOutcomeLabel(tool && tool.outcome),
+    );
+  }
+
+  function workbenchIntro(eyebrowKey, titleKey, subtitleKey) {
+    const header = create('header', 'wb-page-intro');
+    header.append(
+      create('p', 'eyebrow', text(eyebrowKey)),
+      create('h2', 'wb-page-title', text(titleKey)),
+      create('p', 'wb-page-subtitle', text(subtitleKey)),
+    );
+    return header;
+  }
+
+  function formatToolDuration(tool) {
+    const duration = toolDurationMs(tool);
+    if (duration === null) return '';
+    if (duration < 1000) {
+      return formatText('ui.activity.duration_ms', { milliseconds: String(Math.round(duration)) });
+    }
+    return formatText('ui.activity.duration_seconds', { seconds: (duration / 1000).toFixed(1) });
+  }
+
   function collectTools() {
     const tools = [];
     for (const message of state.serverMessages) {
@@ -424,13 +458,16 @@ const state = {
     const button = create('button', 'artifact');
     button.type = 'button';
     button.title = text('ui.results.view');
+    button.dataset.callId = tool.call_id || '';
     const icon = create('span', `artifact-icon${isError ? ' error' : ''}`);
     setIcon(icon, isError ? 'alert' : 'check');
     const info = create('span', 'artifact-info');
+    const top = create('span', 'artifact-top');
+    top.append(create('span', 'artifact-kind', text('ui.results.kind')), createOutcomeBadge(tool));
     info.append(
-      create('span', 'artifact-kind', text('ui.results.kind')),
+      top,
       create('strong', '', tool.summary || tool.name || ''),
-      create('span', 'artifact-meta', `${tool.name || ''} · ${resultOutcomeLabel(tool.outcome)}`),
+      create('span', 'artifact-meta', tool.name || ''),
     );
     const arrow = create('span', 'artifact-arrow');
     setIcon(arrow, 'arrow');
@@ -441,6 +478,9 @@ const state = {
 
   function renderResultsInto(container, tools) {
     container.replaceChildren();
+    container.append(
+      workbenchIntro('ui.results.eyebrow', 'ui.results.title', 'ui.results.subtitle'),
+    );
     const section = create('section', 'result-section');
     const heading = create('h3', 'result-heading');
     heading.append(document.createTextNode(`${text('ui.results.section')} `));
@@ -460,42 +500,79 @@ const state = {
 
   function renderActivityInto(container) {
     container.replaceChildren();
-    const items = [];
-    for (const message of state.serverMessages) {
-      if (!message || !Array.isArray(message.tool_calls)) continue;
-      for (const tool of message.tool_calls) {
-        items.push({ tool, created_at: message.created_at });
-      }
-    }
-    if (!items.length) {
-      container.append(create('p', 'files-note', text('ui.workbench.activity_empty')));
+    container.append(
+      workbenchIntro('ui.activity.eyebrow', 'ui.activity.title', 'ui.activity.subtitle'),
+    );
+    const turns = collectActivityTurns(state.serverMessages);
+    if (!turns.length) {
+      container.append(create('p', 'files-note activity-empty', text('ui.activity.empty')));
       return;
     }
-    for (const item of items) {
-      const tool = item.tool;
-      const isError = tool.outcome === 'error';
-      const button = create('button', 'artifact');
-      button.type = 'button';
-      const icon = create('span', `artifact-icon${isError ? ' error' : ''}`);
-      setIcon(icon, isError ? 'alert' : 'check');
-      const info = create('span', 'artifact-info');
-      info.append(
-        create('span', 'artifact-kind', text('ui.results.kind')),
-        create('strong', '', tool.summary || tool.name || ''),
+    const timeline = create('div', 'activity-timeline');
+    timeline.setAttribute('aria-label', text('a11y.activity_timeline'));
+    turns.forEach((turn) => {
+      const group = create('section', 'activity-turn');
+      const head = create('header', 'activity-turn-head');
+      head.append(
         create(
           'span',
-          'artifact-meta',
-          `${tool.name || ''} · ${resultOutcomeLabel(tool.outcome)}${
-            item.created_at ? ` · ${formatMemoryTime(item.created_at)}` : ''
-          }`,
+          'activity-turn-title',
+          formatText('ui.activity.turn', { index: String(turn.index) }),
         ),
       );
-      const arrow = create('span', 'artifact-arrow');
-      setIcon(arrow, 'arrow');
-      button.append(icon, info, arrow);
-      button.addEventListener('click', () => openPreview(tool, button));
-      container.append(button);
-    }
+      if (turn.createdAt) {
+        head.append(create('span', 'activity-turn-time', formatMemoryTime(turn.createdAt)));
+      }
+      const count = turn.tools.length;
+      head.append(
+        create(
+          'span',
+          'activity-turn-count',
+          formatText(count === 1 ? 'ui.activity.call_count_one' : 'ui.activity.call_count_other', {
+            count: String(count),
+          }),
+        ),
+      );
+      group.append(head);
+      const steps = create('ol', 'activity-steps');
+      turn.tools.forEach((tool, stepIndex) => {
+        const item = create('li', 'activity-step');
+        const button = create('button', 'activity-item');
+        button.type = 'button';
+        button.title = text('ui.activity.reveal');
+        button.dataset.callId = tool.call_id || '';
+        const marker = create('span', 'activity-step-marker', String(stepIndex + 1));
+        marker.setAttribute('aria-hidden', 'true');
+        const body = create('span', 'activity-item-body');
+        const top = create('span', 'activity-item-top');
+        top.append(
+          create('span', 'activity-tool-name', tool.name || ''),
+          createOutcomeBadge(tool),
+        );
+        const duration = formatToolDuration(tool);
+        if (duration) top.append(create('span', 'activity-duration', duration));
+        body.append(
+          top,
+          create('strong', 'activity-item-summary', tool.summary || tool.name || ''),
+        );
+        if (tool.call_id) {
+          body.append(
+            create(
+              'span',
+              'activity-item-meta',
+              formatText('ui.activity.call', { call: tool.call_id }),
+            ),
+          );
+        }
+        button.append(marker, body);
+        button.addEventListener('click', () => openPreview(tool, button));
+        item.append(button);
+        steps.append(item);
+      });
+      group.append(steps);
+      timeline.append(group);
+    });
+    container.append(timeline);
   }
 
   function updateWorkbenchViews() {
