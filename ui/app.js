@@ -4,7 +4,7 @@
    text are inserted with textContent, never as HTML. */
 import { create, setIcon } from './dom.js';
 import { createShell } from './shell.js';
-import { fileResourceAddress, resolveResource } from './workbench.js';
+import { resolveResource } from './workbench.js';
 
 const tauri = window.__TAURI__ || {};
 const invoke = (command, args = {}) => tauri.core.invoke(command, args);
@@ -35,8 +35,14 @@ const state = {
     mcpSkillFiles: {},
     mcpPromptArgs: {},
     previewTrigger: null,
-    workspaceLoaded: false,
+    workspaceRoot: '',
+    workspaceChanging: false,
   };
+
+  const filesControllers = new Set();
+  const resultsContainers = new Set();
+  const activityContainers = new Set();
+  let workspaceToastTimer = null;
 
   const $ = (id) => document.getElementById(id);
 
@@ -61,9 +67,7 @@ const state = {
 
   const shell = createShell({
     text,
-    onWorkbenchTab: (tab, open, previewPath) => {
-      handleWorkbenchTab(tab, open, previewPath);
-    },
+    createTabContent: (tab) => createWorkbenchTab(tab),
     onControlSection: (section) => {
       activateControlSection(section);
     },
@@ -141,6 +145,8 @@ const state = {
     if (permissions) permissions.disabled = state.busy;
     const modelSubmit = $('modelSubmit');
     if (modelSubmit) modelSubmit.disabled = state.busy;
+    if ($('workspaceChip')) $('workspaceChip').disabled = state.busy;
+    if ($('workspaceChangeBtn')) $('workspaceChangeBtn').disabled = state.busy;
     $('composerForm').classList.toggle('busy', state.busy);
   }
 
@@ -442,9 +448,8 @@ const state = {
     return button;
   }
 
-  function renderResults(tools) {
-    const body = $('resultsBody');
-    body.replaceChildren();
+  function renderResultsInto(container, tools) {
+    container.replaceChildren();
     const section = create('section', 'result-section');
     const heading = create('h3', 'result-heading');
     heading.append(document.createTextNode(`${text('ui.results.section')} `));
@@ -459,187 +464,11 @@ const state = {
     } else {
       tools.forEach((tool) => section.append(artifactButton(tool)));
     }
-    body.append(section);
+    container.append(section);
   }
 
-  function updateResults() {
-    const tools = collectTools();
-    shell.setResultsCount(tools.length);
-    renderResults(tools);
-  }
-
-  /* ---------- workbench resources: files, preview, activity ---------- */
-
-  function openResource(address) {
-    if (typeof address === 'string' && address.startsWith('control://')) {
-      const section = address.slice('control://'.length).split('/')[0];
-      shell.openControl(section);
-      return true;
-    }
-    const target = resolveResource(address);
-    if (!target) return false;
-    if (target.tab === 'preview') {
-      shell.openPreview(target.path);
-    } else {
-      shell.openWorkbench(target.tab);
-    }
-    return true;
-  }
-
-  function handleWorkbenchTab(tab, open, previewPath) {
-    if (!open) return;
-    if (tab === 'files') {
-      loadWorkspaceTree(false);
-    } else if (tab === 'results') {
-      renderResults(collectTools());
-    } else if (tab === 'activity') {
-      renderActivity();
-    } else if (tab === 'preview' && previewPath) {
-      loadPreview(previewPath);
-    }
-  }
-
-  function workspaceErrorText(error) {
-    if (error && typeof error.message === 'string' && error.message) return error.message;
-    if (error && typeof error.code === 'string') return error.code;
-    return text('error.generic');
-  }
-
-  function showWorkspaceError(message) {
-    const node = $('workspaceError');
-    if (!node) return;
-    node.hidden = !message;
-    node.textContent = message || '';
-  }
-
-  function showWorkspaceStatus(message) {
-    const node = $('workspaceStatus');
-    if (!node) return;
-    node.hidden = !message;
-    node.textContent = message || '';
-  }
-
-  async function loadWorkspaceTree(force) {
-    if (state.workspaceLoaded && !force) return;
-    const tree = $('workspaceTree');
-    if (!tree) return;
-    showWorkspaceError('');
-    showWorkspaceStatus('');
-    try {
-      const entries = await invoke('workspace_list', { path: null });
-      state.workspaceLoaded = true;
-      tree.replaceChildren();
-      if (!Array.isArray(entries) || entries.length === 0) {
-        tree.append(create('p', 'wb-empty', text('ui.workbench.files_empty')));
-        return;
-      }
-      renderWorkspaceEntries(entries, tree, 0);
-    } catch (error) {
-      state.workspaceLoaded = false;
-      tree.replaceChildren();
-      showWorkspaceError(workspaceErrorText(error));
-    }
-  }
-
-  function renderWorkspaceEntries(entries, container, depth) {
-    entries.forEach((entry) => {
-      const row = create('div', 'files-row');
-      row.style.setProperty('--depth', String(depth));
-      if (entry.is_dir) {
-        const toggle = create('button', 'files-item files-dir');
-        toggle.type = 'button';
-        toggle.setAttribute('aria-expanded', 'false');
-        const mark = create('span', 'files-mark');
-        setIcon(mark, 'expand');
-        const name = create('span', 'files-name', entry.name || entry.path || '');
-        toggle.append(mark, name);
-        const children = create('div', 'files-children');
-        children.hidden = true;
-        let loaded = false;
-        toggle.addEventListener('click', async () => {
-          const expanded = toggle.getAttribute('aria-expanded') === 'true';
-          toggle.setAttribute('aria-expanded', expanded ? 'false' : 'true');
-          setIcon(mark, expanded ? 'expand' : 'collapse');
-          children.hidden = expanded;
-          if (expanded || loaded) return;
-          showWorkspaceError('');
-          try {
-            const nested = await invoke('workspace_list', { path: entry.path });
-            loaded = true;
-            children.replaceChildren();
-            if (!Array.isArray(nested) || nested.length === 0) {
-              children.append(create('p', 'wb-empty', text('ui.workbench.files_empty')));
-            } else {
-              renderWorkspaceEntries(nested, children, depth + 1);
-            }
-          } catch (error) {
-            showWorkspaceError(workspaceErrorText(error));
-          }
-        });
-        row.append(toggle, children);
-      } else {
-        const item = create('button', 'files-item files-file');
-        item.type = 'button';
-        const mark = create('span', 'files-mark');
-        setIcon(mark, 'arrow');
-        item.append(mark, create('span', 'files-name', entry.name || entry.path || ''));
-        item.addEventListener('click', () => openResource(fileResourceAddress(entry.path)));
-        row.append(item);
-      }
-      container.append(row);
-    });
-  }
-
-  function basenameOf(path) {
-    const parts = String(path).split('/').filter(Boolean);
-    return parts.length ? parts[parts.length - 1] : String(path);
-  }
-
-  async function loadPreview(path) {
-    const title = $('workbenchPreviewTitle');
-    const meta = $('previewMeta');
-    const content = $('previewContent');
-    const error = $('previewError');
-    if (!content) return;
-    if (title) title.textContent = basenameOf(path);
-    if (error) {
-      error.hidden = true;
-      error.textContent = '';
-    }
-    if (meta) meta.textContent = path;
-    content.replaceChildren();
-    try {
-      const file = await invoke('workspace_read', { path });
-      if (shell.state.previewPath !== path) return;
-      if (meta) {
-        meta.textContent = `${file.path || path} · ${formatText('ui.workbench.preview_meta', {
-          bytes: String(file.bytes || 0),
-        })}`;
-      }
-      if (file.binary) {
-        content.append(
-          create(
-            'p',
-            'wb-empty',
-            formatText('ui.workbench.preview_binary', { bytes: String(file.bytes || 0) }),
-          ),
-        );
-      } else {
-        content.append(create('pre', 'preview-text', file.text || ''));
-      }
-    } catch (err) {
-      if (shell.state.previewPath !== path) return;
-      if (error) {
-        error.hidden = false;
-        error.textContent = workspaceErrorText(err);
-      }
-    }
-  }
-
-  function renderActivity() {
-    const body = $('activityBody');
-    if (!body) return;
-    body.replaceChildren();
+  function renderActivityInto(container) {
+    container.replaceChildren();
     const items = [];
     for (const message of state.serverMessages) {
       if (!message || !Array.isArray(message.tool_calls)) continue;
@@ -648,7 +477,7 @@ const state = {
       }
     }
     if (!items.length) {
-      body.append(create('p', 'wb-empty', text('ui.workbench.activity_empty')));
+      container.append(create('p', 'files-note', text('ui.workbench.activity_empty')));
       return;
     }
     for (const item of items) {
@@ -674,8 +503,418 @@ const state = {
       setIcon(arrow, 'arrow');
       button.append(icon, info, arrow);
       button.addEventListener('click', () => openPreview(tool, button));
-      body.append(button);
+      container.append(button);
     }
+  }
+
+  function updateWorkbenchViews() {
+    const tools = collectTools();
+    resultsContainers.forEach((container) => renderResultsInto(container, tools));
+    activityContainers.forEach((container) => renderActivityInto(container));
+  }
+
+  /* ---------- Workbench tab content and workspace folder ---------- */
+
+  function shortWorkspacePath(path) {
+    const value = String(path || '');
+    const match = /^\/Users\/[^/]+(\/.*)?$/.exec(value);
+    if (match) return `~${match[1] || ''}` || '~';
+    return value;
+  }
+
+  function updateWorkspaceChip() {
+    const label = $('workspaceChipLabel');
+    if (label) {
+      label.textContent = shortWorkspacePath(state.workspaceRoot) || text('ui.workspace.label');
+    }
+    const chip = $('workspaceChip');
+    if (chip) chip.title = state.workspaceRoot || text('ui.workspace.change');
+    const note = $('workspaceSettingNote');
+    if (note) note.textContent = shortWorkspacePath(state.workspaceRoot) || text('ui.workspace.label');
+  }
+
+  function showWorkspaceToast(message) {
+    const node = $('workspaceToast');
+    if (!node) return;
+    if (!message) {
+      node.hidden = true;
+      node.textContent = '';
+      return;
+    }
+    node.hidden = false;
+    node.textContent = message;
+    clearTimeout(workspaceToastTimer);
+    workspaceToastTimer = setTimeout(() => {
+      node.hidden = true;
+      node.textContent = '';
+    }, 4200);
+  }
+
+  function workspaceErrorText(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    if (error && typeof error.code === 'string') return error.code;
+    return text('error.generic');
+  }
+
+  // 原生文件夹选择由 Rust 端执行；取消返回 null，不改变当前工作区。
+  async function chooseWorkspaceFolder() {
+    if (state.busy || state.workspaceChanging) return;
+    state.workspaceChanging = true;
+    try {
+      const picked = await invoke('choose_workspace_folder');
+      if (typeof picked !== 'string' || !picked) return;
+      const bootstrap = await invoke('set_workspace_root', { path: picked });
+      applyWorkspaceChange(bootstrap);
+      showWorkspaceToast(text('ui.workspace.changed'));
+    } catch (error) {
+      showWorkspaceToast(workspaceErrorText(error));
+    } finally {
+      state.workspaceChanging = false;
+    }
+  }
+
+  // 工作区切换返回新的 bootstrap；仅更新元数据并刷新文件页，不重置对话 DOM。
+  function applyWorkspaceChange(bootstrap) {
+    if (!bootstrap || typeof bootstrap !== 'object') return;
+    if (typeof bootstrap.workspace_root === 'string') state.workspaceRoot = bootstrap.workspace_root;
+    if (bootstrap.provider) state.provider = bootstrap.provider;
+    if (bootstrap.permission_mode) state.permissionMode = bootstrap.permission_mode;
+    if (bootstrap.messages) state.messages = bootstrap.messages;
+    if (bootstrap.locale) state.locale = bootstrap.locale;
+    applyStaticCopy();
+    renderPermissionMode();
+    updateWorkspaceChip();
+    if ($('modelEndpoint')) populateModelForm();
+    renderProvider();
+    shell.closeAllPreviewTabs();
+    filesControllers.forEach((refresh) => refresh());
+  }
+
+  function createWorkbenchTab(tab) {
+    if (tab.kind === 'guide') return createGuideTab(tab);
+    if (tab.kind === 'files') return createFilesTab(tab);
+    if (tab.kind === 'results') return createResultsTab(tab);
+    if (tab.kind === 'activity') return createActivityTab(tab);
+    if (tab.kind === 'preview') return createPreviewTab(tab);
+    return { element: create('div', 'wb-empty', text('error.generic')) };
+  }
+
+  function createGuideTab(tab) {
+    const page = create('div', 'guide-page');
+    const hero = create('span', 'guide-hero');
+    hero.setAttribute('aria-hidden', 'true');
+    setIcon(hero, 'guide');
+    page.append(hero);
+    const entries = create('div', 'guide-entries');
+    const defs = [
+      {
+        kind: 'files',
+        icon: 'folderClosed',
+        iconClass: 'kind-files',
+        titleKey: 'ui.workbench.guide_files_title',
+        bodyKey: 'ui.workbench.guide_files_body',
+      },
+      {
+        kind: 'results',
+        icon: 'check',
+        iconClass: 'kind-results',
+        titleKey: 'ui.workbench.guide_results_title',
+        bodyKey: 'ui.workbench.guide_results_body',
+      },
+      {
+        kind: 'activity',
+        icon: 'clock',
+        iconClass: 'kind-activity',
+        titleKey: 'ui.workbench.guide_activity_title',
+        bodyKey: 'ui.workbench.guide_activity_body',
+      },
+    ];
+    defs.forEach((def) => {
+      const button = create('button', 'guide-entry');
+      button.type = 'button';
+      button.dataset.guideEntry = def.kind;
+      const icon = create('span', `guide-entry-icon ${def.iconClass}`);
+      setIcon(icon, def.icon);
+      const copy = create('span', 'guide-entry-text');
+      copy.append(
+        create('span', 'guide-entry-title', text(def.titleKey)),
+        create('span', 'guide-entry-desc', text(def.bodyKey)),
+      );
+      button.append(icon, copy);
+      button.addEventListener('click', () => {
+        shell.replaceTabWithPage(tab.id, def.kind);
+      });
+      entries.append(button);
+    });
+    page.append(entries);
+    return { element: page };
+  }
+
+  function createFilesTab(tab) {
+    const page = create('div', 'files-page');
+    const header = create('header', 'files-header');
+    const pathButton = create('button', 'files-path');
+    pathButton.type = 'button';
+    const pathIcon = create('span', 'files-path-icon');
+    setIcon(pathIcon, 'folderClosed');
+    const pathText = create('span', 'files-path-text');
+    pathButton.append(pathIcon, pathText);
+    pathButton.addEventListener('click', chooseWorkspaceFolder);
+    const fill = create('span', 'files-header-fill');
+    const reload = create('button', 'icon-btn files-tool');
+    reload.type = 'button';
+    reload.title = text('ui.workbench.files_refresh');
+    reload.setAttribute('aria-label', reload.title);
+    setIcon(reload, 'refresh');
+    const change = create('button', 'icon-btn files-tool');
+    change.type = 'button';
+    change.title = text('ui.workspace.change');
+    change.setAttribute('aria-label', change.title);
+    setIcon(change, 'folderChange');
+    change.addEventListener('click', chooseWorkspaceFolder);
+    header.append(pathButton, fill, reload, change);
+    const error = create('p', 'memory-error files-error');
+    error.hidden = true;
+    error.setAttribute('role', 'alert');
+    const tree = create('div', 'files-tree');
+    tree.setAttribute('role', 'tree');
+    page.append(header, error, tree);
+
+    let loaded = false;
+    let loading = false;
+    let loadedRoot = state.workspaceRoot;
+    let requestToken = 0;
+
+    const updateRoot = () => {
+      pathText.textContent = shortWorkspacePath(state.workspaceRoot) || text('ui.workspace.label');
+      pathButton.title = state.workspaceRoot || text('ui.workspace.change');
+    };
+    const showError = (message) => {
+      error.hidden = !message;
+      error.textContent = message || '';
+    };
+    const load = async (force) => {
+      if (loading && !force) return;
+      if (loaded && !force && loadedRoot === state.workspaceRoot) return;
+      const token = ++requestToken;
+      loading = true;
+      showError('');
+      if (!loaded) {
+        tree.replaceChildren(create('p', 'files-note', text('ui.workbench.files_loading')));
+      }
+      try {
+        const entries = await invoke('workspace_list', { path: null });
+        if (token !== requestToken) return;
+        loaded = true;
+        loadedRoot = state.workspaceRoot;
+        tree.replaceChildren();
+        if (!Array.isArray(entries) || entries.length === 0) {
+          tree.append(create('p', 'files-note', text('ui.workbench.files_empty')));
+          return;
+        }
+        renderWorkspaceEntries(entries, tree, tab.id);
+      } catch (err) {
+        if (token !== requestToken) return;
+        loaded = false;
+        tree.replaceChildren();
+        showError(workspaceErrorText(err));
+      } finally {
+        if (token === requestToken) loading = false;
+      }
+    };
+    reload.addEventListener('click', () => {
+      loaded = false;
+      load(true);
+    });
+    const refresh = () => {
+      updateRoot();
+      loaded = false;
+      load(true);
+    };
+    filesControllers.add(refresh);
+    return {
+      element: page,
+      onShow() {
+        updateRoot();
+        load(false);
+      },
+      onClose() {
+        filesControllers.delete(refresh);
+      },
+    };
+  }
+
+  function renderWorkspaceEntries(entries, container, filesTabId) {
+    entries.forEach((entry) => {
+      const row = create('div', 'files-row');
+      row.setAttribute('role', 'treeitem');
+      if (entry.is_dir) {
+        row.setAttribute('aria-expanded', 'false');
+        const button = create('button', 'files-entry is-dir');
+        button.type = 'button';
+        button.setAttribute('aria-expanded', 'false');
+        const icon = create('span', 'files-entry-icon is-dir');
+        setIcon(icon, 'folderClosed');
+        const name = create('span', 'files-entry-name', entry.name || entry.path || '');
+        button.append(icon, name);
+        const children = create('div', 'files-children');
+        children.hidden = true;
+        children.setAttribute('role', 'group');
+        let nestedLoaded = false;
+        let nestedLoading = false;
+        button.addEventListener('click', async () => {
+          const expanded = button.getAttribute('aria-expanded') === 'true';
+          const next = !expanded;
+          button.setAttribute('aria-expanded', next ? 'true' : 'false');
+          row.setAttribute('aria-expanded', next ? 'true' : 'false');
+          setIcon(icon, next ? 'folderOpen' : 'folderClosed');
+          children.hidden = !next;
+          if (!next || nestedLoaded || nestedLoading) return;
+          nestedLoading = true;
+          children.replaceChildren(create('p', 'files-note', text('ui.workbench.files_loading')));
+          try {
+            const nested = await invoke('workspace_list', { path: entry.path });
+            nestedLoaded = true;
+            children.replaceChildren();
+            if (!Array.isArray(nested) || nested.length === 0) {
+              children.append(create('p', 'files-note', text('ui.workbench.files_empty')));
+            } else {
+              renderWorkspaceEntries(nested, children, filesTabId);
+            }
+          } catch (err) {
+            children.replaceChildren(
+              create('p', 'files-note files-error-note', workspaceErrorText(err)),
+            );
+          } finally {
+            nestedLoading = false;
+          }
+        });
+        row.append(button, children);
+      } else {
+        const button = create('button', 'files-entry is-file');
+        button.type = 'button';
+        const icon = create('span', 'files-entry-icon is-file');
+        setIcon(icon, 'file');
+        const name = create('span', 'files-entry-name', entry.name || entry.path || '');
+        button.append(icon, name);
+        button.addEventListener('click', () => shell.openFile(entry.path, filesTabId));
+        row.append(button);
+      }
+      container.append(row);
+    });
+  }
+
+  function createResultsTab() {
+    const page = create('div', 'results-page');
+    const body = create('div', 'drawer-body results-body');
+    page.append(body);
+    resultsContainers.add(body);
+    const render = () => renderResultsInto(body, collectTools());
+    render();
+    return {
+      element: page,
+      onShow: render,
+      onClose() {
+        resultsContainers.delete(body);
+      },
+    };
+  }
+
+  function createActivityTab() {
+    const page = create('div', 'activity-page');
+    const body = create('div', 'activity-list');
+    page.append(body);
+    activityContainers.add(body);
+    const render = () => renderActivityInto(body);
+    render();
+    return {
+      element: page,
+      onShow: render,
+      onClose() {
+        activityContainers.delete(body);
+      },
+    };
+  }
+
+  function createPreviewTab(tab) {
+    const page = create('div', 'preview-page');
+    const header = create('header', 'preview-page-header');
+    const icon = create('span', 'preview-page-icon');
+    setIcon(icon, 'fileFilled');
+    const heading = create('div', 'preview-page-heading');
+    const title = create('h2', 'preview-page-title', tab.title || basenameOf(tab.path));
+    const meta = create('p', 'preview-page-meta', tab.path || '');
+    heading.append(title, meta);
+    header.append(icon, heading);
+    const error = create('p', 'memory-error preview-error');
+    error.hidden = true;
+    error.setAttribute('role', 'alert');
+    const content = create('div', 'preview-content');
+    page.append(header, error, content);
+
+    let loaded = false;
+    let loading = false;
+    const load = async () => {
+      if (loading || loaded) return;
+      loading = true;
+      error.hidden = true;
+      content.replaceChildren(create('p', 'files-note', text('ui.workbench.files_loading')));
+      try {
+        const file = await invoke('workspace_read', { path: tab.path });
+        loaded = true;
+        meta.textContent = `${file.path || tab.path} · ${formatText('ui.workbench.preview_meta', {
+          bytes: String(file.bytes || 0),
+        })}`;
+        content.replaceChildren();
+        if (file.binary) {
+          content.append(
+            create(
+              'p',
+              'files-note',
+              formatText('ui.workbench.preview_binary', { bytes: String(file.bytes || 0) }),
+            ),
+          );
+        } else {
+          content.append(create('pre', 'preview-text', file.text || ''));
+        }
+      } catch (err) {
+        content.replaceChildren();
+        error.hidden = false;
+        error.textContent = workspaceErrorText(err);
+      } finally {
+        loading = false;
+      }
+    };
+    return {
+      element: page,
+      onShow() {
+        load();
+      },
+    };
+  }
+
+  function basenameOf(path) {
+    const parts = String(path).split('/').filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : String(path);
+  }
+
+  function openResource(address) {
+    if (typeof address === 'string' && address.startsWith('control://')) {
+      const section = address.slice('control://'.length).split('/')[0];
+      shell.openControl(section);
+      return true;
+    }
+    const target = resolveResource(address);
+    if (!target) return false;
+    if (target.type === 'file') {
+      shell.openFile(target.path);
+      return true;
+    }
+    if (target.type === 'page') {
+      shell.openPage(target.page);
+      return true;
+    }
+    return false;
   }
 
   /* ---------- control center navigation ---------- */
@@ -1677,7 +1916,7 @@ const state = {
     state.serverMessages = messages;
     state.renderedCount = messages.length;
     updateEmptyState();
-    updateResults();
+    updateWorkbenchViews();
 
     if (cancelled) {
       appendNote(text('ui.turn.stopped'), formatTurnStats(turn.stats));
@@ -1712,9 +1951,10 @@ const state = {
     state.provider = bootstrap && bootstrap.provider ? bootstrap.provider : null;
     state.providerReady = !!(state.provider && (state.provider.mode === 'configured' || state.provider.mode === 'development'));
     state.permissionMode = bootstrap && bootstrap.permission_mode ? bootstrap.permission_mode : 'workspace_write';
-    state.workspaceLoaded = false;
+    state.workspaceRoot = bootstrap && typeof bootstrap.workspace_root === 'string' ? bootstrap.workspace_root : '';
     applyStaticCopy();
     renderPermissionMode();
+    updateWorkspaceChip();
     shell.useSession(bootstrap && bootstrap.conversation_id ? bootstrap.conversation_id : null);
     document.body.classList.remove('booting');
   }
@@ -1727,14 +1967,14 @@ const state = {
       $('thread').replaceChildren();
       state.serverMessages.forEach((message) => appendServerMessage(message));
       updateEmptyState();
-      updateResults();
+      updateWorkbenchViews();
     } catch (_) {
       state.serverMessages = [];
       state.renderedCount = 0;
       $('thread').replaceChildren();
       appendErrorCard(text('error.generic'), false);
       updateEmptyState();
-      updateResults();
+      updateWorkbenchViews();
     }
   }
 
@@ -1742,6 +1982,7 @@ const state = {
     if (bootstrap) applyBootstrap(bootstrap);
     hideSetup();
     $('app').hidden = false;
+    shell.refreshLayout();
     $('bootError').hidden = true;
     state.serverMessages = [];
     state.renderedCount = 0;
@@ -1772,22 +2013,12 @@ const state = {
     if ($('modelKeyInput')) $('modelKeyInput').value = '';
     setModelStatus('');
     setModelError('');
-    if ($('workspaceTree')) $('workspaceTree').replaceChildren();
-    if ($('activityBody')) $('activityBody').replaceChildren();
-    if ($('previewContent')) $('previewContent').replaceChildren();
-    state.workspaceLoaded = false;
-    showWorkspaceError('');
-    showWorkspaceStatus('');
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setBusy(false);
     await renderProvider();
     await loadHistory();
-    handleWorkbenchTab(
-      shell.state.workbenchTab,
-      shell.state.workbenchOpen,
-      shell.state.previewPath,
-    );
+    updateWorkbenchViews();
     setBusy(false);
     focusComposer();
   }
@@ -1827,7 +2058,8 @@ const state = {
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
     $('skillsRefreshBtn').addEventListener('click', () => loadSkills(true));
     $('mcpRefreshBtn').addEventListener('click', () => loadMcp());
-    $('workspaceRefreshBtn').addEventListener('click', () => loadWorkspaceTree(true));
+    $('workspaceChip').addEventListener('click', chooseWorkspaceFolder);
+    $('workspaceChangeBtn').addEventListener('click', chooseWorkspaceFolder);
     $('controlFilter').addEventListener('input', (event) => {
       const query = event.target.value.trim().toLowerCase();
       document.querySelectorAll('.cc-nav-btn').forEach((button) => {

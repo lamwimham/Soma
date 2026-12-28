@@ -17,6 +17,7 @@ use agent_core::security::{HttpsEndpoint, PermissionMode, PermissionModeHandle};
 use agent_core::skill::SkillScope;
 use agent_host::{
     ActionApprover, DesktopHost, HostConfig, HostError, McpSetup, ModelSetup, ReqwestHttpTransport,
+    WorkspaceError,
 };
 use agent_infra::credentials::ReqwestCredentialTransport;
 use chrono::{DateTime, Utc};
@@ -264,6 +265,30 @@ fn write_settings(data_directory: &Path, settings: &DesktopSettings) -> std::io:
     Ok(())
 }
 
+/// 校验工作区根目录：必须是已存在的绝对目录，返回规范化的路径。
+fn normalize_workspace_root(path: &Path) -> Result<PathBuf, HostError> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return Err(HostError::Workspace(WorkspaceError::InvalidPath));
+    }
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            HostError::Workspace(WorkspaceError::NotFound)
+        } else {
+            HostError::Workspace(WorkspaceError::Unavailable)
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(HostError::Workspace(WorkspaceError::InvalidPath));
+    }
+    let canonical = std::fs::canonicalize(path)
+        .map_err(|_| HostError::Workspace(WorkspaceError::Unavailable))?;
+    if canonical.is_dir() {
+        Ok(canonical)
+    } else {
+        Err(HostError::Workspace(WorkspaceError::InvalidPath))
+    }
+}
+
 /// 当前生效的桌面运行时；更换模型时整体替换，避免两个宿主同时持有同一组数据库连接。
 pub struct DesktopRuntime {
     pub host: Arc<DesktopHost>,
@@ -280,7 +305,6 @@ struct DesktopSeed {
     data_directory: PathBuf,
     user_skills: PathBuf,
     project_skills: PathBuf,
-    workspace_root: PathBuf,
     clock: Clock,
     permission_mode: PermissionModeHandle,
 }
@@ -294,6 +318,7 @@ pub struct ActiveTurn {
 /// 前端命令共享的宿主状态。
 pub struct AppState {
     seed: DesktopSeed,
+    workspace_root: RwLock<PathBuf>,
     runtime: RwLock<DesktopRuntime>,
     pub translator: Translator,
     pub conversation: ConversationScope,
@@ -319,6 +344,14 @@ impl AppState {
 
     pub fn data_directory(&self) -> &Path {
         &self.seed.data_directory
+    }
+
+    /// 当前工作区根目录（绝对路径，可能已解析符号链接）。
+    pub fn workspace_root(&self) -> PathBuf {
+        self.workspace_root
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn provider(&self) -> ProviderStatus {
@@ -353,6 +386,70 @@ impl AppState {
         Ok(())
     }
 
+    /// 切换工作区根目录：仅允许空闲时选择已存在的绝对目录。
+    /// 先构建指向新根目录的运行时并持久化，再替换当前运行时，避免半更新状态。
+    pub fn set_workspace_root(&self, path: &Path) -> Result<PathBuf, HostError> {
+        self.ensure_idle()?;
+        let root = normalize_workspace_root(path)?;
+        let provider = self.provider();
+        let (runtime, fell_back) = match provider.mode.as_str() {
+            "configured" => {
+                let source = select_startup_source(&self.seed.data_directory)?;
+                match source {
+                    StartupSource::Environment {
+                        settings, api_key, ..
+                    } => {
+                        let setup =
+                            configured_setup(&self.seed.data_directory, &settings, api_key)?;
+                        let (runtime, fell_back) = build_runtime(
+                            &self.seed,
+                            &root,
+                            setup,
+                            ProviderStatus::configured(&settings),
+                        )?;
+                        (runtime, fell_back)
+                    }
+                    StartupSource::Persisted(settings) => {
+                        let setup = configured_setup(&self.seed.data_directory, &settings, None)?;
+                        let (runtime, fell_back) = build_runtime(
+                            &self.seed,
+                            &root,
+                            setup,
+                            ProviderStatus::configured(&settings),
+                        )?;
+                        (runtime, fell_back)
+                    }
+                    StartupSource::None => return Err(HostError::InvalidConfig),
+                }
+            }
+            "development" => build_runtime(
+                &self.seed,
+                &root,
+                ModelSetup::Development,
+                ProviderStatus::development(),
+            )?,
+            _ => build_runtime(
+                &self.seed,
+                &root,
+                ModelSetup::Development,
+                ProviderStatus::unconfigured(),
+            )?,
+        };
+        if fell_back && provider.mode == "configured" {
+            return Err(HostError::InvalidConfig);
+        }
+        let mut settings = read_settings(&self.seed.data_directory);
+        settings.workspace_root = Some(root.clone());
+        write_settings(&self.seed.data_directory, &settings)
+            .map_err(|_| HostError::InvalidConfig)?;
+        self.replace_runtime(runtime);
+        *self
+            .workspace_root
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = root.clone();
+        Ok(root)
+    }
+
     fn ensure_idle(&self) -> Result<(), HostError> {
         let active = self
             .active
@@ -370,7 +467,8 @@ impl AppState {
         let (settings, api_key) = ProviderFile::validate(input)?;
         let setup = configured_setup(&self.seed.data_directory, &settings, Some(api_key))?;
         let status = ProviderStatus::configured(&settings);
-        let (runtime, fell_back) = build_runtime(&self.seed, setup, status)?;
+        let workspace_root = self.workspace_root();
+        let (runtime, fell_back) = build_runtime(&self.seed, &workspace_root, setup, status)?;
         if fell_back {
             // 提供了新密钥仍然回落说明配置无法启用；不写文件，让界面留在首启页。
             return Err(HostError::InvalidConfig);
@@ -384,8 +482,10 @@ impl AppState {
     /// 开发回显 provider：只在本次运行有效，不覆盖已保存的模型配置。
     pub fn use_development_provider(&self) -> Result<(), HostError> {
         self.ensure_idle()?;
+        let workspace_root = self.workspace_root();
         let (runtime, _) = build_runtime(
             &self.seed,
+            &workspace_root,
             ModelSetup::Development,
             ProviderStatus::development(),
         )?;
@@ -437,6 +537,7 @@ fn configured_setup(
 
 fn build_runtime(
     seed: &DesktopSeed,
+    workspace_root: &Path,
     setup: ModelSetup,
     provider: ProviderStatus,
 ) -> Result<(DesktopRuntime, bool), HostError> {
@@ -477,7 +578,7 @@ fn build_runtime(
         conversation_database: seed.data_directory.join("conversation.sqlite"),
         audit_database: seed.data_directory.join("audit.sqlite"),
         grant_database: seed.data_directory.join("grants.sqlite"),
-        workspace_root: Some(seed.workspace_root.clone()),
+        workspace_root: Some(workspace_root.to_path_buf()),
         permission_mode: seed.permission_mode.clone(),
         skill_roots: vec![
             SkillRoot {
@@ -564,7 +665,10 @@ fn select_startup_source(data_directory: &Path) -> Result<StartupSource, HostErr
     Ok(StartupSource::None)
 }
 
-fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError> {
+fn build_startup_runtime(
+    seed: &DesktopSeed,
+    workspace_root: &Path,
+) -> Result<DesktopRuntime, HostError> {
     let source = select_startup_source(&seed.data_directory)?;
     match source {
         StartupSource::Environment {
@@ -573,8 +677,12 @@ fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError
             explicit_key,
         } => {
             let setup = configured_setup(&seed.data_directory, &settings, api_key)?;
-            let (mut runtime, fell_back) =
-                build_runtime(seed, setup, ProviderStatus::configured(&settings))?;
+            let (mut runtime, fell_back) = build_runtime(
+                seed,
+                workspace_root,
+                setup,
+                ProviderStatus::configured(&settings),
+            )?;
             if fell_back {
                 eprintln!(
                     "SOMA_MODEL_ENDPOINT is set but {}; using the development echo provider. \
@@ -596,8 +704,12 @@ fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError
         }
         StartupSource::Persisted(settings) => {
             let setup = configured_setup(&seed.data_directory, &settings, None)?;
-            let (mut runtime, fell_back) =
-                build_runtime(seed, setup, ProviderStatus::configured(&settings))?;
+            let (mut runtime, fell_back) = build_runtime(
+                seed,
+                workspace_root,
+                setup,
+                ProviderStatus::configured(&settings),
+            )?;
             if fell_back {
                 eprintln!(
                     "The saved model configuration could not be loaded from the local credential file; first-run setup is required."
@@ -609,6 +721,7 @@ fn build_startup_runtime(seed: &DesktopSeed) -> Result<DesktopRuntime, HostError
         StartupSource::None => {
             let (runtime, _) = build_runtime(
                 seed,
+                workspace_root,
                 ModelSetup::Development,
                 ProviderStatus::unconfigured(),
             )?;
@@ -632,7 +745,16 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let permission_mode = PermissionModeHandle::new(settings.effective_permission_mode());
     let default_workspace = app.path().home_dir()?.join("SomaWorkspace");
     let workspace_root = match settings.workspace_root.clone() {
-        Some(path) if path.is_absolute() => path,
+        Some(path) if path.is_absolute() => {
+            if path.is_dir() {
+                path
+            } else {
+                eprintln!(
+                    "Soma workspace_root is not an existing folder; using the default workspace."
+                );
+                default_workspace
+            }
+        }
         Some(_) => {
             eprintln!("Soma workspace_root must be an absolute path; using the default workspace.");
             default_workspace
@@ -640,6 +762,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         None => default_workspace,
     };
     std::fs::create_dir_all(&workspace_root)?;
+    let workspace_root = std::fs::canonicalize(&workspace_root).unwrap_or(workspace_root);
     let seed = DesktopSeed {
         app: app.clone(),
         agent_did: agent_did.clone(),
@@ -648,15 +771,15 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         data_directory,
         user_skills,
         project_skills,
-        workspace_root,
         clock,
         permission_mode,
     };
-    let runtime = build_startup_runtime(&seed)?;
-    eprintln!("Soma workspace: {}", seed.workspace_root.display());
+    let runtime = build_startup_runtime(&seed, &workspace_root)?;
+    eprintln!("Soma workspace: {}", workspace_root.display());
     let provider = runtime.provider.clone();
     app.manage(AppState {
         seed,
+        workspace_root: RwLock::new(workspace_root),
         runtime: RwLock::new(runtime),
         translator: Translator::default(),
         conversation: ConversationScope {
@@ -822,6 +945,23 @@ mod tests {
             read_settings(&directory).effective_permission_mode(),
             PermissionMode::WorkspaceWrite
         );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn workspace_root_validation_requires_an_existing_absolute_folder() {
+        let directory = temp_directory();
+        let folder = directory.join("workspace");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = directory.join("not-a-folder.txt");
+        std::fs::write(&file, b"x").unwrap();
+
+        let resolved = normalize_workspace_root(&folder).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&folder).unwrap());
+        assert!(normalize_workspace_root(Path::new("relative/folder")).is_err());
+        assert!(normalize_workspace_root(Path::new("")).is_err());
+        assert!(normalize_workspace_root(&directory.join("missing")).is_err());
+        assert!(normalize_workspace_root(&file).is_err());
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

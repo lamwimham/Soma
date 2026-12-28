@@ -8,6 +8,7 @@ mod private_file;
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             desktop::init(app.handle())?;
             mobile::init(app.handle())?;
@@ -15,6 +16,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::choose_workspace_folder,
+            commands::set_workspace_root,
             commands::set_permission_mode,
             commands::configure_provider,
             commands::use_development_provider,

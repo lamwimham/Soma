@@ -2,8 +2,9 @@
 
 The Tauri shell is the first local host for Soma. It owns the window, IPC, access-control
 capability, and the static English UI under `ui/` (`tauri.conf.json` `frontendDist: "../ui"`);
-it delegates application behavior to `agent-host`. The current UI is the **B · Rooms** Chat
-first slice; its scope, flows, and deferred pieces are recorded in
+it delegates application behavior to `agent-host`. The current UI is the DSH-aligned
+single-window frame: conversation column plus right Workbench dock, with an in-window Control
+Center; its scope, flows, and deferred pieces are recorded in
 [desktop UI direction](desktop-ui-rooms.md).
 
 ## Request path
@@ -16,8 +17,8 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 
 - `bootstrap` returns the agent DID, locale, catalog strings for the initial screen, discovered
   Skill metadata, the non-secret `provider` status (`configured`, `development`, or
-  `unconfigured`), and the current `permission_mode` (`read_only`, `workspace_write`, or
-  `full_access`).
+  `unconfigured`), the current `permission_mode` (`read_only`, `workspace_write`, or
+  `full_access`), and the canonical `workspace_root` path.
 - `send_message` / `retry_turn` run one bounded turn and return the committed timeline, a
   stable error code when the turn fails, and trajectory stats (`model_rounds`, `tool_calls`,
   `duration_ms`) for completed or stopped turns. `cancel_turn` returns whether it signalled the
@@ -44,17 +45,22 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   `resolve_dispatch` remain available for
   later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
   `load_skill`, `run_script`, or an MCP tool) also appear in the thread and Results shelf.
+- `workspace_list` and `workspace_read` expose lazy read-only workspace browsing (bounded,
+  symlink/escape rejecting, shared workspace errors). `choose_workspace_folder` opens the native
+  folder picker from Rust; `set_workspace_root` validates an existing absolute folder, rejects an
+  active turn, persists `workspace_root` in `settings.json`, rebuilds the runtime with the current
+  provider, and returns fresh bootstrap state.
 - `translate` renders a catalog key with named arguments for dynamic copy.
 
 ## UI direction
 
-The selected direction is **B · Rooms**: a calm, conversation-first shell with warm paper
-surfaces, serif headings, right-hand Results, Memory, Skills, and MCP drawers, and a split
-first-run setup card. The Chat room is the only room in this slice;
-the top bar keeps the Rooms language so a Voice room can be added later. Voice, deliverables,
-router/worker sessions, a compact/separate window, and MCP connection configuration and credential
-references are deliberately out of this slice. See
-[desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
+The selected direction is a DSH-aligned single-window frame for Soma's single conversation:
+the DSH first sidebar column is omitted, leaving the conversation column and the edge-anchored
+right Workbench dock, with global management in the Control Center second screen. The visual
+language uses DSH light tokens (white base, neutral ink, hairlines, blue accent, compact sans
+typography). Voice, deliverables, router/worker sessions, a compact/separate window, Terminal,
+Browser, extension Workbench tabs, and MCP connection editing are deliberately out of this slice.
+See [desktop UI direction](desktop-ui-rooms.md) for the shipped details and follow-up list.
 
 ## Rendering rules
 

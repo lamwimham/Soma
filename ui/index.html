@@ -16,130 +16,101 @@
   </div>
 
   <div class="app" id="app" data-screen="workspace" hidden>
-    <header class="topbar">
-      <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21v-8"/><path d="M12 13c0-4.4 3.1-7 7-7 0 4.4-2.6 7-7 7Z"/><path d="M12 13c0-3.2-2.2-5.4-5.4-5.4 0 3.2 1.9 5.4 5.4 5.4Z"/></svg>
-        <span class="brand-name" data-i18n="app.title">Soma</span>
-      </div>
-      <div class="room-tag" aria-hidden="true"><span class="room-dot"></span><span data-i18n="ui.chat.room">Chat</span></div>
-      <div class="top-actions">
-        <span class="provider" id="providerStatus" role="status" aria-label="Model provider" data-i18n-aria-label="a11y.provider">
-          <i class="status-dot"></i><span id="providerLabel"></span>
-        </span>
-      </div>
-    </header>
-
-    <div class="workspace" id="workspace">
-      <nav class="rail" id="rail" aria-label="Workspace tools" data-i18n-aria-label="a11y.rail">
-        <div class="rail-group">
-          <button class="rail-btn" id="workbenchBtn" type="button" aria-controls="workbenchColumn" aria-expanded="false" aria-label="Workbench" data-i18n-aria-label="a11y.workbench" title="Workbench" data-i18n-title="ui.rail.workbench">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></svg>
-          </button>
-          <button class="rail-btn" id="workersBtn" type="button" aria-label="Workers" data-i18n-aria-label="ui.rail.workers" title="Workers" data-i18n-title="ui.rail.workers" hidden>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.2"/><path d="M15 19a4.5 4.5 0 0 1 6 0"/></svg>
-          </button>
-        </div>
-        <div class="rail-foot">
-          <button class="rail-btn" id="controlCenterBtn" type="button" aria-label="Control Center" data-i18n-aria-label="a11y.control_center" title="Control Center" data-i18n-title="ui.rail.control_center">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
-          </button>
-          <button class="rail-btn rail-collapse" id="railCollapseBtn" type="button" aria-label="Hide tools" data-i18n-aria-label="a11y.rail_collapse" title="Hide tools" data-i18n-title="ui.rail.collapse" aria-expanded="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>
-          </button>
-        </div>
-      </nav>
-      <button class="rail-open" id="railOpenBtn" type="button" aria-label="Show tools" data-i18n-aria-label="a11y.rail_expand" title="Show tools" data-i18n-title="ui.rail.expand" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg>
-      </button>
-
-      <div class="columns" id="columns">
-        <main class="stage conversation-column" id="conversationColumn">
-          <section class="empty-state" id="emptyState" aria-labelledby="emptyTitle">
-            <div class="empty-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-9"/><path d="M12 12c0-4.6 3.2-7.3 7.4-7.3 0 4.6-2.7 7.3-7.4 7.3Z"/><path d="M12 12c0-3.4-2.3-5.6-5.7-5.6 0 3.4 2 5.6 5.7 5.6Z"/></svg>
+    <div class="frame" id="frame">
+      <main class="center-col conversation-column" id="conversationColumn">
+        <header class="conv-header" id="convHeader" data-tauri-drag-region="deep">
+          <div class="conv-title-row">
+            <div class="conv-title-cluster">
+              <div class="brand" data-tauri-drag-region="deep">
+                <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21v-8"/><path d="M12 13c0-4.4 3.1-7 7-7 0 4.4-2.6 7-7 7Z"/><path d="M12 13c0-3.2-2.2-5.4-5.4-5.4 0 3.2 1.9 5.4 5.4 5.4Z"/></svg>
+                <span class="brand-name" data-i18n="app.title">Soma</span>
+              </div>
+              <span class="crumb-sep" aria-hidden="true">/</span>
+              <span class="crumb-current" data-i18n="ui.chat.room">Chat</span>
             </div>
-            <h1 id="emptyTitle" data-i18n="ui.chat.empty_title">What's on your mind?</h1>
-            <p data-i18n="ui.chat.empty_body">Type a request below. Soma stores your conversation history on this device.</p>
+            <div class="conv-header-utilities">
+              <button class="provider-btn" id="providerStatus" type="button" aria-label="Model provider" data-i18n-aria-label="a11y.provider" title="Model" data-i18n-title="ui.control.nav.model">
+                <i class="status-dot"></i><span id="providerLabel"></span>
+              </button>
+              <button class="icon-btn" id="controlCenterBtn" type="button" aria-label="Control Center" data-i18n-aria-label="a11y.control_center" title="Control Center" data-i18n-title="ui.control.title">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M2.3 4.8h5.5M11 4.8h2.7M2.3 11.2h2.2M7.7 11.2h6"/><circle cx="9.6" cy="4.8" r="1.4"/><circle cx="6.1" cy="11.2" r="1.4"/></svg>
+              </button>
+            </div>
+            <div class="conv-header-corner">
+              <button class="icon-btn" id="workbenchExpandBtn" type="button" aria-controls="workbenchColumn" aria-expanded="false" aria-label="Open Workbench" data-i18n-aria-label="a11y.workbench_expand" title="Open Workbench" data-i18n-title="ui.workbench.expand">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><rect x="1.7" y="2.7" width="12.6" height="10.6" rx="2"/><path d="M10.3 2.7v10.6"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="conv-tabs" role="tablist" aria-label="Conversation" data-i18n-aria-label="a11y.message_list">
+            <button class="conv-tab is-active" type="button" role="tab" aria-selected="true" tabindex="0"><span data-i18n="ui.chat.room">Chat</span></button>
+          </div>
+        </header>
+
+        <div class="conv-body" id="convBody">
+          <section class="empty-state" id="emptyState" aria-labelledby="emptyTitle">
+            <div class="hero-headline">
+              <span class="hero-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21v-9"/><path d="M12 12c0-4.6 3.2-7.3 7.4-7.3 0 4.6-2.7 7.3-7.4 7.3Z"/><path d="M12 12c0-3.4-2.3-5.6-5.7-5.6 0 3.4 2 5.6 5.7 5.6Z"/></svg>
+              </span>
+              <h1 id="emptyTitle" data-i18n="ui.chat.empty_title">What's on your mind?</h1>
+            </div>
+            <p class="hero-body" data-i18n="ui.chat.empty_body">Type a request below. Soma stores your conversation history on this device.</p>
           </section>
+
+          <div class="workspace-row" id="workspaceRow">
+            <button class="workspace-chip" id="workspaceChip" type="button" title="Change folder" data-i18n-title="ui.workspace.change">
+              <span class="workspace-chip-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="currentColor"><path d="M1.9 4.1c0-.7.55-1.25 1.25-1.25h3.05c.33 0 .65.13.88.37l.98 1.03h5.79c.7 0 1.25.56 1.25 1.25v6.4c0 .69-.56 1.25-1.25 1.25H3.15c-.7 0-1.25-.56-1.25-1.25z"/></svg>
+              </span>
+              <span class="workspace-chip-label" id="workspaceChipLabel">~/SomaWorkspace</span>
+              <span class="workspace-chip-chevron" aria-hidden="true">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+              </span>
+            </button>
+          </div>
 
           <section class="thread-wrap" id="threadWrap" aria-label="Conversation" data-i18n-aria-label="a11y.message_list">
             <div class="thread" id="thread" role="log" aria-live="polite" aria-relevant="additions text"></div>
           </section>
 
           <div class="composer-dock" id="composerDock">
-            <div class="dock-inner">
-              <form class="composer" id="composerForm" autocomplete="off">
-                <input id="composerInput" type="text" placeholder="Message Soma…" data-i18n-placeholder="ui.chat.placeholder" aria-label="Message input" data-i18n-aria-label="a11y.message_input" disabled>
-                <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-                </button>
+            <div class="composer-stack">
+              <form class="composer-card" id="composerForm" autocomplete="off">
+                <div class="composer-input-row">
+                  <input id="composerInput" type="text" placeholder="Message Soma…" data-i18n-placeholder="ui.chat.placeholder" aria-label="Message input" data-i18n-aria-label="a11y.message_input" disabled>
+                </div>
+                <div class="composer-row">
+                  <div class="composer-modes">
+                    <span class="composer-hint" id="permissionHint" data-i18n="ui.chat.hint.workspace_write">Workspace Write: workspace edits and scripts allowed</span>
+                  </div>
+                  <div class="composer-trailing">
+                    <span class="composer-send-hint"><kbd>Enter</kbd><span data-i18n="ui.chat.send_hint">Enter to send</span></span>
+                    <button class="send-btn" id="sendBtn" type="submit" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M3.8 7.2 8 3l4.2 4.2"/></svg>
+                    </button>
+                  </div>
+                </div>
               </form>
-              <p class="dock-hint">
-                <span id="permissionHint" data-i18n="ui.chat.hint.workspace_write">Workspace Write: workspace edits; external tools ask first</span>
-                <span class="sep">·</span>
-                <kbd>Enter</kbd>
-                <span data-i18n="ui.chat.send_hint">Enter to send</span>
-              </p>
             </div>
           </div>
-        </main>
+        </div>
+      </main>
 
-        <aside class="column workbench-column" id="workbenchColumn" aria-label="Workbench" data-i18n-aria-label="a11y.workbench" aria-hidden="true">
-          <header class="wb-chrome">
-            <p class="eyebrow" data-i18n="ui.rail.workbench">Workbench</p>
-            <button class="icon-btn" id="workbenchClose" type="button" aria-label="Close workbench" data-i18n-aria-label="ui.workbench.close">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-            </button>
-          </header>
-          <div class="wb-panes" id="workbenchPanes" aria-label="Workbench panes" data-i18n-aria-label="a11y.workbench_panes"></div>
-          <div class="wb-panel-pool" id="workbenchPanelPool" hidden>
-            <section class="wb-panel wb-guide" id="workbenchGuide" role="tabpanel">
-              <p class="eyebrow" data-i18n="ui.results.eyebrow">Collected work</p>
-              <h2 data-i18n="ui.workbench.guide_title">Shelf for this conversation</h2>
-              <p data-i18n="ui.workbench.guide_body">Results and references stay beside the chat. Open a tool line or result to preview it.</p>
-              <button class="wb-guide-action" id="guideOpenResults" type="button" data-i18n="ui.workbench.open_results">Open results</button>
-            </section>
-            <section class="wb-panel" id="workbenchResults" role="tabpanel" hidden>
-              <div class="drawer-body" id="resultsBody"></div>
-            </section>
-            <section class="wb-panel" id="workbenchFiles" role="tabpanel" hidden>
-              <div class="wb-files-toolbar">
-                <p class="eyebrow" data-i18n="ui.workbench.files">Files</p>
-                <button class="wb-tool-btn" id="workspaceRefreshBtn" type="button" data-i18n="ui.workbench.files_refresh">Refresh</button>
-              </div>
-              <p class="memory-error" id="workspaceError" role="alert" hidden></p>
-              <p class="memory-status" id="workspaceStatus" role="status" hidden></p>
-              <div class="files-tree" id="workspaceTree" role="tree"></div>
-            </section>
-            <section class="wb-panel" id="workbenchActivity" role="tabpanel" hidden>
-              <p class="eyebrow" data-i18n="ui.workbench.activity">Activity</p>
-              <div class="activity-list" id="activityBody"></div>
-            </section>
-            <section class="wb-panel" id="workbenchPreview" role="tabpanel" hidden>
-              <div class="wb-preview-head">
-                <div>
-                  <p class="eyebrow" data-i18n="ui.workbench.preview">Preview</p>
-                  <h2 id="workbenchPreviewTitle">—</h2>
-                  <p class="wb-preview-meta" id="previewMeta"></p>
-                </div>
-                <button class="icon-btn" id="previewTabClose" type="button" aria-label="Close preview" data-i18n-aria-label="ui.workbench.close">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-                </button>
-              </div>
-              <p class="memory-error" id="previewError" role="alert" hidden></p>
-              <div class="preview-content" id="previewContent"></div>
-            </section>
-          </div>
+      <div class="rightbar-col" id="rightbarColumn">
+        <aside class="rightbar-panel" id="workbenchColumn" aria-label="Workbench" data-i18n-aria-label="a11y.workbench" aria-hidden="true" data-open="false">
+          <div class="workbench-dock" id="workbenchDock"></div>
         </aside>
-
-        <aside class="column workers-column" id="workersColumn" hidden aria-hidden="true"></aside>
       </div>
+      <div class="rightbar-handle" id="rightbarHandle" role="separator" aria-orientation="vertical" hidden aria-label="Resize Workbench" data-i18n-aria-label="a11y.workbench_resize"></div>
+      <div class="float-layer" id="floatLayer"></div>
+      <div class="drop-layer" id="dropLayer" hidden></div>
     </div>
 
     <section class="control-center" id="controlCenter" hidden aria-label="Control Center" data-i18n-aria-label="a11y.control_center">
-      <header class="cc-head">
+      <header class="cc-head" data-tauri-drag-region="deep">
         <button class="cc-back" id="controlBack" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8h-9M7 3.5 2.5 8 7 12.5"/></svg>
           <span data-i18n="ui.control.back">Back to chat</span>
         </button>
         <div class="cc-heading">
@@ -263,6 +234,8 @@
                   <option value="full_access" data-i18n="ui.permissions.full_access">Full Access</option>
                 </select>
               </label>
+              <p class="cc-note" id="workspaceSettingNote" data-i18n="ui.workspace.change">Change folder</p>
+              <button class="skill-refresh" id="workspaceChangeBtn" type="button" data-i18n="ui.workspace.change">Change folder</button>
             </div>
           </section>
 
@@ -278,9 +251,11 @@
         </div>
       </div>
     </section>
+
+    <p class="workspace-toast" id="workspaceToast" role="status" hidden></p>
   </div>
 
-  <div class="setup" id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="setupTitle" aria-label="First-run model setup" data-i18n-aria-label="a11y.setup">
+  <div class="setup" id="setup" hidden data-tauri-drag-region role="dialog" aria-modal="true" aria-labelledby="setupTitle" aria-label="First-run model setup" data-i18n-aria-label="a11y.setup">
     <div class="setup-card">
       <aside class="setup-aside">
         <div class="setup-brand">

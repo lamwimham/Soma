@@ -1,98 +1,110 @@
-# Desktop UI direction: B · Rooms (Chat first slice)
+# Desktop UI direction: DSH-aligned single-window workspace
 
-Maintained in English. Records the selected desktop UI direction, the scope shipped in the
-first slice under #115, and the pieces deliberately left for later milestones.
+Maintained in English. Records the desktop UI direction and the current shipped shell.
 
-## Decision
+## Decision (2026-12-28)
 
-After comparing three directions (A · Stage, B · Rooms, C · Workbench), the selected direction
-is **B · Rooms** (2026-12-24). The prior UI was a sidebar of memory/Skills forms beside a
-linear activity timeline; it was hard to read, had no first-run setup or in-app approval, and
-put internal mechanics ahead of the conversation. B keeps a calm, editorial workspace:
+Soma now follows the DSH web/desktop information architecture and interaction model with one
+deliberate difference: because Soma is a single-conversation desktop window, the DSH first
+(sidebar) column is omitted. The window is a two-column frame — the conversation main column and
+the edge-anchored right Workbench dock. Global management stays in the in-window Control Center
+second screen, reached from the conversation header (and `Cmd/Ctrl+,`). The future Workers column
+remains reserved and hidden (#160).
 
-- Warm paper (`#f6f1e6`) and card (`#fffdf8`) surfaces, deep green (`#2f5a43`) for primary
-  actions and primary accents, amber (`#9a5f1b`) for attention and errors.
-- Serif headings with compact sans-serif body text; quiet hairlines instead of heavy panels.
-- A room is a place for the work: **Chat** is the room that exists today. The top bar keeps the
-  Rooms language (`Soma · Chat`) so a Voice room can join later without redesigning the shell.
-- Work collected from the conversation lives in a right-hand **Results** shelf, not in a
-  second navigation hierarchy. Results are real tool outcomes from committed messages.
-- Policy-gated L2 actions — user-initiated model sends, external tools, and MCP calls — run
-  directly with automatic app-signed approval evidence after policy checks. The top bar offers
-  the Read Only / Workspace Write / Full Access permission modes; only Read Only and the two
-  write modes differ on workspace edits.
-- First run is one calm split card (green aside, form) rather than an empty chat with hidden
-  configuration.
+The visual language adopts the DSH light design tokens: white base, neutral-bluish ink scale,
+hairline borders, 8/12/16/20/28px radii, 13/14px system sans typography, the blue accent
+`rgb(65, 118, 230)`, and soft elevation shadows. The earlier warm-paper **B · Rooms** visual
+direction and the topbar/floating-rail shell are superseded for the shell; the conversation-first
+content model and the Control Center remain.
 
-The UI remains static HTML/CSS/JS under `ui/` (`src-tauri/tauri.conf.json` points
-`frontendDist` at `../ui`) with no Node build step. The CSP allows only self-hosted scripts
-and styles (`style-src` also allows inline styles for script-driven presentation).
+## Desktop shell
 
-## Desktop IA revision: Control Center and three-column workspace (P0)
+- **AppFrame:** `.frame` is a CSS grid with the conversation column and the right Workbench
+  track. While the dock reserves a track the center keeps `minmax(400px, 1fr)`; collapsed, both
+  the track and the center minimum fall to zero. The macOS window uses the overlay titlebar
+  (`titleBarStyle: "Overlay"`, hidden title, traffic lights at 16/18), so the conversation header
+  fills the top 76px and is draggable through `data-tauri-drag-region="deep"`.
+- **Conversation header:** a 76px pair of rows aligned with the Workbench strip (38px tab strip
+  plus 38px page header). The title row holds Soma / Chat crumbs, the provider status utility,
+  the Control Center settings button and the corner Workbench expand button; below it a single
+  active Chat view tab underlined in blue. A 68px inline inset inside the 20px header padding
+  puts the title 88px from the window edge, clear of the traffic lights.
+- **Conversation column:** centered hero (leaf mark and `What's on your mind?` headline),
+  workspace folder chip above the composer, right-aligned light-blue user bubbles, full-width
+  assistant replies, compact tool rows, and a DSH-style rounded composer card (28px radius, soft
+  elevation, 32px blue send button, permission hint on the left, Enter hint on the right).
+  Messages scroll under a sticky composer with a 36px top fade.
+- **Right Workbench:** an edge-anchored panel that slides and pushes the conversation. Its first
+  open is 45% of the frame; dragging its 8px seam clamps within 300px and 70% of the frame while
+  the center keeps 400px; the dock concedes space before the center. Width preference persists in
+  `soma.layout.v2` (`{ "rightbar": number | null }`). The panel presents fullscreen below 768px
+  and in manual fullscreen mode. Steady resizes and drags do not ease geometry; discrete
+  open/collapse uses the DSH 0.3s curve and respects reduced motion.
+- **Control Center:** the sections (Memory, Skills, Connections, Model, Permissions & data,
+  Diagnostics) remain, restyled with DSH tokens. It opens from the header settings button, the
+  provider utility (Model section), error-card deep links, or `Cmd/Ctrl+,`; Back or Escape returns
+  to the same conversation and Workbench DOM state. Permissions shows the current workspace
+  folder and a Change folder action.
 
-The desktop shell now follows a conversation-first three-column information architecture so
-consumer workflows stay on the conversation while global configuration moves out of the primary
-surface:
+## Workbench dock
 
-- **Floating rail:** a slim 56px utility rail (collapsible to a bottom-left floating button,
-  persisted in `soma.layout.v1`) toggles the Workbench and opens the Control Center. It is window
-  chrome, not a content column; the future Workers entry is reserved and hidden.
-- **Column 1 Conversation:** the existing chat room, streaming draft, Stop/Retry, errors, setup
-  flow and permission hint. Topbar now keeps only brand, room and provider status; Memory,
-  Skills, MCP, Results and Permissions buttons were removed from the primary surface.
-- **Column 2 Workbench:** session-scoped artifacts only, starting with `Guide` and `Results`
-  tabs. It pushes the conversation (keeping at least 480px at the default 1100px window), becomes
-  an in-window overlay at ≤980px, and persists per-session state in `soma.dock.v1.<sessionId>`.
-  Memory/Skills/MCP are intentionally absent here.
-- **Control Center second screen:** an in-window full-workspace screen (`data-screen="control"`,
-  back to chat, `Cmd/Ctrl+,`, Escape) with sections for Memory, Skills, Connections (MCP), Model
-  (provider), Permissions & data, and Diagnostics. It reuses the existing IPC commands (`memory_*`,
-  `skill*`, `mcp_*`, `configure_provider`, `set_permission_mode`, `mcp_config_error`) and keeps
-  conversation/Workbench DOM state mounted while open.
-- **Column 3 Workers:** reserved and width 0 until the multi-worker capability lands; no fake
-  worker affordances are shown.
-- **Modules:** the UI is static native ES modules (`ui/app.js`, `ui/shell.js`, `ui/dom.js`) with no
-  Node build step; `ui/main.js` was renamed to `app.js`. Catalog keys were added for all new labels.
+- **Tab strip:** 28px chips with a 100–190px footprint, leading kind icon, title fade, and a close
+  control overlaid on the trailing edge for active, hovered, or focused tabs; 10px separator
+  slots; an add-guide `+` control when the pane has no Guide; a split control; and top-right pane
+  chrome (fullscreen, collapse). In fullscreen the strip clears the macOS traffic lights and is a
+  window drag region.
+- **Pages and resources:** page tabs are Guide, Files, Results and Activity; Preview tabs are file
+  resources (`soma-resource://file/<path>`) deduped by content id per path and titled with the
+  basename. Pages are unique per pane. Guide is a compass hero with capsule entries (Workspace
+  files, Results, Activity); picking an entry replaces the Guide tab in place and closes it.
+- **Panes and docks:** splitting creates a second horizontal pane seeded with Guide; at most two
+  panes; an empty non-root pane merges away; an emptied root pane reseeds Guide while expanded.
+  The divider drags within 20–80%. Split is disabled when the Workbench is narrower than 360px or
+  two panes exist.
+- **Tab gestures:** the active-tab context menu offers Close, Split, or Move to other pane;
+  middle-click closes closable chips; arrow/Home/End keys move focus across chips and Enter/Space
+  select. Dragging a chip reorders within its strip, moves it across panes, drops on a pane half
+  to split, or releases outside the panel to float. Drop feedback shows half/center dashed hints
+  and insertion carets. Floating panels hold one tab, drag by the header, resize from the corner,
+  draw above the docked surface, and offer dock-back and close controls; floats remain visible
+  while the dock is collapsed.
+- **State and migration:** per-session state persists in `soma.dock.v2.<sessionId>` (`version: 2`,
+  `expanded`, `mode`, `panes`, `tabs`, `activePaneId`, `floats`, `splitRatio`, `nextId`). Missing
+  v2 state migrates the legacy P1/P2 `soma.dock.v1.<sessionId>` shape into one pane strip
+  (flattening the old two-pane split, preserving pages and preview path, and retaining the old
+  `open` flag); malformed v2 state is repaired (unknown kinds, duplicate ids, duplicate pages,
+  cross-pane repeats) or falls back to a fresh collapsed dock. This resolves the persisted state
+  where Files lived alone in a second pane while the Workbench stayed collapsed.
+- **Files page:** the header shows the workspace root path (clickable to change folder) with
+  reload and change-folder icon controls; rows use folder/file icons, lazy directory expansion
+  with loading/empty/error notes, and clicking a file opens a preview tab in the originating pane
+  while keeping the Files tab. Preview loads bounded text or binary metadata; errors stay inline.
+- **Results and Activity:** pages render tool outcomes from committed history; conversation tool
+  lines open or focus Results; the result preview modal is unchanged; Activity lists the same
+  calls with outcome and time.
+- **Keyboard:** `Cmd/Ctrl+Alt+B` toggles the Workbench; `Cmd/Ctrl+P` opens or focuses Files;
+  `Cmd/Ctrl+\` splits the active pane; `Cmd/Ctrl+Alt+Enter` toggles Workbench fullscreen;
+  `Cmd/Ctrl+,` toggles Control Center; Escape closes an open menu, then Control Center, then an
+  auto-fullscreen Workbench.
 
-The original Chat slice below remains the record of the MVP scope that preceded this IA revision.
+## Workspace folder choice
 
-## Desktop IA P1: Workbench resource tabs
+`bootstrap` exposes `workspace_root` (canonical absolute path). The hero workspace chip shows the
+short path (`~` for the home prefix); the Files header shows the same with a change control; the
+Permissions section shows the folder and a Change folder button. `choose_workspace_folder` opens
+the native folder picker through `tauri-plugin-dialog` from the Rust command (cancel returns
+`null`). `set_workspace_root` validates an existing absolute directory, rejects changes during an
+active turn, writes `workspace_root` to `settings.json` atomically, rebuilds the host runtime
+with the same provider configuration and the new root, and returns a fresh `bootstrap`; read,
+list, write and script tools all bind to the new root. Invalid or missing folders return stable
+`workspace_invalid_path` / `workspace_not_found` / `workspace_unavailable` errors shown as a
+toast. Startup keeps the default `~/SomaWorkspace` when no valid absolute folder is configured.
 
-The Workbench now extends the P0 `Guide`/`Results` pair with read-only session resources:
+## Scope shipped in the Chat first slice (#115 and follow-ups)
 
-- **Tabs:** `Guide`, `Files`, `Results`, `Activity`, and a dynamic `Preview` tab that appears after
-  opening a file. Tabs persist per session in `soma.dock.v1.<sessionId>` (including the preview
-  path); the Preview tab closes without leaving stale state.
-- **Resource addresses:** `ui/workbench.js` owns the tab/resource registry. File links use
-  `soma-resource://file/<encoded path>`, simple pages use `soma-resource://results|activity|guide`;
-  conversation tool lines open/focus Results instead of a drawer, and Control Center addresses use
-  `control://<section>` (error cards deep-link to Connections/Model where relevant).
-- **Files tree:** `workspace_list` lists workspace directories lazily with directories first,
-  relative paths and bounded entries; symlinks and path escapes are excluded. `workspace_read`
-  returns bounded UTF-8 text (128 KiB cap) or binary metadata; both read-only commands use the
-  configured workspace root, reject traversal/symlink escapes with stable workspace error codes,
-  and never mutate files or bypass policy modes. No shell/network capability is added.
-- **Preview:** shows the file path, bounded bytes and literal text (no HTML insertion); binary and
-  oversized files show stable explanatory states.
-- **Activity:** lists tool calls from committed history with outcome and time; selecting one keeps
-  the existing result preview modal.
-- **Control Center:** adds a section filter and error-card deep links; Memory/Skills/Connections
-  behavior is unchanged.
-- **Still open in #159:** richer per-result/file resource actions (for example opening a specific
-  result resource) remain follow-ups; Terminal (#162), Browser (#163), and extension tabs (#164)
-  require separate backend/security work.
-
-### Workbench two-pane controls
-
-The Workbench now keeps a per-session pane model (`soma.dock.v1.<sessionId>`: `panes`,
-`activePane`, `ratio`, `previewPath`; legacy single-tab state migrates to one pane). Each pane
-has its own tab strip; core tabs (`guide`, `files`, `results`, `activity`) always remain
-available and `preview` is added dynamically. Splitting moves the active (or context-menu)
-tab into a second horizontal pane of equal width (ratio clamped 20–80%); the divider drags to
-resize; a tab's context menu can move it to the other pane, split, or close the preview tab.
-Empty panes merge away. Two-pane layouts widen the Workbench column within conversation-width
-limits and stack vertically in the narrow overlay. All panels stay mounted DOM nodes moved
-between pane bodies, so file-tree expansion and preview content survive switching.
+This section records the original Chat slice behavior; where it names top-bar buttons or the
+Results shelf, the current locations are the header utilities, the Control Center, and the
+Workbench Results tab described above.
 
 ## Scope shipped in the Chat first slice (#115 and follow-ups)
 
@@ -234,7 +246,11 @@ New or extended Tauri commands:
 
 | Command | Arguments | Result |
 | --- | --- | --- |
-| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }` where `mode` is `configured`, `development`, or `unconfigured`, and `permission_mode` (`read_only`, `workspace_write`, or `full_access`). |
+| `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }` where `mode` is `configured`, `development`, or `unconfigured`, `permission_mode` (`read_only`, `workspace_write`, or `full_access`), and `workspace_root` (canonical absolute folder path). |
+| `choose_workspace_folder` | — | Opens the native folder picker; returns the selected absolute path or `null` when cancelled. |
+| `set_workspace_root` | `path` | Validates an existing absolute folder, persists `workspace_root`, rebuilds the runtime with the current provider, and returns a fresh `Bootstrap`; rejected while a turn is active. |
+| `workspace_list` | `path?` | Lazy read-only listing of the workspace root or a relative directory; stable workspace errors; excludes symlinks and escapes. |
+| `workspace_read` | `path` | Bounded read-only UTF-8 text preview (128 KiB cap) or binary metadata for a workspace-relative file. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
 | `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode and returns `Ok(())`; rejected while a turn is active. |
@@ -263,9 +279,10 @@ Events:
 - `model-stream` payload: `{ kind: "reset" | "delta", text: string }` for the transient reply
   draft.
 
-The UI registers the `model-stream` listener before calling `bootstrap`. The Tauri capability grants
-`core:default` and `core:event:default`; no shell, filesystem, dialog, or network plugin is
-installed.
+The UI registers the `model-stream` listener before calling `bootstrap`. The Tauri capability
+grants `core:default` and `core:event:default`; the Rust-side `tauri-plugin-dialog` registration is
+used only by the `choose_workspace_folder` command (no frontend dialog permission is exposed), and
+no shell, filesystem, or network plugin is installed for the webview.
 
 ## Presentation rules
 
@@ -281,9 +298,9 @@ installed.
   drawer; status regions announce provider and error states; reduced-motion disables animations.
 - Keyboard: Enter in the composer submits; form controls are reachable in order; the preview
   closes with its button, backdrop, or `Escape`.
-- Layout: designed for the default 1100×760 window and verified in a browser mock at
-  1100×760 and 1440×900; the Results shelf becomes an overlay at ≤980 px and the setup card
-  stacks at ≤900 px. Minimum window remains 880×600.
+- Layout: designed for the default 1100×760 window and verified in browser mocks at 1100×760 and
+  1440×900; the Workbench auto-presents fullscreen below 768px, the Control Center nav narrows at
+  ≤980px, and the setup card stacks at ≤760px. Minimum window is 720×600.
 
 ## Verification and evidence
 
@@ -304,6 +321,15 @@ installed.
   of further deltas, the stopped note with `Rounds`/`Tool calls`/`Time`, and composer re-enable.
   The agent-loop tests also cancel a blocking streaming provider and assert its future is dropped
   and its stats recorded.
+- The DOM-free Workbench model and geometry are covered by `node scripts/test-workbench.mjs`
+  (12 checks: width clamping, center protection, fullscreen thresholds, guide seeding/replacement,
+  split/close/move/drop/floating, preview dedupe, legacy P1/P2 migration, and malformed-state
+  repair). The script runs in CI.
+- A process-only browser mock of the new shell exercised the expand button, Guide entries, Files
+  expansion, file preview tabs, tab context menu, split, seam drag, fullscreen toggle, collapse,
+  persisted dock state, workspace folder change with Files refresh, Control Center, floating
+  panels, and edge-drop split, and screenshotted hero, active chat, Files, Preview, split, full-
+  screen, and Control Center states at 1100×760.
 - A real windowed Stop probe on the signed app streamed a live provider reply, pressed Stop, and
   showed the stopped note with `Rounds`/`Tool calls`/`Time` and a re-enabled composer; no reply
   was committed. It also caught and fixed bootstrap rendering of placeholder-bearing catalog keys
