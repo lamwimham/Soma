@@ -490,6 +490,11 @@ This record covers post-MVP #162. It does not change the M0–M3 completion reco
   persisted stale terminal tab rendering closed and disabling input; and 2/2 for Read Only Guide
   disabling without opening a session. A mock screenshot confirmed the terminal header, status
   badge, output log and input layout.
+- **Feedback follow-up** - The app icon and in-app brand marks use `assets/logo.png`/`ui/logo.png`.
+  Terminal rendering now uses vendored xterm.js v5.5.0 + Fit Addon v0.10.0 with inline keyboard/IME
+  input (no separate input box), ANSI/UTF-8 handling, and a forced UTF-8 PTY locale; host tests
+  assert Chinese output and UTF-8-safe buffering. Browser screenshots confirmed the coloured
+  prompt, Chinese output, command echo, cursor, and exited state.
 - **Limit** - Windowed synthetic clicking inside the signed app was not captured in this probe;
   host integration tests exercise the real PTY/Seatbelt and the browser mock exercises the UI
   controller and screenshots. Signed-app packaging is rechecked by the release build after merge.

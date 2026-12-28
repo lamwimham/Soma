@@ -849,9 +849,10 @@ const state = {
 
   function createGuideTab(tab) {
     const page = create('div', 'guide-page');
-    const hero = create('span', 'guide-hero');
+    const hero = create('img', 'guide-hero');
+    hero.src = 'logo.png';
+    hero.alt = '';
     hero.setAttribute('aria-hidden', 'true');
-    setIcon(hero, 'guide');
     const entries = create('div', 'guide-entries');
     page.append(hero, entries);
     const render = () => {
@@ -1186,40 +1187,76 @@ const state = {
     error.setAttribute('role', 'alert');
     const note = create('p', 'files-note terminal-note');
     note.hidden = true;
-    const output = create('pre', 'terminal-output');
-    output.setAttribute('role', 'log');
-    output.setAttribute('aria-live', 'polite');
-    output.setAttribute('aria-label', text('a11y.terminal_output'));
-    output.tabIndex = 0;
-    const form = create('form', 'terminal-input-row');
-    form.autocomplete = 'off';
-    const input = create('input', 'terminal-input');
-    input.type = 'text';
-    input.placeholder = text('ui.terminal.placeholder');
-    input.setAttribute('aria-label', text('ui.terminal.input_label'));
-    input.autocomplete = 'off';
-    input.spellcheck = false;
-    form.append(input);
-    page.append(header, error, note, output, form);
+    const viewport = create('div', 'terminal-viewport');
+    viewport.setAttribute('aria-label', text('a11y.terminal_output'));
+    page.append(header, error, note, viewport);
 
     const terminalId = tab.terminalId;
+    const TerminalCtor = window.Terminal;
+    const FitAddonCtor = window.FitAddon && window.FitAddon.FitAddon;
+    if (typeof TerminalCtor !== 'function') {
+      const message = text('error.terminal_unavailable');
+      error.hidden = false;
+      error.textContent = message;
+      note.hidden = false;
+      note.textContent = text('ui.terminal.closed_note');
+      page.dataset.status = 'closed';
+      status.textContent = text('ui.terminal.status_closed');
+      return { element: page };
+    }
+    const terminal = new TerminalCtor({
+      convertEol: false,
+      cursorBlink: true,
+      disableStdin: false,
+      fontSize: 12,
+      lineHeight: 1.35,
+      scrollback: 1000,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+      theme: {
+        background: '#fbfbfc',
+        foreground: '#23262e',
+        cursor: '#23262e',
+        cursorAccent: '#fbfbfc',
+        selectionBackground: '#dbeafe',
+        black: '#23262e',
+        red: '#c0362c',
+        green: '#4f8a5b',
+        yellow: '#a56a12',
+        blue: '#2f6feb',
+        magenta: '#8b5cf6',
+        cyan: '#0e7490',
+        white: '#e3d5c1',
+        brightBlack: '#7a807f',
+        brightRed: '#e5534b',
+        brightGreen: '#6aa84f',
+        brightYellow: '#d4a72c',
+        brightBlue: '#4c8dff',
+        brightMagenta: '#a78bfa',
+        brightCyan: '#22a6b3',
+        brightWhite: '#ffffff',
+      },
+    });
+    const fitAddon = FitAddonCtor ? new FitAddonCtor() : null;
+    if (fitAddon) terminal.loadAddon(fitAddon);
+    terminal.open(viewport);
+    const inputProxy = viewport.querySelector('textarea');
+    if (inputProxy) inputProxy.setAttribute('aria-label', text('ui.terminal.input_label'));
+
     let cursor = 0;
     let finished = false;
     let disposed = false;
     let polling = false;
     let timer = null;
     let observer = null;
+    let resizeTimer = null;
+    let inputQueue = Promise.resolve();
     let lastCols = 0;
     let lastRows = 0;
 
     const setRunningUi = (running) => {
-      input.disabled = !running;
       interrupt.disabled = !running;
-    };
-    const appendOutput = (data) => {
-      if (!data) return;
-      output.append(document.createTextNode(data));
-      output.scrollTop = output.scrollHeight;
+      terminal.options.disableStdin = !running;
+      if (inputProxy) inputProxy.disabled = !running;
     };
     const showNote = (message) => {
       note.hidden = false;
@@ -1258,7 +1295,7 @@ const state = {
     const applySnapshot = (snapshot) => {
       if (!snapshot || typeof snapshot !== 'object') return;
       if (snapshot.truncated) showNote(text('ui.terminal.truncated'));
-      appendOutput(snapshot.data);
+      if (typeof snapshot.data === 'string' && snapshot.data) terminal.write(snapshot.data);
       if (Number.isFinite(Number(snapshot.next_cursor))) cursor = Number(snapshot.next_cursor);
       if (snapshot.status === 'exited' && !finished) markExited(snapshot);
     };
@@ -1284,51 +1321,83 @@ const state = {
         polling = false;
       }
     };
-    const send = async (data, clearInput = false) => {
-      if (finished || disposed || !data) return;
-      try {
-        await invoke('terminal_input', { terminalId, data });
-        showError('');
-        if (clearInput) input.value = '';
-        await poll();
-      } catch (err) {
-        if (err && (err.code === 'terminal_closed' || err.code === 'terminal_not_found')) {
-          markClosed(err);
-          stopTimer();
-        } else {
-          showError(workspaceErrorText(err));
+    const splitInput = (data) => {
+      const encoder = new TextEncoder();
+      const chunks = [];
+      let current = '';
+      let bytes = 0;
+      for (const character of data) {
+        const size = encoder.encode(character).length;
+        if (bytes + size > 4096 && current) {
+          chunks.push(current);
+          current = '';
+          bytes = 0;
         }
+        current += character;
+        bytes += size;
+      }
+      if (current) chunks.push(current);
+      return chunks;
+    };
+    const enqueueInput = (data) => {
+      if (finished || disposed || !data) return;
+      inputQueue = inputQueue.then(async () => {
+        if (finished || disposed) return;
+        try {
+          for (const chunk of splitInput(data)) {
+            await invoke('terminal_input', { terminalId, data: chunk });
+          }
+          showError('');
+          await poll();
+        } catch (err) {
+          if (err && (err.code === 'terminal_closed' || err.code === 'terminal_not_found')) {
+            markClosed(err);
+            stopTimer();
+          } else {
+            showError(workspaceErrorText(err));
+          }
+        }
+      });
+    };
+    const fit = () => {
+      if (disposed || finished || !fitAddon) return;
+      try {
+        fitAddon.fit();
+      } catch (_) {
+        /* The viewport can be zero-sized while a tab is detached. */
       }
     };
     const resize = () => {
       if (disposed || finished) return;
-      const rect = output.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const cols = Math.min(500, Math.max(20, Math.floor(rect.width / 8)));
-      const rows = Math.min(200, Math.max(4, Math.floor(rect.height / 18)));
+      fit();
+      const cols = Math.min(500, Math.max(20, terminal.cols || 0));
+      const rows = Math.min(200, Math.max(4, terminal.rows || 0));
       if (cols === lastCols && rows === lastRows) return;
       lastCols = cols;
       lastRows = rows;
       invoke('terminal_resize', { terminalId, cols, rows }).catch(() => {});
     };
+    const scheduleFit = () => {
+      if (disposed) return;
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        resize();
+      }, 0);
+    };
 
-    setRunningUi(true);
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const value = input.value;
-      if (value) send(`${value}\r`, true);
+    terminal.onData((data) => enqueueInput(data));
+    terminal.onResize(() => scheduleFit());
+    interrupt.addEventListener('click', () => {
+      enqueueInput('\u0003');
+      terminal.focus();
     });
-    input.addEventListener('keydown', (event) => {
-      if (event.ctrlKey && event.key.toLowerCase() === 'c') {
-        event.preventDefault();
-        send('\u0003');
-      }
-    });
-    interrupt.addEventListener('click', () => send('\u0003'));
+    viewport.addEventListener('click', () => terminal.focus());
     if (typeof ResizeObserver === 'function') {
-      observer = new ResizeObserver(() => resize());
-      observer.observe(output);
+      observer = new ResizeObserver(() => scheduleFit());
+      observer.observe(viewport);
     }
+    setRunningUi(true);
 
     return {
       element: page,
@@ -1336,15 +1405,21 @@ const state = {
         if (!disposed && !finished) {
           poll();
           if (!timer) timer = setInterval(poll, 120);
-          setTimeout(resize, 0);
-          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(resize);
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scheduleFit);
+          setTimeout(scheduleFit, 0);
+          terminal.focus();
+        } else {
+          scheduleFit();
         }
       },
       onClose() {
         disposed = true;
         stopTimer();
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = null;
         if (observer) observer.disconnect();
         observer = null;
+        terminal.dispose();
         invoke('terminal_close', { terminalId }).catch(() => {});
       },
     };

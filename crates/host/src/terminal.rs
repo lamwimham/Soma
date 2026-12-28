@@ -137,9 +137,9 @@ pub(crate) fn normalize_id(id: &str) -> Result<String, TerminalError> {
 
 #[cfg(target_os = "macos")]
 struct OutputBuffer {
-    bytes: std::collections::VecDeque<u8>,
-    start: u64,
-    end: u64,
+    text: String,
+    start_byte: u64,
+    end_byte: u64,
     limit: usize,
 }
 
@@ -147,47 +147,88 @@ struct OutputBuffer {
 impl OutputBuffer {
     fn new(limit: usize) -> Self {
         Self {
-            bytes: std::collections::VecDeque::new(),
-            start: 0,
-            end: 0,
+            text: String::new(),
+            start_byte: 0,
+            end_byte: 0,
             limit,
         }
     }
 
-    fn push(&mut self, data: &[u8]) {
-        if data.is_empty() || self.limit == 0 {
+    fn push_str(&mut self, chunk: &str) {
+        if chunk.is_empty() || self.limit == 0 {
             return;
         }
-        self.end = self.end.saturating_add(data.len() as u64);
-        if data.len() > self.limit {
-            let keep = &data[data.len() - self.limit..];
-            self.bytes.clear();
-            self.bytes.extend(keep);
-            self.start = self.end.saturating_sub(self.limit as u64);
-            return;
+        self.text.push_str(chunk);
+        self.end_byte = self.end_byte.saturating_add(chunk.len() as u64);
+        if self.text.len() > self.limit {
+            let mut drop = self.text.len() - self.limit;
+            while drop < self.text.len() && !self.text.is_char_boundary(drop) {
+                drop += 1;
+            }
+            self.text.drain(..drop);
+            self.start_byte = self.start_byte.saturating_add(drop as u64);
         }
-        self.bytes.extend(data);
-        while self.bytes.len() > self.limit {
-            self.bytes.pop_front();
-            self.start = self.start.saturating_add(1);
+    }
+
+    fn push_bytes(&mut self, pending: &mut Vec<u8>, bytes: &[u8]) {
+        pending.extend_from_slice(bytes);
+        loop {
+            match std::str::from_utf8(pending) {
+                Ok(text) => {
+                    self.push_str(text);
+                    pending.clear();
+                    break;
+                }
+                Err(error) => {
+                    let valid = error.valid_up_to();
+                    if valid > 0 {
+                        let prefix = String::from_utf8(pending[..valid].to_vec())
+                            .expect("validated UTF-8 prefix");
+                        self.push_str(&prefix);
+                        pending.drain(..valid);
+                    }
+                    match error.error_len() {
+                        Some(length) => {
+                            let length = length.min(pending.len());
+                            self.push_str("\u{FFFD}");
+                            pending.drain(..length);
+                        }
+                        None => break,
+                    }
+                }
+            }
         }
     }
 
     fn read(&self, cursor: u64, max_bytes: usize) -> (String, u64, bool, bool) {
-        let (start, truncated) = if cursor < self.start {
-            (self.start, true)
-        } else if cursor > self.end {
-            (self.end, true)
+        let (start, mut truncated) = if cursor < self.start_byte {
+            (self.start_byte, true)
+        } else if cursor > self.end_byte {
+            (self.end_byte, true)
         } else {
             (cursor, false)
         };
-        let offset = (start - self.start) as usize;
-        let available = (self.end - start) as usize;
-        let take = available.min(max_bytes);
-        let slice = self.bytes.iter().skip(offset).take(take);
-        let data = String::from_utf8_lossy(&slice.copied().collect::<Vec<_>>()).into_owned();
-        let next_cursor = start.saturating_add(take as u64);
-        (data, next_cursor, truncated, next_cursor < self.end)
+        let mut offset = (start - self.start_byte) as usize;
+        while offset < self.text.len() && !self.text.is_char_boundary(offset) {
+            offset += 1;
+        }
+        let effective_start = self.start_byte.saturating_add(offset as u64);
+        if effective_start != start {
+            truncated = true;
+        }
+        let remaining = &self.text[offset..];
+        let mut take = remaining.len().min(max_bytes);
+        while take > 0 && !remaining.is_char_boundary(take) {
+            take -= 1;
+        }
+        if take == 0 {
+            if let Some(ch) = remaining.chars().next() {
+                take = ch.len_utf8();
+            }
+        }
+        let data = remaining[..take].to_owned();
+        let next_cursor = effective_start.saturating_add(take as u64);
+        (data, next_cursor, truncated, next_cursor < self.end_byte)
     }
 }
 
@@ -363,6 +404,27 @@ impl TerminalRegistry {
 }
 
 #[cfg(target_os = "macos")]
+fn ensure_utf8_locale(env: &mut Vec<(std::ffi::OsString, std::ffi::OsString)>) {
+    let fallback = std::ffi::OsString::from("en_US.UTF-8");
+    let mut found = false;
+    for (key, value) in env.iter_mut() {
+        if matches!(key.to_str(), Some("LC_ALL" | "LC_CTYPE" | "LANG")) {
+            let is_utf8 = value
+                .to_str()
+                .is_some_and(|text| text.to_ascii_uppercase().contains("UTF-8"));
+            if !is_utf8 {
+                *value = fallback.clone();
+            }
+            found = true;
+        }
+    }
+    if !found {
+        env.push((std::ffi::OsString::from("LANG"), fallback.clone()));
+        env.push((std::ffi::OsString::from("LC_CTYPE"), fallback));
+    }
+}
+
+#[cfg(target_os = "macos")]
 struct SessionState {
     status: TerminalStatus,
     exit_code: Option<i32>,
@@ -394,7 +456,7 @@ impl TerminalSession {
         cols: u16,
         rows: u16,
     ) -> Result<Self, TerminalError> {
-        use std::ffi::CString;
+        use std::ffi::{CString, OsString};
         use std::os::fd::FromRawFd;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::ffi::OsStringExt;
@@ -437,8 +499,9 @@ impl TerminalSession {
         argv_ptrs.push(ptr::null());
 
         let mut env = crate::sandbox::environment(mode, run_directory.path());
-        env.push(("TERM".into(), "xterm-256color".into()));
-        env.push(("SHELL".into(), shell.into()));
+        ensure_utf8_locale(&mut env);
+        env.push((OsString::from("TERM"), OsString::from("xterm-256color")));
+        env.push((OsString::from("SHELL"), OsString::from(shell)));
         let mut envp = Vec::with_capacity(env.len());
         for (key, value) in env {
             let mut bytes = key.into_vec();
@@ -540,6 +603,7 @@ impl TerminalSession {
             let file = reader_file;
             let fd = file.as_raw_fd();
             let mut buffer = [0u8; 4096];
+            let mut pending = Vec::new();
             loop {
                 if reader_stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
@@ -567,7 +631,7 @@ impl TerminalSession {
                 };
                 if read > 0 {
                     if let Ok(mut current) = reader_output.lock() {
-                        current.push(&buffer[..read as usize]);
+                        current.push_bytes(&mut pending, &buffer[..read as usize]);
                     }
                 } else if read == 0 {
                     break;
@@ -577,6 +641,11 @@ impl TerminalSession {
                         continue;
                     }
                     break;
+                }
+            }
+            if !pending.is_empty() {
+                if let Ok(mut current) = reader_output.lock() {
+                    current.push_str(&String::from_utf8_lossy(&pending));
                 }
             }
         });
@@ -704,21 +773,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_buffer_bounds_bytes_and_reports_truncation() {
+    fn output_buffer_bounds_bytes_and_preserves_utf8_boundaries() {
         let mut buffer = OutputBuffer::new(8);
         assert_eq!(buffer.read(0, 16), (String::new(), 0, false, false));
-        buffer.push(b"1234");
+        buffer.push_str("1234");
         assert_eq!(buffer.read(0, 16), ("1234".to_owned(), 4, false, false));
         assert_eq!(buffer.read(0, 2), ("12".to_owned(), 2, false, true));
-        buffer.push(b"5678");
-        buffer.push(b"9");
+        buffer.push_str("5678");
+        buffer.push_str("9");
         let (data, cursor, truncated, has_more) = buffer.read(0, 16);
         assert_eq!(data, "23456789");
         assert_eq!(cursor, 9);
         assert!(truncated);
         assert!(!has_more);
         assert_eq!(buffer.read(9, 16), (String::new(), 9, false, false));
-        buffer.push(b"0123456789abcdef");
+        buffer.push_str("0123456789abcdef");
         let (data, cursor, truncated, has_more) = buffer.read(0, 4);
         assert_eq!(data, "89ab");
         assert_eq!(cursor, 21);
@@ -728,6 +797,18 @@ mod tests {
             buffer.read(cursor, 4),
             ("cdef".to_owned(), 25, false, false)
         );
+
+        let mut utf8 = OutputBuffer::new(64);
+        let mut pending = Vec::new();
+        let bytes = "你好，Soma".as_bytes();
+        utf8.push_bytes(&mut pending, &bytes[..2]);
+        assert_eq!(utf8.read(0, 64), (String::new(), 0, false, false));
+        utf8.push_bytes(&mut pending, &bytes[2..]);
+        assert_eq!(
+            utf8.read(0, 64),
+            ("你好，Soma".to_owned(), bytes.len() as u64, false, false)
+        );
+        assert_eq!(utf8.read(3, 64).0, "好，Soma");
     }
 
     #[test]

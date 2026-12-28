@@ -1,8 +1,9 @@
 # Third-party notices
 
-Maintained in English. Interface icon assets vendored into this repository are reproduced below with
-their upstream licenses. No icon packages are installed as runtime dependencies; the selected SVG
-files are copied inline into `ui/icons.js` and static markup in `ui/index.html`.
+Maintained in English. Interface icon and terminal emulator assets vendored into this repository are
+reproduced below with their upstream licenses. No icon packages are installed as runtime
+dependencies; the selected SVG files are copied inline into `ui/icons.js` and static markup in
+`ui/index.html`, and xterm.js is served as static local files under `ui/vendor/`.
 
 ## Interface icons
 
@@ -10,7 +11,7 @@ files are copied inline into `ui/icons.js` and static markup in `ui/index.html`.
   `arrow-left`, `arrow-right`, `arrow-up`, `book-open`, `check`, `chevron-down`, `chevron-left`,
   `chevron-right`, `clock`, `expand`, `file`, `folder-sync`, `lock`, `maximize-2`, `minimize-2`,
   `panel-right`, `panel-right-close`, `panel-right-open`, `plus`, `refresh-cw`, `settings`, `shrink`,
-  `split-square-horizontal`, `sprout`, `terminal`, `triangle-alert`, `wrench`, `x`.
+  `split-square-horizontal`, `terminal`, `triangle-alert`, `wrench`, `x`.
   Lucide's license notice also lists Feather-derived icons under the MIT License (Cole Bemis).
 - **Phosphor Icons v2.1.1** — MIT License — <https://phosphoricons.com/> — filled icons used:
   `file-fill`, `folder-fill`, `folder-open-fill`.
@@ -87,4 +88,62 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+
+## Terminal emulator
+
+- **xterm.js v5.5.0** — MIT License — <https://github.com/xtermjs/xterm.js> — vendored as
+  `ui/vendor/xterm.js` and `ui/vendor/xterm.css`.
+- **xterm.js Fit Addon v0.10.0** — MIT License — <https://github.com/xtermjs/xterm.js> — vendored as
+  `ui/vendor/addon-fit.js`.
+
+### xterm.js license
+
+```
+Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### xterm.js Fit Addon license
+
+```
+Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```

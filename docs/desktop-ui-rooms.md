@@ -1,6 +1,8 @@
 # Desktop UI direction: DSH-aligned single-window workspace
 
-Maintained in English. Records the desktop UI direction and the current shipped shell.
+Maintained in English. Records the desktop UI direction and the current shipped shell. Conversation
+Markdown, reasoning, tool-call, and turn-progress rendering is specified in
+[conversation rendering](conversation-rendering.md).
 
 ## Decision (2026-12-28)
 

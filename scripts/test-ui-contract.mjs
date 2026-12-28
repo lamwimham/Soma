@@ -1,6 +1,6 @@
 // Contract checks for the #175/#178 Chat/Workbench interaction design.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -21,6 +21,9 @@ const hostLib = read('crates/host/src/lib.rs');
 const corePolicy = read('crates/core/src/security/policy.rs');
 const devPolicy = read('crates/host/src/dev-policy.json');
 const tauriLib = read('src-tauri/src/lib.rs');
+const xtermSource = read('ui/vendor/xterm.js');
+const fitSource = read('ui/vendor/addon-fit.js');
+const notices = read('THIRD_PARTY_NOTICES.md');
 
 // 1. Composer hints and dead wrappers are removed.
 for (const forbidden of [
@@ -229,14 +232,20 @@ assert.ok(dock.includes('TERMINAL_KIND') && dock.includes('openTerminal'), 'dock
 assert.ok(shell.includes('openTerminalAction') && shell.includes('Dock.TERMINAL_KIND'), 'shell must open and label terminal tabs');
 assert.ok(workbenchSource.includes("kind: 'terminal'"), 'Workbench registry must include terminal tabs');
 assert.ok(app.includes('createTerminalTab') && app.includes("invoke('terminal_open'"), 'app must implement terminal UI');
+assert.ok(existsSync(new URL('ui/logo.png', root)) && html.includes('src="logo.png"') && app.includes("hero.src = 'logo.png'"), 'in-app brand marks must use the project logo.png asset');
 for (const command of ['terminal_read', 'terminal_input', 'terminal_resize', 'terminal_close']) {
   assert.ok(app.includes(`'${command}'`), `terminal UI must use ${command}`);
 }
 assert.ok(app.includes('ui.terminal.guide_read_only') && app.includes('button.disabled = !!def.disabled'), 'Guide terminal card must be disabled with explanation in Read Only');
-assert.ok(app.includes("setAttribute('role', 'log')") && app.includes('output.append(document.createTextNode(data))'), 'terminal output must be accessible literal text');
+assert.ok(hostTerminal.includes('push_bytes') && hostTerminal.includes('ensure_utf8_locale'), 'host terminal must decode UTF-8 safely and force a UTF-8 locale');
+assert.ok(html.includes('vendor/xterm.js') && html.includes('vendor/xterm.css') && html.includes('vendor/addon-fit.js'), 'index.html must load vendored xterm.js assets');
+assert.ok(xtermSource.length > 100000 && fitSource.includes('FitAddon'), 'vendored xterm.js and fit addon must be present');
+assert.ok(notices.includes('xterm.js v5.5.0') && notices.includes('Fit Addon v0.10.0'), 'third-party notices must cover xterm.js');
+assert.ok(app.includes('TerminalCtor') && app.includes('terminal.onData') && app.includes('fitAddon.fit'), 'terminal view must use xterm.js inline input and fit addon');
+assert.ok(!app.includes('terminal-input-row') && !app.includes("create('form', 'terminal-input-row')"), 'terminal must not render a separate bottom input form');
 assert.ok(app.includes("dataset.status = 'exited'") && app.includes("dataset.status = 'closed'"), 'terminal UI must show exit and stale closed states');
 assert.ok(terminalDocs.includes('terminal_open') && terminalDocs.includes('terminal.close') && terminalDocs.includes('Seatbelt'), 'terminal docs must record contract and security');
 assert.ok(uiRooms.includes('Terminal (#162)') && uiRooms.includes('Terminal sessions (#162)'), 'desktop UI docs must cover terminal tabs');
 assert.ok(security.includes('terminal.open') && security.includes('terminal.md'), 'security docs must cover terminal actions');
 
-console.log('75 UI contract checks passed');
+console.log('81 UI contract checks passed');

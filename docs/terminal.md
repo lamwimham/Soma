@@ -27,14 +27,18 @@ returns `terminal_limit_reached`; non-macOS hosts return `terminal_unavailable`.
 On macOS the host starts `/bin/zsh -i +m` through `forkpty` with the workspace root as the
 working directory. Disabling job-control monitor mode keeps shell children in the terminal's
 process group so closing the session or dropping the host kills the shell and descendants with
-`SIGKILL` to the group.
+`SIGKILL` to the group. The child locale is forced to UTF-8 (`en_US.UTF-8` when the host locale
+is missing or not UTF-8) so Chinese/UTF-8 output is not garbled when launched from Finder.
 
-- Output is retained in a 64 KiB ring keyed by absolute byte offsets. Reads return at most 16 KiB
-  (`data`, `next_cursor`, `has_more`); when the reader falls behind the retained range, the next
-  read clamps to the retained start and sets `truncated: true`. Readers always continue from
-  `next_cursor`; output is never logged by the host.
+- Output is retained in a 64 KiB text ring keyed by absolute byte offsets. The reader decodes
+  UTF-8 incrementally across read chunks (invalid bytes become U+FFFD, incomplete trailing bytes
+  are held for the next chunk), and truncation/reads always align to character boundaries. Reads
+  return at most 16 KiB (`data`, `next_cursor`, `has_more`); when the reader falls behind the
+  retained range, the next read clamps to the retained start and sets `truncated: true`. Readers
+  always continue from `next_cursor`; output is never logged by the host.
 - Input is bounded per call and never enters policy parameters or audit; only `terminal_id`,
-  `bytes`, and size/open metadata are bound.
+  `bytes`, and size/open metadata are bound. The UI chunks xterm keystrokes/pastes to the 4 KiB
+  limit while preserving UTF-8 code points.
 - Closing removes the session and joins the reader/waiter threads after killing the process
   group; the per-session `0700` temporary directory is removed when the session drops. A shell
   exit is reaped by the waiter thread without blocking polling.
@@ -75,12 +79,15 @@ collapsing/backgrounding the Workbench keeps the process alive.
 
 Guide shows a Terminal card; in Read Only the card is disabled with the
 `ui.terminal.guide_read_only` explanation instead of failing after click. The terminal page
-renders a header with title, workspace folder, running/exited/closed status badge, an
-interrupt button (`Ctrl+C` sends `\x03`), a literal-text output log, and a labeled input form
-(Enter sends the line plus carriage return). Output polling drains `has_more`, shows a truncation
-note when `truncated` is set, reports exit code/signal on exit, and switches to a stable closed
-state with the input disabled when the session is gone. Output is inserted with text nodes, never
-HTML.
+renders a header with title, workspace folder, running/exited/closed status badge, an interrupt
+button, and an interactive terminal viewport powered by vendored xterm.js v5.5.0 with the Fit
+Addon v0.10.0 (MIT notices in `THIRD_PARTY_NOTICES.md`). ANSI colors, cursor movement, prompts,
+UTF-8/Chinese text, selection, scrollback, bracketed paste, IME composition, and keyboard input
+(Enter, Backspace, arrows, Ctrl+C, etc.) are handled inside that viewport through xterm's hidden
+textarea; there is no separate bottom input box. Output polling drains `has_more`, writes chunks
+into xterm, shows a truncation note when `truncated` is set, reports exit code/signal on exit, and
+switches to a stable closed state with input disabled when the session is gone. Resize uses
+xterm's Fit Addon and reports bounded cols/rows through `terminal_resize`.
 
 ## Tests
 
