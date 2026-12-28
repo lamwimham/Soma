@@ -464,10 +464,7 @@ const state = {
 
   function updateResults() {
     const tools = collectTools();
-    const count = $('workbenchResultsCount');
-    if (count) count.textContent = String(tools.length);
-    const tab = $('workbenchTabResults');
-    if (tab) tab.setAttribute('aria-label', `${text('a11y.results', 'Results')} · ${tools.length}`);
+    shell.setResultsCount(tools.length);
     renderResults(tools);
   }
 

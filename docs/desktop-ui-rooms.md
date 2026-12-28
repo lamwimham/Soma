@@ -78,9 +78,21 @@ The Workbench now extends the P0 `Guide`/`Results` pair with read-only session r
   the existing result preview modal.
 - **Control Center:** adds a section filter and error-card deep links; Memory/Skills/Connections
   behavior is unchanged.
-- **Still open in #159:** two horizontal dock panes/split controls and richer file/result actions
-  (for example opening a specific result resource) remain follow-ups; Terminal (#162), Browser
-  (#163), and extension tabs (#164) require separate backend/security work.
+- **Still open in #159:** richer per-result/file resource actions (for example opening a specific
+  result resource) remain follow-ups; Terminal (#162), Browser (#163), and extension tabs (#164)
+  require separate backend/security work.
+
+### Workbench two-pane controls
+
+The Workbench now keeps a per-session pane model (`soma.dock.v1.<sessionId>`: `panes`,
+`activePane`, `ratio`, `previewPath`; legacy single-tab state migrates to one pane). Each pane
+has its own tab strip; core tabs (`guide`, `files`, `results`, `activity`) always remain
+available and `preview` is added dynamically. Splitting moves the active (or context-menu)
+tab into a second horizontal pane of equal width (ratio clamped 20–80%); the divider drags to
+resize; a tab's context menu can move it to the other pane, split, or close the preview tab.
+Empty panes merge away. Two-pane layouts widen the Workbench column within conversation-width
+limits and stack vertically in the narrow overlay. All panels stay mounted DOM nodes moved
+between pane bodies, so file-tree expansion and preview content survive switching.
 
 ## Scope shipped in the Chat first slice (#115 and follow-ups)
 
