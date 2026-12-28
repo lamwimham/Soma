@@ -60,6 +60,7 @@ Local first, with explicit degradation when cloud relays or models are unavailab
 - After each completed feature, run incremental tests for the affected crate, module, or contract (for example, `cargo test -p <crate> --lib`). Do not run the full workspace suite after every feature.
 - Run full validation once before committing/pushing: `cargo fmt --all -- --check`, `cargo check --workspace --locked`, `cargo clippy --workspace --locked -- -D warnings`, `cargo test --workspace --locked`, and `cargo +1.89.0 check --workspace --locked`. Validate Tauri configuration and affected platforms separately (`src-tauri` is a separate workspace).
 - Keep shared dependencies and the minimum Rust version in the root `Cargo.toml`; recheck the minimum as part of full validation when dependencies change. CI is a backstop, not the first feedback loop: keep local validation equivalent to CI and do not push known failures.
+- Release versions and tags follow [docs/versioning.md](docs/versioning.md): bump the root `Cargo.toml` workspace version, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` together, refresh both lockfiles, update `CHANGELOG.md`, and run `python3 scripts/check-release-version.py`; never bump versions in feature PRs or move/reuse existing tags.
 
 ## Pull request workflow
 
