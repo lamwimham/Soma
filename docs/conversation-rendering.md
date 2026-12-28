@@ -1,10 +1,10 @@
 # Conversation rendering model and implementation plan
 
-Status: Slice 1 implemented (2026-12-28, #197); later slices proposed (#198–#200). Tracked by
-#187 in the Conversation Rendering milestone (#12). Derived from the DSH, OpenCode, and Codex
-frontends and adapted to Soma's single conversation column, local-first security model, and
-vanilla ES-module UI. This document is the source of truth for the target behavior and data
-contracts.
+Status: Slice 1 implemented (2026-12-28, #197) and Slice 2 implemented (2026-12-28, #198);
+later slices proposed (#199–#200). Tracked by #187 in the Conversation Rendering milestone (#12).
+Derived from the DSH, OpenCode, and Codex frontends and adapted to Soma's single conversation
+column, local-first security model, and vanilla ES-module UI. This document is the source of truth
+for the target behavior and data contracts.
 
 ## Goals and non-goals
 
@@ -167,12 +167,26 @@ Current mapping and gaps:
     can update in place before the committed turn arrives. Tool arguments and result bodies stay
     bounded and UI-only; they must not enter logs, audit metadata, or prompts beyond the existing
     tool-result path.
+- **Slice 2 frontend projection (#198):** `ui/conversation-model.js` consumes `history` and
+  produces turns keyed by user `message_id` (`turn-{id}`; synthetic `turn-synthetic-{id}` for an
+  assistant-only prefix), steps keyed by assistant `message_id`, and blocks with stable IDs. The
+  optional additive message field is `blocks`: an ordered array of
+  `{kind: "reasoning", text, state?: "running"|"done", duration_ms?}`,
+  `{kind: "text", text}`, or `{kind: "tool_call", call_id}` referencing an entry in
+  `message.tool_calls`. When `blocks` is absent/empty, legacy `text` followed by `tool_calls`
+  projects identically. Empty reasoning/text blocks, malformed entries, and missing tool references
+  are skipped; unreferenced tool calls are appended so history is never lost. Tool views consume
+  optional `state` (`preparing|running|ok|error|stopped`) and `duration_ms`/`elapsed_ms`; otherwise
+  state derives from `outcome` (`result` -> `ok`, `error` -> `error`, with `cancelled`/
+  `not_executed` mapping to `stopped`). Optional live turn metadata (`status`, `durationMs`) is
+  keyed by turn ID; historical duration is computed from message timestamps. Backend persistence
+  and live events for these fields remain #199.
 - Backward compatibility: old histories with only `text` + `tool_calls` project to steps with text
   and tool blocks; old `model-stream` events without a phase project to answer text. Unknown blocks
   render as bounded JSON details rather than being dropped.
-- Node identity uses stable turn/step/call IDs, so streaming updates never remount settled content
-  or lose disclosure/scroll state. Message text, reasoning, tool bodies, and arguments remain
-  untrusted literal data.
+- Node identity uses stable turn/step/call IDs, so updates reuse unchanged turn DOM and preserve
+  disclosure state. Message text, reasoning, tool bodies, and arguments remain untrusted literal
+  data.
 
 ## 3. Turn states and presentation policy
 
@@ -241,8 +255,10 @@ literal text.
 
 ## 5. Reasoning rows
 
+Implemented in #198 for projected blocks (live reasoning events arrive with #199).
+
 - Render each non-empty reasoning block as an independent disclosure before/in the turn process
-  flow: think icon + localized "Thinking" while running or "Thought for {duration}" when settled.
+  flow: localized "Thinking" while running or "Thought for {duration}" when settled.
 - While running, show the latest completed paragraph's first line with a subtle shimmer and a
   visually hidden running status; strip Markdown emphasis markers from the preview.
 - When settled, collapse by default to the first line (or omit the preview in compact mode); an
@@ -254,9 +270,13 @@ literal text.
 
 ## 6. Tool call rows
 
+Slice 2 (#198) renders the generic disclosure row, lifecycle states, localized titles, lazy
+bounded inline body, file-open action, durations, and `.tool-line[data-call-id]` anchors. Slice 4
+(#200) adds specialized cards and message actions; Activity/Results keep their existing formatting.
+
 Every tool call becomes a disclosure row with a shared generic shape plus tool-specific expanded
 cards. The conversation, Activity (#193), and later Results links should share state/outcome
-formatting (`ui/tool-view.js`) rather than reimplementing labels.
+formatting where practical rather than reimplementing labels.
 
 - **Lifecycle states:** `preparing` (arguments being validated), `running` (spinner/shimmer + live
   label), `ok` (default), `error` (first failure line preserved, danger cue), `stopped` (muted
@@ -285,6 +305,10 @@ formatting (`ui/tool-view.js`) rather than reimplementing labels.
 
 ## 7. Process grouping, notices, and live status
 
+Slice 2 (#198) implements completed/failed/stopped/running turn folding for projected turns,
+keeping the final answer visible and preserving disclosure state across updates. Live tool/reasoning
+events and notice rows remain #199.
+
 - While a turn runs, show ordered process items inline (reasoning, tool rows, notices, intermediate
   narration) followed by the streamed answer. When the turn closes successfully, fold the process
   items into one turn disclosure labelled with localized duration and counts, keeping the final
@@ -305,15 +329,15 @@ browser:
 
 - `ui/markdown.js`: lexer wrapper + token-to-DOM renderer + incremental block cache. Pure parse/token
   helpers exported for tests; DOM creation isolated behind a small factory.
-- `ui/conversation-model.js`: pure projection from `history` messages + live stream/status events to
-  `Turn[]`/`Step[]`/blocks, legacy fallback, duration formatting, and presentation policy helpers.
-- `ui/conversation.js`: renders/update turns in `#thread` (user bubble, process rows, reasoning,
-  tool rows, Markdown answers, turn disclosure), preserving node identity by turn/step/call id.
-- `ui/tool-view.js`: shared tool variant/state/summary/body formatting used by conversation rows and
-  Activity/Results, including `data-call-id` and inline trace detail helpers.
-- `ui/app.js`: replaces `appendServerMessage` text/tool-line rendering with the conversation module;
-  routes `model-stream`/new conversation events into the model; keeps `openPreview`,
-  `shell.revealConversation`, Results/Activity, compaction boundary, and composer integration.
+- `ui/conversation-model.js`: pure projection from `history` messages plus optional turn metadata to
+  `Turn[]`/`Step[]`/blocks, legacy fallback, tool state/path/duration normalization, and final-answer
+  selection.
+- `ui/conversation.js`: incremental renderer for turns in `#thread` (user bubble, foldable process
+  disclosure, reasoning rows, tool rows, Markdown process/answer blocks), preserving node identity
+  by turn ID and disclosure state across updates.
+- `ui/app.js`: projects `state.serverMessages` with `turnMeta` from live turn results, renders turns,
+  resets session state, routes Activity locate through `revealConversationTool`, and keeps streaming
+  drafts, Results/Activity, compaction boundary, and composer integration.
 - `ui/style.css`: add a conversation/Markdown/process section using existing surface/typography
   tokens; avoid raw color literals or new design sprawl.
 - Catalog (`crates/app/src/catalog.rs` + `UI_KEYS`): add all new copy keys (working/thought-for,
@@ -325,13 +349,14 @@ browser:
 Each slice lands with tests, English docs, and no regressions to existing history restore,
 compaction divider, Results/Activity, or terminal behavior.
 
-1. **Markdown foundation:** vendor the `marked` lexer (or internal tokenizer behind the same
-   interface), implement `ui/markdown.js`, safe DOM rendering, code-copy, link/image restrictions,
-   streaming block stability, XSS/malformed/CJK fixtures, catalog keys; render assistant answers
-   through it while keeping current tool lines and turn structure.
-2. **Structured turn projection and tool rows:** add `ui/conversation-model.js`/`ui/conversation.js`
-   and additive history fields for ordered blocks/timing; group legacy history into turns/steps;
-   render reasoning and tool rows with lifecycle states and resettable disclosures; keep existing
+1. **Markdown foundation (implemented #197):** vendor the `marked` lexer (or internal tokenizer
+   behind the same interface), implement `ui/markdown.js`, safe DOM rendering, code-copy, link/image
+   restrictions, streaming block stability, XSS/malformed/CJK fixtures, catalog keys; render
+   assistant answers through it while keeping current tool lines and turn structure.
+2. **Structured turn projection and tool rows (implemented #198):** add
+   `ui/conversation-model.js`/`ui/conversation.js`; consume optional ordered blocks, tool
+   state/duration, and live turn metadata with legacy fallback; group history into turns/steps;
+   render reasoning/tool rows with lifecycle states and resettable disclosures; keep existing
    `model-stream` text streaming working.
 3. **Live process and persistence:** provider/host stream support for reasoning deltas and tool
    lifecycle events; persisted reasoning/blocks and tool durations with old-data compatibility;

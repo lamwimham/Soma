@@ -166,7 +166,7 @@ const resultsSource = app.slice(app.indexOf('/* ---------- results ---------- */
 assert.ok(resultsSource.includes('function renderResultsInto(container, artifacts)'), 'Results must render collected artifacts rather than every tool call');
 assert.ok(app.includes('collectArtifacts(collectTools())'), 'Results tabs must feed collected artifacts into renderResultsInto');
 assert.ok(resultsSource.includes('function openArtifact'), 'Results must route file artifacts separately from output previews');
-assert.ok(resultsSource.includes('openWorkspaceFileNatively') && resultsSource.includes('shell.openFile'), 'File artifacts must open in Preview or the native app');
+assert.ok(resultsSource.includes('openWorkspacePath') && app.includes('function openWorkspacePath') && app.includes('openWorkspaceFileNatively') && app.includes('shell.openFile'), 'File artifacts must open in Preview or the native app');
 assert.ok(resultsSource.includes('kind_file') && resultsSource.includes('kind_script') && resultsSource.includes('kind_output'), 'Results must label artifact kinds');
 const resultsCardSource = resultsSource.slice(resultsSource.indexOf('function artifactButton'));
 assert.ok(!resultsCardSource.includes('createOutcomeBadge'), 'Results cards must stay success/artifact-only rather than mirroring Activity outcomes');
@@ -316,10 +316,52 @@ assert.ok(markdownSource.includes('sanitizeMarkdownUrl') && markdownSource.inclu
 assert.ok(markedSource.includes('marked v18.4.4') && markedSource.length > 30000, 'vendored marked v18.4.4 ESM must be present');
 assert.ok(notices.includes('marked v18.4.4'), 'third-party notices must cover marked');
 assert.ok(app.includes("from './markdown.js'") && app.includes('updateMarkdown'), 'app.js must render assistant Markdown through ui/markdown.js');
-const renderThreadSource = app.slice(app.indexOf('function appendServerMessage'), app.indexOf('function appendWorking'));
-assert.ok(renderThreadSource.includes('answer-text markdown-body') && renderThreadSource.includes('updateMarkdown(answer, body'), 'assistant history answers must use the Markdown renderer');
 assert.ok(app.includes('updateMarkdown(body, state.streamText') && app.includes('streaming: true'), 'streaming drafts must update Markdown incrementally');
+assert.ok(read('ui/conversation.js').includes("from './markdown.js'") && read('ui/conversation.js').includes('updateMarkdown'), 'conversation renderer must use the Markdown renderer for answers and process text');
 assert.ok(uiRooms.includes('Conversation Markdown') && uiRooms.includes('#197'), 'desktop UI docs must record the Markdown foundation');
 assert.ok(read('docs/conversation-rendering.md').includes('Slice 1 implemented'), 'conversation rendering doc must record Slice 1 implementation status');
+
+// 10. Structured conversation turns (#198).
+const conversationModelSource = read('ui/conversation-model.js');
+const conversationSource = read('ui/conversation.js');
+for (const key of [
+  'ui.conversation.worked',
+  'ui.conversation.worked_for',
+  'ui.conversation.working',
+  'ui.conversation.show_process',
+  'ui.conversation.hide_process',
+  'ui.conversation.thinking',
+  'ui.conversation.thought',
+  'ui.conversation.thought_for',
+  'ui.conversation.tool_preparing',
+  'ui.conversation.tool_running',
+  'ui.conversation.tool_ok',
+  'ui.conversation.tool_stopped',
+  'ui.conversation.tool_details',
+  'ui.conversation.tool.write_file',
+  'ui.conversation.tool.run_script',
+  'ui.conversation.tool.memory_search',
+  'ui.conversation.tool.load_skill',
+  'ui.conversation.tool.workspace_read',
+  'ui.conversation.tool.workspace_list',
+  'a11y.reasoning_details',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(conversationModelSource.includes('export function projectConversation'), 'conversation-model.js must export the pure projection');
+assert.ok(!conversationModelSource.includes('createElement') && !conversationModelSource.includes('document.'), 'conversation-model.js must stay DOM-free');
+assert.ok(conversationSource.includes('export function renderConversation') && conversationSource.includes('export function resetConversation') && conversationSource.includes('export function revealConversationTool'), 'conversation.js must expose render/reset/reveal helpers');
+for (const marker of ['reasoning-row', 'tool-row', 'turn-process-toggle', 'aria-expanded', 'aria-controls', 'tool-line', 'dataset.callId']) {
+  assert.ok(conversationSource.includes(marker), `conversation.js must implement ${marker}`);
+}
+for (const forbidden of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write']) {
+  assert.ok(!conversationSource.includes(forbidden), `conversation.js must not use ${forbidden}`);
+}
+assert.ok(app.includes("from './conversation-model.js'") && app.includes("from './conversation.js'"), 'app.js must use the conversation projection and renderer');
+assert.ok(app.includes('projectConversation(state.serverMessages') && app.includes('renderConversation($(') && app.includes('resetConversation($(') && app.includes('revealConversationTool($('), 'app.js must render turns, reset sessions, and expand located tools');
+assert.ok(app.includes('turnMeta') && app.includes('.turn-feedback'), 'app.js must track turn status metadata and transient feedback');
+assert.ok(uiRooms.includes('Structured conversation turns') && uiRooms.includes('#198'), 'desktop UI docs must record structured conversation turns');
+assert.ok(read('docs/conversation-rendering.md').includes('Slice 2 implemented'), 'conversation rendering doc must record Slice 2 implementation status');
 
 console.log('UI contract checks passed');

@@ -3,6 +3,12 @@
    structured values from IPC and events. Model output, tool bodies, and user
    text are inserted with textContent, never as HTML. */
 import { create, setIcon } from './dom.js';
+import { projectConversation } from './conversation-model.js';
+import {
+  renderConversation,
+  resetConversation,
+  revealConversationTool,
+} from './conversation.js';
 import { updateMarkdown } from './markdown.js';
 import { createShell } from './shell.js';
 import {
@@ -17,6 +23,15 @@ const tauri = window.__TAURI__ || {};
 const invoke = (command, args = {}) => tauri.core.invoke(command, args);
 const listen = (event, handler) => tauri.event.listen(event, handler);
 
+const TOOL_TITLE_KEYS = Object.freeze({
+  write_file: 'ui.conversation.tool.write_file',
+  run_script: 'ui.conversation.tool.run_script',
+  memory_search: 'ui.conversation.tool.memory_search',
+  load_skill: 'ui.conversation.tool.load_skill',
+  workspace_read: 'ui.conversation.tool.workspace_read',
+  workspace_list: 'ui.conversation.tool.workspace_list',
+});
+
 const state = {
     messages: {},
     locale: 'en',
@@ -24,7 +39,7 @@ const state = {
     providerReady: false,
     permissionMode: 'workspace_write',
     serverMessages: [],
-    renderedCount: 0,
+    turnMeta: {},
     busy: false,
     cancelRequested: false,
     workingEl: null,
@@ -93,6 +108,51 @@ const state = {
       imageAlt: (alt) => formatText('ui.markdown.image_alt', { alt }),
       taskDone: text('a11y.markdown_task_done'),
       taskTodo: text('a11y.markdown_task_todo'),
+    };
+  }
+
+  function conversationLabels() {
+    return {
+      worked: text('ui.conversation.worked'),
+      working: text('ui.conversation.working'),
+      workedFor: (duration) => formatText('ui.conversation.worked_for', { duration }),
+      callCount: (count) =>
+        formatText(count === 1 ? 'ui.activity.call_count_one' : 'ui.activity.call_count_other', {
+          count: String(count),
+        }),
+      showProcess: text('ui.conversation.show_process'),
+      hideProcess: text('ui.conversation.hide_process'),
+      thinking: text('ui.conversation.thinking'),
+      thought: text('ui.conversation.thought'),
+      thoughtFor: (duration) => formatText('ui.conversation.thought_for', { duration }),
+      reasoningDetails: text('a11y.reasoning_details'),
+      toolDetails: text('ui.conversation.tool_details'),
+      toolPreparing: text('ui.conversation.tool_preparing'),
+      toolRunning: text('ui.conversation.tool_running'),
+      toolOk: text('ui.conversation.tool_ok'),
+      toolStopped: text('ui.conversation.tool_stopped'),
+      outcomeResult: text('ui.results.outcome_result'),
+      outcomeError: text('ui.results.outcome_error'),
+      noOutput: text('ui.activity.no_detail'),
+      openFile: text('ui.results.open_file'),
+      formatDuration: (durationMs) => {
+        if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
+          return '';
+        }
+        if (durationMs < 1000) {
+          return formatText('ui.activity.duration_ms', {
+            milliseconds: String(Math.round(durationMs)),
+          });
+        }
+        return formatText('ui.activity.duration_seconds', {
+          seconds: (durationMs / 1000).toFixed(1),
+        });
+      },
+      turnLabel: (index) => formatText('ui.activity.turn', { index: String(index) }),
+      toolTitle: (name) => {
+        const key = TOOL_TITLE_KEYS[String(name || '')];
+        return key ? text(key) : String(name || '');
+      },
     };
   }
 
@@ -272,64 +332,35 @@ const state = {
 
   /* ---------- thread rendering ---------- */
 
-  function appendUserBubble(value) {
-    const row = create('div', 'msg user');
+  function openWorkspacePath(path) {
+    if (!path) return;
+    if (fileOpenMode(path) === 'native') openWorkspaceFileNatively(path);
+    else shell.openFile(path);
+  }
+
+  function renderThread(projectedTurns) {
+    const turns =
+      projectedTurns ||
+      projectConversation(state.serverMessages, { turnMeta: state.turnMeta });
+    renderConversation($('thread'), turns, {
+      labels: conversationLabels(),
+      markdownLabels: markdownLabels(),
+      actions: { openFile: openWorkspacePath },
+    });
+    updateEmptyState();
+    return turns;
+  }
+
+  function appendOptimisticUser(value) {
+    const row = create('div', 'msg user turn-optimistic');
     row.append(create('div', 'user-bubble', value));
     $('thread').append(row);
     updateEmptyState();
     scrollThread();
   }
 
-  function toolButton(tool) {
-    const isError = tool.outcome === 'error';
-    const button = create('button', `tool-line${isError ? ' error' : ''}`);
-    button.type = 'button';
-    button.title = text('ui.results.view');
-    button.dataset.callId = tool.call_id || '';
-    const mark = create('span', 'tool-check');
-    setIcon(mark, isError ? 'alert' : 'check');
-    button.append(
-      mark,
-      create('span', '', tool.summary || tool.name || ''),
-      create('span', 'tool-name', tool.name || ''),
-    );
-    button.addEventListener('click', () => openResource('soma-resource://results'));
-    return button;
-  }
-
-  function markMessageRow(row, message) {
-    if (typeof message.message_id === 'number' && Number.isFinite(message.message_id)) {
-      row.dataset.messageId = String(message.message_id);
-    }
-    return row;
-  }
-
-  function appendServerMessage(message) {
-    if (!message || typeof message !== 'object') return;
-    const thread = $('thread');
-    if (message.role === 'user') {
-      const row = markMessageRow(create('div', 'msg user'), message);
-      row.append(create('div', 'user-bubble', typeof message.text === 'string' ? message.text : ''));
-      thread.append(row);
-      return;
-    }
-    if (message.role !== 'assistant') return;
-    const body = typeof message.text === 'string' ? message.text : '';
-    const tools = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-    if (!body.trim() && tools.length === 0) return;
-    const row = markMessageRow(create('div', 'msg assistant'), message);
-    row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
-    if (body.trim()) {
-      const answer = create('div', 'answer-text markdown-body');
-      updateMarkdown(answer, body, { streaming: false, labels: markdownLabels() });
-      row.append(answer);
-    }
-    if (tools.length) {
-      const lines = create('div', 'tool-lines');
-      tools.forEach((tool) => lines.append(toolButton(tool)));
-      row.append(lines);
-    }
-    thread.append(row);
+  function removeOptimisticUser() {
+    document.querySelectorAll('.turn-optimistic').forEach((row) => row.remove());
   }
 
   function appendWorking() {
@@ -395,7 +426,7 @@ const state = {
   }
 
   function appendNote(value, statsText) {
-    const row = markMessageRow(create('div', 'msg assistant'), message);
+    const row = create('div', 'msg assistant turn-feedback');
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
     const note = create('p', 'note-text', value);
     if (statsText) note.append(create('span', 'note-stats', ` · ${statsText}`));
@@ -418,7 +449,7 @@ const state = {
   }
 
   function appendErrorCard(message, withRetry, deepLink) {
-    const row = markMessageRow(create('div', 'msg assistant'), message);
+    const row = create('div', 'msg assistant turn-feedback');
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
     const card = create('div', 'error-card');
     const icon = create('span', 'error-icon');
@@ -517,8 +548,7 @@ const state = {
 
   function openArtifact(artifact, trigger) {
     if (artifact.kind === 'file' && artifact.path) {
-      if (fileOpenMode(artifact.path) === 'native') openWorkspaceFileNatively(artifact.path);
-      else shell.openFile(artifact.path);
+      openWorkspacePath(artifact.path);
       return;
     }
     openPreview(artifact.tool, trigger);
@@ -598,8 +628,9 @@ const state = {
     ) {
       state.compactedExpanded = true;
       syncCompactionBoundary();
-      line = findConversationToolLine(callId) || line;
     }
+    revealConversationTool($('thread'), callId);
+    line = findConversationToolLine(callId) || line;
     document.querySelectorAll('.tool-line.is-located').forEach((node) => {
       node.classList.remove('is-located');
     });
@@ -803,11 +834,19 @@ const state = {
         ? Number(checkpoint.shadowed_to_message_id)
         : null;
     const rows = Array.from(thread.querySelectorAll('.msg[data-message-id]'));
-    let shadowed = [];
+    const shadowed = [];
     rows.forEach((row) => {
       const isShadowed = cutoff !== null && Number(row.dataset.messageId) <= cutoff;
       if (isShadowed) shadowed.push(row);
       row.hidden = isShadowed && !state.compactedExpanded;
+    });
+    Array.from(thread.querySelectorAll('.conversation-turn')).forEach((turn) => {
+      const turnRows = Array.from(turn.querySelectorAll('.msg[data-message-id]'));
+      if (!turnRows.length) return;
+      const allShadowed =
+        cutoff !== null &&
+        turnRows.every((row) => Number(row.dataset.messageId) <= cutoff);
+      turn.hidden = allShadowed && !state.compactedExpanded;
     });
     const boundary = thread.querySelector('.compaction-boundary');
     if (cutoff === null || !shadowed.length) {
@@ -826,7 +865,18 @@ const state = {
     toggle.setAttribute('aria-label', toggleTitle);
     toggle.setAttribute('aria-expanded', state.compactedExpanded ? 'true' : 'false');
     const lastShadowed = shadowed[shadowed.length - 1];
-    if (lastShadowed.nextElementSibling !== node) lastShadowed.after(node);
+    const lastTurn = lastShadowed.closest('.conversation-turn');
+    let anchor = lastShadowed;
+    if (lastTurn) {
+      const turnRows = Array.from(lastTurn.querySelectorAll('.msg[data-message-id]'));
+      if (
+        turnRows.length &&
+        turnRows.every((row) => Number(row.dataset.messageId) <= cutoff)
+      ) {
+        anchor = lastTurn;
+      }
+    }
+    if (anchor.nextElementSibling !== node) anchor.after(node);
   }
 
   function renderContextInto(container) {
@@ -2686,12 +2736,10 @@ const state = {
     if (mode === 'send' && !outgoing) return;
     state.cancelRequested = false;
     removeStreamingDraft();
+    removeOptimisticUser();
     disableRetryButtons();
-    document.querySelectorAll('.error-card').forEach((card) => {
-      const row = card.closest('.msg');
-      if (row) row.remove();
-    });
-    if (mode === 'send') appendUserBubble(outgoing);
+    document.querySelectorAll('.turn-feedback').forEach((row) => row.remove());
+    if (mode === 'send') appendOptimisticUser(outgoing);
     setBusy(true);
     appendWorking();
     let turn;
@@ -2708,22 +2756,35 @@ const state = {
         messages: state.serverMessages.slice(),
       };
     }
-    await handleTurnResult(turn, { optimisticUser: mode === 'send' });
+    await handleTurnResult(turn);
   }
 
-  async function handleTurnResult(turn, options) {
-    const optimisticUser = !!(options && options.optimisticUser);
+  async function handleTurnResult(turn) {
     // 取消点击若与正常完成竞态，以服务端已完成为准，避免把成功回合标成停止。
     const cancelled = !!turn && (turn.status === 'cancelled' || (state.cancelRequested && turn.status !== 'completed'));
     removeStreamingDraft();
     removeWorking();
+    removeOptimisticUser();
     const messages = turn && Array.isArray(turn.messages) ? turn.messages : state.serverMessages;
-    const start = state.renderedCount + (optimisticUser ? 1 : 0);
-    for (let index = Math.max(0, start); index < messages.length; index += 1) {
-      appendServerMessage(messages[index]);
-    }
     state.serverMessages = messages;
-    state.renderedCount = messages.length;
+    if (messages.length) {
+      const projected = projectConversation(messages);
+      const lastTurn = projected[projected.length - 1];
+      if (lastTurn) {
+        const status = cancelled
+          ? 'cancelled'
+          : turn && typeof turn.status === 'string' && turn.status
+            ? turn.status
+            : 'completed';
+        const durationMs =
+          turn && turn.stats && typeof turn.stats.duration_ms === 'number'
+            ? turn.stats.duration_ms
+            : null;
+        state.turnMeta[lastTurn.id] = { status, durationMs };
+      }
+    }
+    renderThread();
+    syncCompactionBoundary();
     updateEmptyState();
     updateWorkbenchViews();
     if (turn && turn.stats && Number(turn.stats.compactions) > 0) {
@@ -2775,15 +2836,17 @@ const state = {
     try {
       const messages = await invoke('history');
       state.serverMessages = Array.isArray(messages) ? messages : [];
-      state.renderedCount = state.serverMessages.length;
+      state.turnMeta = {};
+      resetConversation($('thread'));
       $('thread').replaceChildren();
-      state.serverMessages.forEach((message) => appendServerMessage(message));
+      renderThread();
       updateEmptyState();
       await refreshContextCheckpoint();
       updateWorkbenchViews();
     } catch (_) {
       state.serverMessages = [];
-      state.renderedCount = 0;
+      state.turnMeta = {};
+      resetConversation($('thread'));
       $('thread').replaceChildren();
       appendErrorCard(text('error.generic'), false);
       updateEmptyState();
@@ -2799,7 +2862,7 @@ const state = {
     shell.refreshLayout();
     $('bootError').hidden = true;
     state.serverMessages = [];
-    state.renderedCount = 0;
+    state.turnMeta = {};
     state.workingEl = null;
     state.streamEl = null;
     state.streamText = '';
@@ -2830,6 +2893,7 @@ const state = {
     if ($('modelKeyInput')) $('modelKeyInput').value = '';
     setModelStatus('');
     setModelError('');
+    resetConversation($('thread'));
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setBusy(false);

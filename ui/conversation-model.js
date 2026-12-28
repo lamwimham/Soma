@@ -1,0 +1,308 @@
+/* Pure projection from committed conversation messages to structured turns, steps, and blocks. */
+
+const TOOL_STATES = new Set(['preparing', 'running', 'ok', 'error', 'stopped']);
+const TURN_STATUSES = new Set([
+  'completed',
+  'running',
+  'failed',
+  'stopped',
+  'cancelled',
+  'timed_out',
+  'interrupted',
+]);
+const BLOCK_KINDS = new Set(['reasoning', 'text', 'tool_call']);
+
+function normalizeMessageId(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value !== '') return value;
+  return null;
+}
+
+function readDurationMs(value) {
+  if (!value || typeof value !== 'object') return null;
+  for (const raw of [value.duration_ms, value.elapsed_ms]) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw;
+  }
+  return null;
+}
+
+function readTimestamp(value) {
+  if (typeof value !== 'string' || value === '') return '';
+  return value;
+}
+
+function durationBetween(start, end) {
+  if (!start || !end) return null;
+  const startMs = Date.parse(start);
+  const endMs = Date.parse(end);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return null;
+  return endMs - startMs;
+}
+
+function normalizeTurnStatus(value) {
+  return typeof value === 'string' && TURN_STATUSES.has(value) ? value : '';
+}
+
+function toolPath(tool, name) {
+  const body = typeof tool.body === 'string' ? tool.body : '';
+  if (body) {
+    try {
+      const data = JSON.parse(body);
+      if (data && typeof data.path === 'string' && data.path) return data.path;
+    } catch (_) {
+      const match = /"path"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(body);
+      if (match) {
+        try {
+          const path = JSON.parse(`"${match[1]}"`);
+          if (typeof path === 'string' && path) return path;
+        } catch (_) {
+          // 忽略无法解码的截断路径。
+        }
+      }
+    }
+  }
+  if (name === 'write_file') {
+    const match = /^File written:\s*(.+)$/.exec(String(tool.summary || ''));
+    if (match) return match[1].trim();
+  }
+  return '';
+}
+
+function resolveToolState(tool) {
+  if (typeof tool.state === 'string' && TOOL_STATES.has(tool.state)) return tool.state;
+  if (tool.outcome === 'error') {
+    const code = typeof tool.body === 'string' ? tool.body.trim() : '';
+    return code === 'cancelled' || code === 'not_executed' ? 'stopped' : 'error';
+  }
+  if (tool.outcome === 'result') return 'ok';
+  return 'preparing';
+}
+
+function projectTool(tool) {
+  if (!tool || typeof tool !== 'object') return null;
+  const callId = typeof tool.call_id === 'string' ? tool.call_id.trim() : '';
+  const name = typeof tool.name === 'string' ? tool.name.trim() : '';
+  if (!callId || !name) return null;
+  return {
+    callId,
+    name,
+    outcome: tool.outcome === 'error' || tool.outcome === 'result' ? tool.outcome : '',
+    state: resolveToolState(tool),
+    summary: typeof tool.summary === 'string' ? tool.summary : '',
+    body: typeof tool.body === 'string' ? tool.body : null,
+    durationMs: readDurationMs(tool),
+    path: toolPath(tool, name),
+  };
+}
+
+function projectBlocks(message, stepId, toolByCallId) {
+  const rawBlocks = Array.isArray(message.blocks)
+    ? message.blocks.filter(
+        (block) =>
+          block &&
+          typeof block === 'object' &&
+          typeof block.kind === 'string' &&
+          BLOCK_KINDS.has(block.kind),
+      )
+    : [];
+  const blocks = [];
+  const usedTools = new Set();
+
+  if (rawBlocks.length) {
+    rawBlocks.forEach((raw, index) => {
+      if (raw.kind === 'reasoning') {
+        const text = typeof raw.text === 'string' ? raw.text : '';
+        if (!text.trim()) return;
+        blocks.push({
+          id: `reasoning-${stepId}-${index}`,
+          stepId,
+          kind: 'reasoning',
+          role: 'process',
+          text,
+          state: raw.state === 'running' ? 'running' : 'done',
+          durationMs: readDurationMs(raw),
+        });
+        return;
+      }
+      if (raw.kind === 'text') {
+        const text = typeof raw.text === 'string' ? raw.text : '';
+        if (!text.trim()) return;
+        blocks.push({
+          id: `text-${stepId}-${index}`,
+          stepId,
+          kind: 'text',
+          role: 'process',
+          text,
+        });
+        return;
+      }
+      const callId = typeof raw.call_id === 'string' ? raw.call_id.trim() : '';
+      const tool = callId ? toolByCallId.get(callId) : null;
+      if (!tool || usedTools.has(callId)) return;
+      usedTools.add(callId);
+      blocks.push({
+        id: `tool-${stepId}-${callId}`,
+        stepId,
+        kind: 'tool_call',
+        role: 'process',
+        tool,
+      });
+    });
+  } else {
+    const text = typeof message.text === 'string' ? message.text : '';
+    if (text.trim()) {
+      blocks.push({
+        id: `text-${stepId}-0`,
+        stepId,
+        kind: 'text',
+        role: 'process',
+        text,
+      });
+    }
+  }
+
+  // 兼容未在 blocks 中引用但仍存在于 tool_calls 的记录，避免历史内容丢失。
+  for (const [callId, tool] of toolByCallId) {
+    if (usedTools.has(callId)) continue;
+    usedTools.add(callId);
+    blocks.push({
+      id: `tool-${stepId}-${callId}`,
+      stepId,
+      kind: 'tool_call',
+      role: 'process',
+      tool,
+    });
+  }
+  return blocks;
+}
+
+function projectStep(message, index) {
+  const messageId = normalizeMessageId(message.message_id);
+  const stepId = `step-${messageId === null ? index : messageId}`;
+  const toolByCallId = new Map();
+  if (Array.isArray(message.tool_calls)) {
+    message.tool_calls.forEach((rawTool) => {
+      const tool = projectTool(rawTool);
+      if (tool && !toolByCallId.has(tool.callId)) toolByCallId.set(tool.callId, tool);
+    });
+  }
+  const blocks = projectBlocks(message, stepId, toolByCallId);
+  if (!blocks.length) return null;
+  return {
+    id: stepId,
+    messageId,
+    createdAt: readTimestamp(message.created_at),
+    blocks,
+  };
+}
+
+function createUserView(message) {
+  if (!message || typeof message !== 'object') return null;
+  return {
+    messageId: normalizeMessageId(message.message_id),
+    text: typeof message.text === 'string' ? message.text : '',
+    createdAt: readTimestamp(message.created_at),
+  };
+}
+
+function createTurnShell(userMessage, fallbackIndex, userMessageIndex) {
+  const user = createUserView(userMessage);
+  const id = user && user.messageId !== null
+    ? `turn-${user.messageId}`
+    : user
+      ? `turn-index-${userMessageIndex}`
+      : `turn-synthetic-${normalizeMessageId(userMessage?.message_id) ?? fallbackIndex}`;
+  return { id, user, steps: [] };
+}
+
+function finalizeTurn(shell, meta) {
+  const override =
+    meta && typeof meta === 'object' && meta[shell.id] && typeof meta[shell.id] === 'object'
+      ? meta[shell.id]
+      : null;
+  const status = normalizeTurnStatus(override && override.status) || 'completed';
+  const lastStep = shell.steps[shell.steps.length - 1] || null;
+  let finalBlock = null;
+  if (lastStep) {
+    for (let index = lastStep.blocks.length - 1; index >= 0; index -= 1) {
+      const block = lastStep.blocks[index];
+      if (block.kind === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        finalBlock = block;
+        break;
+      }
+    }
+    if (finalBlock) finalBlock.role = 'answer';
+  }
+  const processItems = [];
+  shell.steps.forEach((step) => {
+    step.blocks.forEach((block) => {
+      if (block.role === 'process') processItems.push(block);
+    });
+  });
+  const startedAt =
+    (shell.user && shell.user.createdAt) ||
+    (shell.steps[0] && shell.steps[0].createdAt) ||
+    '';
+  const endedAt =
+    (lastStep && lastStep.createdAt) ||
+    startedAt;
+  let durationMs = durationBetween(startedAt, endedAt);
+  if (
+    override &&
+    typeof override.durationMs === 'number' &&
+    Number.isFinite(override.durationMs) &&
+    override.durationMs >= 0
+  ) {
+    durationMs = override.durationMs;
+  }
+  const toolCount = processItems.reduce(
+    (count, block) => count + (block.kind === 'tool_call' ? 1 : 0),
+    0,
+  );
+  return {
+    id: shell.id,
+    user: shell.user,
+    steps: shell.steps,
+    status,
+    startedAt,
+    endedAt,
+    durationMs,
+    processItems,
+    finalAnswer: finalBlock
+      ? {
+          blockId: finalBlock.id,
+          stepId: finalBlock.stepId,
+          text: finalBlock.text,
+        }
+      : null,
+    toolCount,
+  };
+}
+
+/** Project committed history into turns with stable IDs, optional blocks, and legacy fallback. */
+export function projectConversation(messages, options = {}) {
+  const list = Array.isArray(messages) ? messages : [];
+  const meta = options && options.turnMeta && typeof options.turnMeta === 'object'
+    ? options.turnMeta
+    : {};
+  const shells = [];
+  let current = null;
+  list.forEach((message, index) => {
+    if (!message || typeof message !== 'object') return;
+    if (message.role === 'user') {
+      current = createTurnShell(message, index, index);
+      shells.push(current);
+      return;
+    }
+    if (message.role !== 'assistant') return;
+    const step = projectStep(message, index);
+    if (!step) return;
+    if (!current) {
+      const seed = normalizeMessageId(message.message_id);
+      current = createTurnShell(null, seed === null ? index : seed, index);
+      shells.push(current);
+    }
+    current.steps.push(step);
+  });
+  return shells.map((shell) => finalizeTurn(shell, meta));
+}
