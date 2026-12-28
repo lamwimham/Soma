@@ -162,14 +162,21 @@ Current mapping (Slice 3 implemented in #199):
   infers reasoning from text or tool names, and does not send reasoning back in model context.
   Non-streaming fallback streams reasoning before answer text; old `reset`/`delta` consumers remain
   compatible.
-- Live UI events reuse the existing `model-stream` event channel with optional fields:
-  `reasoning_delta {text}`, `tool_started {call_id, name, state: "running"}`,
-  `tool_finished {call_id, name, state, outcome, summary, duration_ms?}` alongside `reset`/`delta`.
-  Tool events never carry arguments or result bodies; summaries are bounded to 512 bytes and use
-  catalog copy/stable codes. The active turn renders a lightweight live process strip (`live-process`)
-  for streaming reasoning and running/finished tool rows, then swaps to the committed structured
-  turn on `TurnView`. History `ToolView` includes `state` (`ok`/`error`/`stopped`) and optional
-  `duration_ms`; `MessageView.blocks` matches the persisted shape.
+- Live UI events reuse the existing `model-stream` event channel. Every event carries the turn
+  `request_id` and is emitted only to the originating window: `reset {request_id}` and
+  `delta {request_id, text}`, `reasoning_delta {request_id, text}`,
+  `tool_started {request_id, call_id, name, state: "running"}`,
+  `tool_finished {request_id, call_id, name, state, outcome, summary, duration_ms?}`. The frontend
+  records the active stream ID from `reset` and ignores events with a missing or mismatched
+  `request_id`, preventing stale cancelled-turn events from polluting a later turn. Tool events never
+  carry arguments or result bodies; summaries are bounded to 512 bytes and use catalog copy/stable
+  codes. The active turn renders a lightweight live process strip (`live-process`) for ordered
+  reasoning, intermediate process text, and running/finished tool rows, then swaps to the committed
+  structured turn on `TurnView`. Streamed text moves into the process timeline when a tool or later
+  process item starts so the final answer draft remains after process rows; reasoning settles to
+  `done` when text streaming starts, when a tool starts, and on the next round `reset`. History
+  `ToolView` includes `state` (`ok`/`error`/`stopped`) and optional `duration_ms`;
+  `MessageView.blocks` matches the persisted shape.
 - **Slice 2 frontend projection (#198):** `ui/conversation-model.js` consumes `history` and
   produces turns keyed by user `message_id` (`turn-{id}`; synthetic `turn-synthetic-{id}` for an
   assistant-only prefix), steps keyed by assistant `message_id`, and blocks with stable IDs. The
@@ -340,10 +347,12 @@ browser:
 - `ui/conversation.js`: incremental renderer for turns in `#thread` (user bubble, foldable process
   disclosure, reasoning rows, tool rows, Markdown process/answer blocks), preserving node identity
   by turn ID and disclosure state across updates, plus `createLiveProcess` for active-turn
-  reasoning/tool lifecycle events.
+  event-ordered process text, reasoning finalization, and tool lifecycle rows.
 - `ui/app.js`: projects `state.serverMessages` with `turnMeta` from live turn results, renders turns,
-  resets session state, routes Activity locate through `revealConversationTool`, and keeps streaming
-  drafts, Results/Activity, compaction boundary, and composer integration.
+  resets session state, routes Activity locate through `revealConversationTool`, filters
+  `model-stream` events by the active `request_id`, flushes intermediate streaming text into the
+  live process before tools/process items, and keeps streaming drafts, Results/Activity, compaction
+  boundary, and composer integration.
 - `ui/style.css`: add a conversation/Markdown/process section using existing surface/typography
   tokens; avoid raw color literals or new design sprawl.
 - Catalog (`crates/app/src/catalog.rs` + `UI_KEYS`): add all new copy keys (working/thought-for,

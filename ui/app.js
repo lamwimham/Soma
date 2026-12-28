@@ -47,6 +47,7 @@ const state = {
     liveProcess: null,
     streamEl: null,
     streamText: '',
+    activeStreamId: null,
     memoryItems: [],
     memoryQuery: '',
     memoryBusy: false,
@@ -420,6 +421,15 @@ const state = {
     updateEmptyState();
   }
 
+  function flushStreamingDraftToProcess() {
+    if (!state.streamEl && !state.streamText) return;
+    const draft = state.streamText;
+    if (draft && draft.trim()) {
+      ensureLiveProcess().addProcessText(draft);
+    }
+    removeStreamingDraft();
+  }
+
   function ensureStreamingDraft() {
     if (state.streamEl && state.streamEl.isConnected) return state.streamEl;
     const row = create('div', 'msg assistant streaming');
@@ -436,13 +446,18 @@ const state = {
     if (!state.busy || state.cancelRequested) return;
     const payload = event && event.payload ? event.payload : null;
     if (!payload) return;
+    const requestId = typeof payload.request_id === 'string' ? payload.request_id : '';
+    if (!requestId) return;
     if (payload.kind === 'reset') {
-      removeStreamingDraft();
+      state.activeStreamId = requestId;
+      flushStreamingDraftToProcess();
       if (state.liveProcess) state.liveProcess.beginRound();
       return;
     }
+    if (!state.activeStreamId || requestId !== state.activeStreamId) return;
     if (payload.kind === 'reasoning_delta') {
       if (typeof payload.text === 'string' && payload.text) {
+        flushStreamingDraftToProcess();
         ensureLiveProcess().reasoningDelta(payload.text);
         scrollThread();
       }
@@ -450,6 +465,7 @@ const state = {
     }
     if (payload.kind === 'tool_started') {
       if (typeof payload.call_id === 'string' && payload.call_id) {
+        flushStreamingDraftToProcess();
         ensureLiveProcess().toolStarted(payload.call_id, payload.name);
         scrollThread();
       }
@@ -463,6 +479,7 @@ const state = {
       return;
     }
     if (payload.kind !== 'delta' || typeof payload.text !== 'string' || !payload.text) return;
+    if (state.liveProcess) state.liveProcess.endReasoning();
     const row = ensureStreamingDraft();
     state.streamText += payload.text;
     const body = row.querySelector('.answer-text');
@@ -2782,6 +2799,7 @@ const state = {
     const outgoing = mode === 'send' ? (options.text || '').trim() : null;
     if (mode === 'send' && !outgoing) return;
     state.cancelRequested = false;
+    state.activeStreamId = null;
     removeStreamingDraft();
     removeLiveProcess();
     removeOptimisticUser();
@@ -2814,6 +2832,7 @@ const state = {
     removeWorking();
     removeLiveProcess();
     removeOptimisticUser();
+    state.activeStreamId = null;
     const messages = turn && Array.isArray(turn.messages) ? turn.messages : state.serverMessages;
     state.serverMessages = messages;
     if (messages.length) {
@@ -2886,6 +2905,7 @@ const state = {
       const messages = await invoke('history');
       state.serverMessages = Array.isArray(messages) ? messages : [];
       state.turnMeta = {};
+      state.activeStreamId = null;
       removeLiveProcess();
       resetConversation($('thread'));
       $('thread').replaceChildren();
@@ -2896,6 +2916,7 @@ const state = {
     } catch (_) {
       state.serverMessages = [];
       state.turnMeta = {};
+      state.activeStreamId = null;
       removeLiveProcess();
       resetConversation($('thread'));
       $('thread').replaceChildren();
@@ -2918,6 +2939,7 @@ const state = {
     state.liveProcess = null;
     state.streamEl = null;
     state.streamText = '';
+    state.activeStreamId = null;
     state.cancelRequested = false;
     state.contextCheckpoint = null;
     state.contextError = '';

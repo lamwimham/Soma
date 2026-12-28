@@ -32,7 +32,9 @@ workspace Preview/native-open boundary. Persisted assistant blocks (reasoning/te
 references) and tool durations are local conversation data and never enter model context or
 audit metadata. Live `model-stream` reasoning/tool events carry only bounded display fields
 (call id, tool name, state, bounded summary, outcome, optional duration): arguments, result
-bodies, and raw tool output never cross that event channel or enter logs/audit. Response byte
+bodies, and raw tool output never cross that event channel or enter logs/audit. Live events carry
+the turn `request_id`, are emitted only to the originating window, and are ignored by the frontend
+when they do not match the active stream. Response byte
 budgets are enforced during stream accumulation: exceeding the configured limit stops observer
 deltas, signals the transport/credential stream chain to stop reading without flushing pending
 redaction tails, and returns `response_limit` without persisting partial output.
