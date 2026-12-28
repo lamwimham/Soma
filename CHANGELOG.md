@@ -16,7 +16,9 @@ All notable changes are recorded here. Tags follow [versioning](docs/versioning.
   folder picker; validated `set_workspace_root` with active-turn guard, persisted settings,
   runtime rebuild, and `workspace_root` in bootstrap (#170).
 - Interface icon set vendored from Lucide 1.96.0 (ISC) and Phosphor 2.1.1 (MIT) filled
-  folder/file glyphs, with third-party license notices and icon contract checks (#171/#172).
+  folder/file glyphs, with distinct Lucide glyphs for settings, Guide, split, fullscreen and
+  Workbench chrome controls, third-party license notices and icon contract checks
+  (#171/#172/#173/#174).
 - Token-budgeted context compaction with append-only checkpoints, summary validation/retry, and
   proactive threshold plus overflow recovery (#157).
 - Seatbelt-sandboxed workspace script execution on macOS with scoped paths, timeouts, bounded
