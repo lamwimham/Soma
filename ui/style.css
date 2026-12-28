@@ -447,6 +447,11 @@ body.has-messages .thread-wrap { display: block; }
 .turn-process-text .md-paragraph { line-height: 21px; }
 .turn-step > .turn-answer { margin-top: 4px; }
 .turn-step > .turn-step-process + .turn-answer { margin-top: 10px; }
+.turn-steps, .turn-step, .turn-answer { min-width: 0; }
+.turn-answer-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.turn-answer-copy { height: 24px; padding: 0 7px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-3); font: inherit; font-size: 11px; line-height: 16px; cursor: pointer; }
+.turn-answer-copy:hover { background: var(--interactive); color: var(--ink); }
+.turn-answer-copy[data-copy-state="failed"] { color: var(--danger); }
 
 .reasoning-row { min-width: 0; }
 .reasoning-toggle {

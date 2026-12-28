@@ -581,6 +581,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.conversation.card_duration", "Duration"),
     ("ui.conversation.card_truncated", "Truncated"),
     ("ui.conversation.open_results", "View in Results"),
+    ("ui.conversation.copy_reply", "Copy reply"),
     ("a11y.reasoning_details", "Reasoning details"),
     ("ui.permissions.label", "Permissions"),
     ("ui.permissions.read_only", "Read Only"),

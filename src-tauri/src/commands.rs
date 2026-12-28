@@ -232,6 +232,7 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.card_duration",
     "ui.conversation.card_truncated",
     "ui.conversation.open_results",
+    "ui.conversation.copy_reply",
     "a11y.reasoning_details",
     "ui.turn.stopped",
     "ui.turn.stopping",

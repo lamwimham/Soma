@@ -1,6 +1,6 @@
 /* Structured conversation turns: reasoning rows, tool process rows, and foldable process disclosures. */
 import { setIcon } from './dom.js';
-import { updateMarkdown } from './markdown.js';
+import { bindCopyButton, updateMarkdown } from './markdown.js';
 
 const views = new WeakMap();
 let detailSequence = 0;
@@ -620,6 +620,30 @@ function buildTurn(turn, index, ctx, view) {
         streaming: false,
       });
       stepEl.appendChild(answerEl);
+      if (answerBlock.text) {
+        const actions = make(ctx.doc, 'div', 'turn-answer-actions');
+        const copy = make(
+          ctx.doc,
+          'button',
+          'turn-answer-copy',
+          ctx.labels.copyReply || '',
+        );
+        copy.type = 'button';
+        copy.title = ctx.labels.copyReply || '';
+        copy.setAttribute('aria-label', ctx.labels.copyReply || '');
+        bindCopyButton(
+          copy,
+          answerBlock.text,
+          {
+            copy: ctx.labels.copyReply || '',
+            copied: ctx.labels.copied || ctx.labels.copyReply || '',
+            copyFailed: ctx.labels.copyFailed || ctx.labels.copyReply || '',
+          },
+          ctx.doc,
+        );
+        actions.appendChild(copy);
+        stepEl.appendChild(actions);
+      }
     }
     stepsEl.appendChild(stepEl);
   });
