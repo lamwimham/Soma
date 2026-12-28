@@ -10,8 +10,9 @@ use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
-    CompactionCheckpoint, ConversationMessage, ConversationStoreError, DispatchRecord,
-    ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
+    assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage,
+    ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
+    ToolCallRecord, ToolOutcome, TurnInput,
 };
 use agent_core::identity::ExecutionId;
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
@@ -569,8 +570,11 @@ pub struct ToolView {
     pub call_id: String,
     pub name: String,
     pub outcome: String,
+    pub state: String,
     pub summary: String,
     pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -579,6 +583,8 @@ pub struct MessageView {
     pub role: String,
     pub text: String,
     pub tool_calls: Vec<ToolView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<AssistantBlock>,
     pub created_at: String,
 }
 
@@ -938,39 +944,128 @@ pub fn cancel_turn(state: State<'_, AppState>) -> bool {
     false
 }
 
-/// 把模型读取路径中的文本增量转发给当前窗口；这里的文本只用于临时展示。
+/// 把模型读取路径与工具生命周期的临时事件转发给当前窗口；它们只用于展示。
 #[derive(Clone, Serialize)]
 struct ModelStreamEvent {
     kind: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+}
+
+impl ModelStreamEvent {
+    fn reset() -> Self {
+        Self::text("reset", "")
+    }
+
+    fn text(kind: &'static str, text: &str) -> Self {
+        Self {
+            kind,
+            text: text.to_owned(),
+            call_id: None,
+            name: None,
+            state: None,
+            summary: None,
+            outcome: None,
+            duration_ms: None,
+        }
+    }
+
+    fn tool_started(call_id: &str, name: &str) -> Self {
+        Self {
+            kind: "tool_started",
+            text: String::new(),
+            call_id: Some(call_id.to_owned()),
+            name: Some(name.to_owned()),
+            state: Some("running"),
+            summary: None,
+            outcome: None,
+            duration_ms: None,
+        }
+    }
+
+    fn tool_finished(
+        translator: &Translator,
+        call_id: &str,
+        name: &str,
+        outcome: &ToolOutcome,
+        duration_ms: Option<u64>,
+    ) -> Self {
+        let outcome_kind = match outcome {
+            ToolOutcome::Result { .. } => "result",
+            ToolOutcome::Error { .. } => "error",
+        };
+        let summary = bounded_text(&tool_summary(translator, name, outcome), 512).0;
+        Self {
+            kind: "tool_finished",
+            text: String::new(),
+            call_id: Some(call_id.to_owned()),
+            name: Some(name.to_owned()),
+            state: Some(tool_state(outcome)),
+            summary: Some(summary),
+            outcome: Some(outcome_kind),
+            duration_ms,
+        }
+    }
 }
 
 struct TauriModelStream {
     app: AppHandle,
+    translator: Translator,
+}
+
+impl TauriModelStream {
+    fn emit(&self, event: ModelStreamEvent) {
+        let _ = self.app.emit("model-stream", event);
+    }
 }
 
 impl ModelStreamObserver for TauriModelStream {
     fn on_round_started(&self) {
-        let _ = self.app.emit(
-            "model-stream",
-            ModelStreamEvent {
-                kind: "reset",
-                text: String::new(),
-            },
-        );
+        self.emit(ModelStreamEvent::reset());
+    }
+
+    fn on_reasoning_delta(&self, delta: &str) {
+        if !delta.is_empty() {
+            self.emit(ModelStreamEvent::text("reasoning_delta", delta));
+        }
     }
 
     fn on_text_delta(&self, delta: &str) {
-        if delta.is_empty() {
-            return;
+        if !delta.is_empty() {
+            self.emit(ModelStreamEvent::text("delta", delta));
         }
-        let _ = self.app.emit(
-            "model-stream",
-            ModelStreamEvent {
-                kind: "delta",
-                text: delta.to_owned(),
-            },
-        );
+    }
+
+    fn on_tool_started(&self, call_id: &str, name: &str) {
+        self.emit(ModelStreamEvent::tool_started(call_id, name));
+    }
+
+    fn on_tool_finished(
+        &self,
+        call_id: &str,
+        name: &str,
+        outcome: &ToolOutcome,
+        duration_ms: Option<u64>,
+    ) {
+        self.emit(ModelStreamEvent::tool_finished(
+            &self.translator,
+            call_id,
+            name,
+            outcome,
+            duration_ms,
+        ));
     }
 }
 
@@ -1015,6 +1110,7 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
     let host = state.host();
     let stream = TauriModelStream {
         app: state.app_handle(),
+        translator: state.translator.clone(),
     };
     let outcome = host
         .run_turn_streaming(&state.scope(), request_id, input, &cancellation, &stream)
@@ -1737,19 +1833,26 @@ async fn history_views(
         .unwrap_or_default()
 }
 
-fn bounded_summary(summary: &str) -> (String, bool) {
-    if summary.len() <= MAX_CONTEXT_SUMMARY_BYTES {
-        return (summary.to_owned(), false);
+fn bounded_text(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_owned(), false);
     }
     let suffix = '…';
-    let mut end = MAX_CONTEXT_SUMMARY_BYTES - suffix.len_utf8();
-    while end > 0 && !summary.is_char_boundary(end) {
+    if max_bytes < suffix.len_utf8() {
+        return (String::new(), true);
+    }
+    let mut end = max_bytes - suffix.len_utf8();
+    while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
     let mut clipped = String::with_capacity(end + suffix.len_utf8());
-    clipped.push_str(&summary[..end]);
+    clipped.push_str(&text[..end]);
     clipped.push(suffix);
     (clipped, true)
+}
+
+fn bounded_summary(summary: &str) -> (String, bool) {
+    bounded_text(summary, MAX_CONTEXT_SUMMARY_BYTES)
 }
 
 fn context_checkpoint_view(checkpoint: CompactionCheckpoint) -> ContextCheckpointView {
@@ -1775,18 +1878,41 @@ fn message_view(message: &ConversationMessage, translator: &Translator) -> Messa
             role: "user".to_owned(),
             text: text.clone(),
             tool_calls: Vec::new(),
+            blocks: Vec::new(),
             created_at: message.created_at.to_rfc3339(),
         },
-        MessageBody::Assistant { text, tool_calls } => MessageView {
-            message_id: message.message_id,
-            role: "assistant".to_owned(),
-            text: text.clone().unwrap_or_default(),
-            tool_calls: tool_calls
-                .iter()
-                .map(|record| tool_view(record, translator))
-                .collect(),
-            created_at: message.created_at.to_rfc3339(),
-        },
+        MessageBody::Assistant {
+            text,
+            tool_calls,
+            blocks,
+        } => {
+            let blocks = if blocks.is_empty() {
+                assistant_blocks(None, text.as_deref(), tool_calls)
+            } else {
+                blocks.clone()
+            };
+            MessageView {
+                message_id: message.message_id,
+                role: "assistant".to_owned(),
+                text: text.clone().unwrap_or_default(),
+                tool_calls: tool_calls
+                    .iter()
+                    .map(|record| tool_view(record, translator))
+                    .collect(),
+                blocks,
+                created_at: message.created_at.to_rfc3339(),
+            }
+        }
+    }
+}
+
+fn tool_state(outcome: &ToolOutcome) -> &'static str {
+    match outcome {
+        ToolOutcome::Result { .. } => "ok",
+        ToolOutcome::Error { code } if matches!(code.as_str(), "cancelled" | "not_executed") => {
+            "stopped"
+        }
+        ToolOutcome::Error { .. } => "error",
     }
 }
 
@@ -1795,12 +1921,7 @@ fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
     let (outcome, body) = match &record.outcome {
         ToolOutcome::Result { value } => {
             let encoded = serde_json::to_string(value).unwrap_or_default();
-            let body = if encoded.len() > 4000 {
-                format!("{}…", &encoded[..4000])
-            } else {
-                encoded
-            };
-            ("result", Some(body))
+            ("result", Some(bounded_text(&encoded, 4000).0))
         }
         ToolOutcome::Error { code } => ("error", Some(code.clone())),
     };
@@ -1808,8 +1929,10 @@ fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
         call_id: record.call_id.clone(),
         name: record.name.clone(),
         outcome: outcome.to_owned(),
+        state: tool_state(&record.outcome).to_owned(),
         summary,
         body,
+        duration_ms: record.duration_ms,
     }
 }
 
@@ -2024,6 +2147,188 @@ mod tests {
             ),
             "Tool failed: permission_denied"
         );
+    }
+
+    fn conversation_message(message_id: i64, body: MessageBody) -> ConversationMessage {
+        ConversationMessage {
+            message_id,
+            execution_id: ExecutionId::from(Uuid::from_u128(1)),
+            body,
+            created_at: chrono::DateTime::parse_from_rfc3339("2026-12-28T09:00:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        }
+    }
+
+    #[test]
+    fn maps_blocks_tool_state_and_duration_in_history_views() {
+        let translator = Translator::default();
+        let record = ToolCallRecord {
+            call_id: "call_1".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "notes/todo.txt", "content": "hi"}),
+            outcome: result(serde_json::json!({"path": "notes/todo.txt", "bytes": 2})),
+            duration_ms: Some(42),
+        };
+        let message = conversation_message(
+            2,
+            MessageBody::Assistant {
+                text: Some("Narration.".to_owned()),
+                tool_calls: vec![record],
+                blocks: vec![
+                    AssistantBlock::Reasoning {
+                        text: "Think first.".to_owned(),
+                        duration_ms: None,
+                    },
+                    AssistantBlock::Text {
+                        text: "Narration.".to_owned(),
+                    },
+                    AssistantBlock::ToolCall {
+                        call_id: "call_1".to_owned(),
+                    },
+                ],
+            },
+        );
+        let view = serde_json::to_value(message_view(&message, &translator)).unwrap();
+        assert_eq!(
+            view["blocks"],
+            serde_json::json!([
+                {"kind": "reasoning", "text": "Think first."},
+                {"kind": "text", "text": "Narration."},
+                {"kind": "tool_call", "call_id": "call_1"}
+            ])
+        );
+        assert_eq!(view["tool_calls"][0]["state"], "ok");
+        assert_eq!(view["tool_calls"][0]["duration_ms"], 42);
+        assert_eq!(view["tool_calls"][0]["outcome"], "result");
+        assert!(view["tool_calls"][0].get("arguments").is_none());
+
+        let stopped = ToolCallRecord {
+            call_id: "call_2".to_owned(),
+            name: "run_script".to_owned(),
+            arguments: serde_json::json!({}),
+            outcome: ToolOutcome::Error {
+                code: "cancelled".to_owned(),
+            },
+            duration_ms: None,
+        };
+        let view = serde_json::to_value(tool_view(&stopped, &translator)).unwrap();
+        assert_eq!(view["state"], "stopped");
+        assert_eq!(view["outcome"], "error");
+        assert!(view.get("duration_ms").is_none());
+
+        let failed = ToolCallRecord {
+            call_id: "call_3".to_owned(),
+            name: "run_script".to_owned(),
+            arguments: serde_json::json!({}),
+            outcome: ToolOutcome::Error {
+                code: "timeout".to_owned(),
+            },
+            duration_ms: Some(5),
+        };
+        let view = serde_json::to_value(tool_view(&failed, &translator)).unwrap();
+        assert_eq!(view["state"], "error");
+        assert_eq!(view["duration_ms"], 5);
+    }
+
+    #[test]
+    fn legacy_messages_synthesize_blocks_when_history_has_none() {
+        let translator = Translator::default();
+        let message = conversation_message(
+            3,
+            MessageBody::Assistant {
+                text: Some("Legacy reply.".to_owned()),
+                tool_calls: vec![ToolCallRecord {
+                    call_id: "call_legacy".to_owned(),
+                    name: "memory_search".to_owned(),
+                    arguments: serde_json::json!({"query": "tea"}),
+                    outcome: result(serde_json::json!({"matches": []})),
+                    duration_ms: None,
+                }],
+                blocks: Vec::new(),
+            },
+        );
+        let view = serde_json::to_value(message_view(&message, &translator)).unwrap();
+        assert_eq!(
+            view["blocks"],
+            serde_json::json!([
+                {"kind": "text", "text": "Legacy reply."},
+                {"kind": "tool_call", "call_id": "call_legacy"}
+            ])
+        );
+        assert_eq!(view["tool_calls"][0]["state"], "ok");
+        let user = conversation_message(4, MessageBody::User("Question".to_owned()));
+        let user_view = serde_json::to_value(message_view(&user, &translator)).unwrap();
+        assert!(user_view.get("blocks").is_none());
+    }
+
+    #[test]
+    fn bounds_live_tool_events_and_large_result_bodies_safely() {
+        assert_eq!(bounded_text("hello", 10), ("hello".to_owned(), false));
+        assert_eq!(bounded_text("a你b", 4), ("a…".to_owned(), true));
+        let translator = Translator::default();
+        let started =
+            serde_json::to_value(ModelStreamEvent::tool_started("call_1", "run_script")).unwrap();
+        assert_eq!(
+            started,
+            serde_json::json!({
+                "kind": "tool_started",
+                "call_id": "call_1",
+                "name": "run_script",
+                "state": "running"
+            })
+        );
+        assert!(started.get("text").is_none());
+        assert!(started.get("arguments").is_none());
+
+        let finished = serde_json::to_value(ModelStreamEvent::tool_finished(
+            &translator,
+            "call_1",
+            "write_file",
+            &result(serde_json::json!({"path": "notes/todo.txt", "bytes": 2})),
+            Some(42),
+        ))
+        .unwrap();
+        assert_eq!(
+            finished,
+            serde_json::json!({
+                "kind": "tool_finished",
+                "call_id": "call_1",
+                "name": "write_file",
+                "state": "ok",
+                "summary": "File written: notes/todo.txt",
+                "outcome": "result",
+                "duration_ms": 42
+            })
+        );
+        assert!(finished.get("body").is_none());
+        assert!(finished.get("value").is_none());
+
+        let cancelled = serde_json::to_value(ModelStreamEvent::tool_finished(
+            &translator,
+            "call_2",
+            "run_script",
+            &ToolOutcome::Error {
+                code: "cancelled".to_owned(),
+            },
+            None,
+        ))
+        .unwrap();
+        assert_eq!(cancelled["state"], "stopped");
+        assert_eq!(cancelled["outcome"], "error");
+        assert!(cancelled.get("duration_ms").is_none());
+
+        let large = ToolCallRecord {
+            call_id: "call_big".to_owned(),
+            name: "memory_search".to_owned(),
+            arguments: serde_json::json!({}),
+            outcome: result(serde_json::json!({"value": "你".repeat(4000)})),
+            duration_ms: None,
+        };
+        let body = tool_view(&large, &translator).body.unwrap();
+        assert!(body.len() <= 4000);
+        assert!(body.ends_with('…'));
+        assert!(std::str::from_utf8(body.as_bytes()).is_ok());
     }
 
     #[test]

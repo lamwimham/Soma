@@ -1,7 +1,7 @@
 # Conversation rendering model and implementation plan
 
-Status: Slice 1 implemented (2026-12-28, #197) and Slice 2 implemented (2026-12-28, #198);
-later slices proposed (#199–#200). Tracked by #187 in the Conversation Rendering milestone (#12).
+Status: Slice 1 implemented (#197), Slice 2 implemented (#198), and Slice 3 implemented (#199);
+Slice 4 is proposed (#200). Tracked by #187 in the Conversation Rendering milestone (#12).
 Derived from the DSH, OpenCode, and Codex frontends and adapted to Soma's single conversation
 column, local-first security model, and vanilla ES-module UI. This document is the source of truth
 for the target behavior and data contracts.
@@ -148,25 +148,28 @@ Conversation
   PendingInput[]                 # optimistic/queued/steering outside settled turns
 ```
 
-Current mapping and gaps:
+Current mapping (Slice 3 implemented in #199):
 
-- `history` currently returns user messages and assistant messages with `text` and `tool_calls`
-  (`call_id`, `name`, `outcome`, `summary`, `body`). A turn can be approximated by grouping
-  consecutive assistant messages after a user message, and each assistant message is a step.
-- Additive backend changes are needed for the full model:
-  - Persist and return ordered assistant blocks (at minimum `reasoning` blocks alongside `text` and
-    `tool_calls`) with defaults so existing stored rows and old clients still read cleanly.
-  - Persist optional per-call timing (`duration_ms` or `started_at`/`finished_at`) and lifecycle
-    state where available; expose it in `MessageView`/`ToolView` (#179 already reserves
-    `duration_ms`/`elapsed_ms`).
-  - Stream reasoning separately from answer text when the provider supplies it (for example an
-    optional reasoning field in the model provider envelope). Do not infer reasoning from answer
-    text or tool names. Keep existing `model-stream` `reset`/`delta` handling working as the
-    fallback for text-only providers.
-  - Emit live tool lifecycle events (`call_id`, name, state, summary/outcome) so a running tool row
-    can update in place before the committed turn arrives. Tool arguments and result bodies stay
-    bounded and UI-only; they must not enter logs, audit metadata, or prompts beyond the existing
-    tool-result path.
+- `history` returns user messages and assistant messages with `text`, `tool_calls`, and persisted
+  `blocks`. SQLite schema v4 stores `conversation_messages.blocks` (JSON array) and
+  `tool_calls.duration_ms`; v1/v2/v3 databases migrate additively, and legacy rows without blocks
+  synthesize `[Text?, ToolCall...]` from stored text/tool calls with `duration_ms: null`.
+- `TurnUpdate::ToolStep`/`Complete` carry optional `reasoning` alongside existing text/calls;
+  storage persists ordered blocks as `[Reasoning?, Text?, ToolCall...]` and `ToolCallRecord`
+  carries optional measured `duration_ms` (None for validation/denial/skipped calls).
+- The chat-completions adapter parses provider `reasoning_content` (alias `reasoning`) into
+  `ModelResponse.reasoning` and emits `on_reasoning_delta` separately from answer deltas; never
+  infers reasoning from text or tool names, and does not send reasoning back in model context.
+  Non-streaming fallback streams reasoning before answer text; old `reset`/`delta` consumers remain
+  compatible.
+- Live UI events reuse the existing `model-stream` event channel with optional fields:
+  `reasoning_delta {text}`, `tool_started {call_id, name, state: "running"}`,
+  `tool_finished {call_id, name, state, outcome, summary, duration_ms?}` alongside `reset`/`delta`.
+  Tool events never carry arguments or result bodies; summaries are bounded to 512 bytes and use
+  catalog copy/stable codes. The active turn renders a lightweight live process strip (`live-process`)
+  for streaming reasoning and running/finished tool rows, then swaps to the committed structured
+  turn on `TurnView`. History `ToolView` includes `state` (`ok`/`error`/`stopped`) and optional
+  `duration_ms`; `MessageView.blocks` matches the persisted shape.
 - **Slice 2 frontend projection (#198):** `ui/conversation-model.js` consumes `history` and
   produces turns keyed by user `message_id` (`turn-{id}`; synthetic `turn-synthetic-{id}` for an
   assistant-only prefix), steps keyed by assistant `message_id`, and blocks with stable IDs. The
@@ -179,8 +182,8 @@ Current mapping and gaps:
   optional `state` (`preparing|running|ok|error|stopped`) and `duration_ms`/`elapsed_ms`; otherwise
   state derives from `outcome` (`result` -> `ok`, `error` -> `error`, with `cancelled`/
   `not_executed` mapping to `stopped`). Optional live turn metadata (`status`, `durationMs`) is
-  keyed by turn ID; historical duration is computed from message timestamps. Backend persistence
-  and live events for these fields remain #199.
+  keyed by turn ID; historical duration is computed from message timestamps. Slice 3 (#199)
+  persists these fields and streams the live events described next.
 - Backward compatibility: old histories with only `text` + `tool_calls` project to steps with text
   and tool blocks; old `model-stream` events without a phase project to answer text. Unknown blocks
   render as bounded JSON details rather than being dropped.
@@ -255,7 +258,7 @@ literal text.
 
 ## 5. Reasoning rows
 
-Implemented in #198 for projected blocks (live reasoning events arrive with #199).
+Implemented in #198 for projected blocks; live reasoning deltas arrive with #199 (streaming preview).
 
 - Render each non-empty reasoning block as an independent disclosure before/in the turn process
   flow: localized "Thinking" while running or "Thought for {duration}" when settled.
@@ -271,8 +274,10 @@ Implemented in #198 for projected blocks (live reasoning events arrive with #199
 ## 6. Tool call rows
 
 Slice 2 (#198) renders the generic disclosure row, lifecycle states, localized titles, lazy
-bounded inline body, file-open action, durations, and `.tool-line[data-call-id]` anchors. Slice 4
-(#200) adds specialized cards and message actions; Activity/Results keep their existing formatting.
+bounded inline body, file-open action, durations, and `.tool-line[data-call-id]` anchors. Slice 3
+(#199) feeds live `tool_started`/`tool_finished` updates into a live process strip and persists
+`duration_ms`/`state` into committed history. Slice 4 (#200) adds specialized cards and message
+actions; Activity/Results keep their existing formatting.
 
 Every tool call becomes a disclosure row with a shared generic shape plus tool-specific expanded
 cards. The conversation, Activity (#193), and later Results links should share state/outcome
@@ -306,8 +311,8 @@ formatting where practical rather than reimplementing labels.
 ## 7. Process grouping, notices, and live status
 
 Slice 2 (#198) implements completed/failed/stopped/running turn folding for projected turns,
-keeping the final answer visible and preserving disclosure state across updates. Live tool/reasoning
-events and notice rows remain #199.
+keeping the final answer visible and preserving disclosure state across updates. Slice 3 (#199)
+adds live reasoning/tool lifecycle rows during the active turn; notice rows remain #200/follow-up.
 
 - While a turn runs, show ordered process items inline (reasoning, tool rows, notices, intermediate
   narration) followed by the streamed answer. When the turn closes successfully, fold the process
@@ -334,7 +339,8 @@ browser:
   selection.
 - `ui/conversation.js`: incremental renderer for turns in `#thread` (user bubble, foldable process
   disclosure, reasoning rows, tool rows, Markdown process/answer blocks), preserving node identity
-  by turn ID and disclosure state across updates.
+  by turn ID and disclosure state across updates, plus `createLiveProcess` for active-turn
+  reasoning/tool lifecycle events.
 - `ui/app.js`: projects `state.serverMessages` with `turnMeta` from live turn results, renders turns,
   resets session state, routes Activity locate through `revealConversationTool`, and keeps streaming
   drafts, Results/Activity, compaction boundary, and composer integration.
@@ -358,10 +364,10 @@ compaction divider, Results/Activity, or terminal behavior.
    state/duration, and live turn metadata with legacy fallback; group history into turns/steps;
    render reasoning/tool rows with lifecycle states and resettable disclosures; keep existing
    `model-stream` text streaming working.
-3. **Live process and persistence:** provider/host stream support for reasoning deltas and tool
-   lifecycle events; persisted reasoning/blocks and tool durations with old-data compatibility;
-   running shimmer/elapsed status, turn fold-on-completion, failed/stopped behavior, and scroll
-   anchoring.
+3. **Live process and persistence (implemented #199):** provider/host stream support for reasoning
+   deltas and tool lifecycle events; persisted reasoning/blocks and tool durations with old-data
+   compatibility; live process rows during the active turn; running shimmer/elapsed status,
+   turn fold-on-completion, failed/stopped behavior, and scroll anchoring.
 4. **Tool cards and chrome:** specialized cards for write/script/search/skill/MCP, copy/action
    affordances, Results/Activity cross-links, optional presentation policy modes, and polish for
    wide tables/code and large histories.

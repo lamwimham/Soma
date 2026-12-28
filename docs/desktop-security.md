@@ -28,7 +28,11 @@ CJK/entities, and streaming reuse; a future external-link bridge must be UI-init
 `http`/`https`, and use separate OS opener argv rather than WebView navigation. Structured turn,
 reasoning, and tool rows keep model text, reasoning, and tool result bodies as literal text via
 DOM APIs; tool file-open actions only pass validated result-relative paths to the existing
-workspace Preview/native-open boundary.
+workspace Preview/native-open boundary. Persisted assistant blocks (reasoning/text/tool-call
+references) and tool durations are local conversation data and never enter model context or
+audit metadata. Live `model-stream` reasoning/tool events carry only bounded display fields
+(call id, tool name, state, bounded summary, outcome, optional duration): arguments, result
+bodies, and raw tool output never cross that event channel or enter logs/audit.
 
 ## Initial action catalog
 

@@ -146,10 +146,16 @@ async fn pending_attempts_survive_reopening_the_store() {
 fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
     let db = Database::new();
     let path = db.0.join("conversation.sqlite");
+    drop(db.store());
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
-            .pragma_update(None, "application_id", u32::from_be_bytes(*b"SOMA"))
+            .execute_batch(
+                "DROP TABLE tool_attempts;
+                 DROP TABLE compaction_checkpoints;
+                 ALTER TABLE conversation_messages DROP COLUMN blocks;
+                 ALTER TABLE tool_calls DROP COLUMN duration_ms;",
+            )
             .unwrap();
         connection
             .pragma_update(None, "user_version", 1u32)
@@ -160,5 +166,5 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 }

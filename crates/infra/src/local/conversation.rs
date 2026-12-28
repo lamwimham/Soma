@@ -1,10 +1,10 @@
 use std::str::FromStr;
 
 use agent_core::conversation::{
-    ActiveHistory, Admission, CompactionCheckpoint, CompactionDraft, ConversationMessage,
-    ConversationScope, ConversationStore, ConversationStoreError, Execution, ExecutionState,
-    ExecutionStop, MessageBody, ToolCallRecord, TurnInput, TurnUpdate,
-    MAX_COMPACTION_SUMMARY_BYTES, MAX_HISTORY_PAGE,
+    assistant_blocks, ActiveHistory, Admission, AssistantBlock, CompactionCheckpoint,
+    CompactionDraft, ConversationMessage, ConversationScope, ConversationStore,
+    ConversationStoreError, Execution, ExecutionState, ExecutionStop, MessageBody, ToolCallRecord,
+    TurnInput, TurnUpdate, MAX_COMPACTION_SUMMARY_BYTES, MAX_HISTORY_PAGE,
 };
 use agent_core::identity::ExecutionId;
 use async_trait::async_trait;
@@ -204,8 +204,15 @@ fn admit(
                 params![agent, conversation, created_at],
             )
             .map_err(conversation_unavailable)?;
-            let message_id =
-                insert_message(tx, keys, &execution_key, "user", Some(text), &created_at)?;
+            let message_id = insert_message(
+                tx,
+                keys,
+                &execution_key,
+                "user",
+                Some(text),
+                None,
+                &created_at,
+            )?;
             let task = Uuid::now_v7();
             tx.execute(
                 "INSERT INTO tasks (agent_did, conversation_id, task_id, input_message_id)
@@ -366,6 +373,7 @@ fn commit(
     let (state, key) = match update {
         TurnUpdate::ToolStep {
             assistant_text,
+            reasoning,
             calls,
         } => {
             if calls.is_empty()
@@ -377,27 +385,31 @@ fn commit(
             {
                 return Err(StoreError::InvalidInput);
             }
+            let blocks = assistant_blocks(reasoning.as_deref(), assistant_text.as_deref(), &calls);
             let message_id = insert_message(
                 tx,
                 keys,
                 &execution_key,
                 "assistant",
                 assistant_text.as_deref(),
+                Some(&blocks),
                 &created_at,
             )?;
             insert_calls(tx, keys, &execution_key, message_id, calls)?;
             (ExecutionState::Running, "running")
         }
-        TurnUpdate::Complete { reply } => {
+        TurnUpdate::Complete { reply, reasoning } => {
             if reply.trim().is_empty() {
                 return Err(StoreError::InvalidInput);
             }
+            let blocks = assistant_blocks(reasoning.as_deref(), Some(&reply), &[]);
             insert_message(
                 tx,
                 keys,
                 &execution_key,
                 "assistant",
                 Some(&reply),
+                Some(&blocks),
                 &created_at,
             )?;
             (ExecutionState::Completed, "completed")
@@ -439,13 +451,18 @@ fn insert_message(
     execution: &str,
     role: &str,
     text: Option<&str>,
+    blocks: Option<&[AssistantBlock]>,
     created_at: &str,
 ) -> Result<i64, StoreError> {
+    let blocks = blocks
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(conversation_unavailable)?;
     connection
         .query_row(
             "INSERT INTO conversation_messages
-                 (agent_did, conversation_id, execution_id, role, text, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 (agent_did, conversation_id, execution_id, role, text, blocks, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              RETURNING message_id",
             params![
                 keys.agent,
@@ -453,6 +470,7 @@ fn insert_message(
                 execution,
                 role,
                 text,
+                blocks,
                 created_at
             ],
             |row| row.get(0),
@@ -471,13 +489,18 @@ fn insert_calls(
         .prepare_cached(
             "INSERT INTO tool_calls
                  (agent_did, conversation_id, execution_id, message_id, position,
-                  call_id, tool_name, arguments, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                  call_id, tool_name, arguments, outcome, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (agent_did, conversation_id, execution_id, call_id) DO NOTHING",
         )
         .map_err(conversation_unavailable)?;
     for (position, call) in calls.into_iter().enumerate() {
         let outcome = serde_json::to_string(&call.outcome).map_err(conversation_unavailable)?;
+        let duration_ms = call
+            .duration_ms
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| StoreError::InvalidInput)?;
         let changed = statement
             .execute(params![
                 keys.agent,
@@ -489,6 +512,7 @@ fn insert_calls(
                 call.name,
                 call.arguments.to_string(),
                 outcome,
+                duration_ms,
             ])
             .map_err(conversation_unavailable)?;
         if changed == 0 {
@@ -512,8 +536,8 @@ fn history(
                 WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id <= ?3
                 ORDER BY message_id DESC LIMIT ?4
              )
-             SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at,
-                    c.call_id, c.tool_name, c.arguments, c.outcome
+             SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at, p.blocks,
+                    c.call_id, c.tool_name, c.arguments, c.outcome, c.duration_ms
              FROM page p LEFT JOIN tool_calls c USING (agent_did, conversation_id, message_id)
              ORDER BY p.message_id, c.position",
         )
@@ -524,6 +548,19 @@ fn history(
     collect_messages(rows)
 }
 
+fn complete_assistant_blocks(message: &mut ConversationMessage) {
+    if let MessageBody::Assistant {
+        text,
+        tool_calls,
+        blocks,
+    } = &mut message.body
+    {
+        if blocks.is_empty() {
+            *blocks = assistant_blocks(None, text.as_deref(), tool_calls);
+        }
+    }
+}
+
 fn collect_messages(mut rows: rusqlite::Rows<'_>) -> Result<Vec<ConversationMessage>, StoreError> {
     let mut messages = Vec::<ConversationMessage>::new();
     while let Some(row) = rows.next().map_err(conversation_unavailable)? {
@@ -532,23 +569,35 @@ fn collect_messages(mut rows: rusqlite::Rows<'_>) -> Result<Vec<ConversationMess
             .last()
             .is_none_or(|message| message.message_id != message_id)
         {
+            if let Some(previous) = messages.last_mut() {
+                complete_assistant_blocks(previous);
+            }
             messages.push(read_message(row, message_id).map_err(conversation_unavailable)?);
         }
-        if let Some(call_id) = row.get(5).map_err(conversation_unavailable)? {
+        if let Some(call_id) = row.get(6).map_err(conversation_unavailable)? {
             let Some(MessageBody::Assistant { tool_calls, .. }) =
                 messages.last_mut().map(|message| &mut message.body)
             else {
                 return Err(StoreError::Unavailable);
             };
-            let arguments: String = row.get(7).map_err(conversation_unavailable)?;
-            let outcome: String = row.get(8).map_err(conversation_unavailable)?;
+            let arguments: String = row.get(8).map_err(conversation_unavailable)?;
+            let outcome: String = row.get(9).map_err(conversation_unavailable)?;
+            let duration_ms = row
+                .get::<_, Option<i64>>(10)
+                .map_err(conversation_unavailable)?
+                .map(|value| u64::try_from(value).map_err(conversation_unavailable))
+                .transpose()?;
             tool_calls.push(ToolCallRecord {
                 call_id,
-                name: row.get(6).map_err(conversation_unavailable)?,
+                name: row.get(7).map_err(conversation_unavailable)?,
                 arguments: serde_json::from_str(&arguments).map_err(conversation_unavailable)?,
                 outcome: serde_json::from_str(&outcome).map_err(conversation_unavailable)?,
+                duration_ms,
             });
         }
+    }
+    if let Some(last) = messages.last_mut() {
+        complete_assistant_blocks(last);
     }
     Ok(messages)
 }
@@ -569,8 +618,8 @@ fn load_active_history(
                 WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id > ?3
                 ORDER BY message_id DESC LIMIT ?4
              )
-             SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at,
-                    c.call_id, c.tool_name, c.arguments, c.outcome
+             SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at, p.blocks,
+                    c.call_id, c.tool_name, c.arguments, c.outcome, c.duration_ms
              FROM page p LEFT JOIN tool_calls c USING (agent_did, conversation_id, message_id)
              ORDER BY p.message_id, c.position",
         )
@@ -791,10 +840,19 @@ fn commit_compaction(
 fn read_message(row: &Row<'_>, message_id: i64) -> rusqlite::Result<ConversationMessage> {
     let body = match row.get::<_, String>(2)?.as_str() {
         "user" => MessageBody::User(row.get(3)?),
-        "assistant" => MessageBody::Assistant {
-            text: row.get(3)?,
-            tool_calls: Vec::new(),
-        },
+        "assistant" => {
+            let blocks = match row.get::<_, Option<String>>(5)? {
+                Some(raw) => {
+                    serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?
+                }
+                None => Vec::new(),
+            };
+            MessageBody::Assistant {
+                text: row.get(3)?,
+                tool_calls: Vec::new(),
+                blocks,
+            }
+        }
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     Ok(ConversationMessage {

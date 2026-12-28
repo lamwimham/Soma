@@ -244,6 +244,7 @@ impl ModelProvider for DevelopmentProvider {
                 .is_some_and(|message| message.role == ModelRole::User)
         {
             return Ok(ModelResponse {
+                reasoning: String::new(),
                 text: String::new(),
                 tool_calls: vec![ModelToolCall {
                     call_id: format!("dev-write-file-{}", Uuid::new_v4()),
@@ -265,6 +266,7 @@ impl ModelProvider for DevelopmentProvider {
                     .is_some_and(|message| message.role == ModelRole::User)
             {
                 return Ok(ModelResponse {
+                    reasoning: String::new(),
                     text: String::new(),
                     tool_calls: vec![ModelToolCall {
                         call_id: format!("dev-load-skill-{}", Uuid::new_v4()),
@@ -284,6 +286,7 @@ impl ModelProvider for DevelopmentProvider {
             .map(|message| message.text.clone())
             .unwrap_or_default();
         Ok(ModelResponse {
+            reasoning: String::new(),
             text: format!("Development provider reply: {text}"),
             tool_calls: Vec::new(),
             stop_reason: ModelStopReason::EndTurn,

@@ -72,6 +72,51 @@ pub struct ToolCallRecord {
     pub name: String,
     pub arguments: Value,
     pub outcome: ToolOutcome,
+    /// 工具实际执行耗时；未执行或历史旧记录为 None。
+    pub duration_ms: Option<u64>,
+}
+
+/// 助手消息的有序展示块；模型上下文仍只消费 `text` 与 `tool_calls`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AssistantBlock {
+    Reasoning {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    Text {
+        text: String,
+    },
+    ToolCall {
+        call_id: String,
+    },
+}
+
+/// 将已提交的推理、文本与工具调用整理为展示块；旧记录可用相同顺序合成。
+pub fn assistant_blocks(
+    reasoning: Option<&str>,
+    text: Option<&str>,
+    tool_calls: &[ToolCallRecord],
+) -> Vec<AssistantBlock> {
+    let mut blocks = Vec::new();
+    if let Some(reasoning) = reasoning.filter(|value| !value.trim().is_empty()) {
+        blocks.push(AssistantBlock::Reasoning {
+            text: reasoning.to_owned(),
+            duration_ms: None,
+        });
+    }
+    if let Some(text) = text.filter(|value| !value.trim().is_empty()) {
+        blocks.push(AssistantBlock::Text {
+            text: text.to_owned(),
+        });
+    }
+    for call in tool_calls {
+        blocks.push(AssistantBlock::ToolCall {
+            call_id: call.call_id.clone(),
+        });
+    }
+    blocks
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +125,7 @@ pub enum MessageBody {
     Assistant {
         text: Option<String>,
         tool_calls: Vec<ToolCallRecord>,
+        blocks: Vec<AssistantBlock>,
     },
 }
 
@@ -95,10 +141,12 @@ pub struct ConversationMessage {
 pub enum TurnUpdate {
     ToolStep {
         assistant_text: Option<String>,
+        reasoning: Option<String>,
         calls: Vec<ToolCallRecord>,
     },
     Complete {
         reply: String,
+        reasoning: Option<String>,
     },
     Stop(ExecutionStop),
 }

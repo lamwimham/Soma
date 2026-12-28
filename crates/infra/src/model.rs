@@ -52,6 +52,8 @@ struct Choice {
 #[derive(Deserialize)]
 struct Message {
     content: Option<String>,
+    #[serde(default, alias = "reasoning")]
+    reasoning_content: Option<String>,
     tool_calls: Option<Vec<ToolCall>>,
 }
 
@@ -85,6 +87,8 @@ struct StreamChoice {
 #[derive(Deserialize)]
 struct StreamDelta {
     content: Option<String>,
+    #[serde(default, alias = "reasoning")]
+    reasoning_content: Option<String>,
     tool_calls: Option<Vec<StreamToolCall>>,
 }
 
@@ -138,6 +142,7 @@ pub fn normalize_chat_completion(body: &str) -> Result<ModelResponse, ModelProvi
     let stop_reason = map_finish_reason(choice.finish_reason.as_deref())?;
 
     let text = choice.message.content.unwrap_or_default();
+    let reasoning = choice.message.reasoning_content.unwrap_or_default();
     let raw_calls = choice.message.tool_calls.unwrap_or_default();
     let mut tool_calls = Vec::with_capacity(raw_calls.len());
     for (index, raw_call) in raw_calls.into_iter().enumerate() {
@@ -178,6 +183,7 @@ pub fn normalize_chat_completion(body: &str) -> Result<ModelResponse, ModelProvi
 
     Ok(ModelResponse {
         text,
+        reasoning,
         tool_calls,
         stop_reason,
         usage: normalize_usage(envelope.usage),
@@ -193,6 +199,7 @@ struct StreamAccumulator {
     data_lines: Vec<String>,
     raw: Vec<u8>,
     text: String,
+    reasoning: String,
     tool_calls: BTreeMap<usize, PartialToolCall>,
     finish_reason: Option<String>,
     usage: Option<ModelUsage>,
@@ -208,6 +215,7 @@ impl StreamAccumulator {
             data_lines: Vec::new(),
             raw: Vec::new(),
             text: String::new(),
+            reasoning: String::new(),
             tool_calls: BTreeMap::new(),
             finish_reason: None,
             usage: None,
@@ -265,6 +273,9 @@ impl StreamAccumulator {
             let raw = String::from_utf8(self.raw)
                 .map_err(|_| invalid_response(ModelResponseIssue::MalformedProtocol))?;
             let response = normalize_chat_completion(&raw)?;
+            if !response.reasoning.is_empty() {
+                observer.on_reasoning_delta(&response.reasoning);
+            }
             if !response.text.is_empty() {
                 observer.on_text_delta(&response.text);
             }
@@ -306,6 +317,7 @@ impl StreamAccumulator {
         }
         Ok(ModelResponse {
             text: self.text,
+            reasoning: self.reasoning,
             tool_calls,
             stop_reason,
             usage: self.usage,
@@ -372,6 +384,12 @@ impl StreamAccumulator {
             let Some(delta) = choice.delta else {
                 continue;
             };
+            if let Some(reasoning) = delta.reasoning_content {
+                if !reasoning.is_empty() {
+                    self.reasoning.push_str(&reasoning);
+                    observer.on_reasoning_delta(&reasoning);
+                }
+            }
             if let Some(content) = delta.content {
                 if !content.is_empty() {
                     self.text.push_str(&content);
@@ -909,11 +927,16 @@ mod provider_tests {
     #[derive(Default)]
     struct RecordingObserver {
         deltas: Mutex<Vec<String>>,
+        reasoning_deltas: Mutex<Vec<String>>,
     }
 
     impl RecordingObserver {
         fn deltas(&self) -> Vec<String> {
             self.deltas.lock().unwrap().clone()
+        }
+
+        fn reasoning_deltas(&self) -> Vec<String> {
+            self.reasoning_deltas.lock().unwrap().clone()
         }
 
         fn text(&self) -> String {
@@ -922,6 +945,10 @@ mod provider_tests {
     }
 
     impl ModelStreamObserver for RecordingObserver {
+        fn on_reasoning_delta(&self, delta: &str) {
+            self.reasoning_deltas.lock().unwrap().push(delta.to_owned());
+        }
+
         fn on_text_delta(&self, delta: &str) {
             self.deltas.lock().unwrap().push(delta.to_owned());
         }
@@ -1263,6 +1290,39 @@ mod provider_tests {
         assert_eq!(sent.len(), 1);
         let sent_body: Value = serde_json::from_slice(&sent[0]).unwrap();
         assert_eq!(sent_body["stream"], true);
+    }
+
+    #[tokio::test]
+    async fn streams_reasoning_and_answer_deltas_separately() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Think \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first\",\"content\":\"Ans\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"wer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let provider =
+            ChatCompletionsProvider::new(ChunkedTransport::new(body, 13), "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let response = provider
+            .generate_stream(
+                &context(),
+                &ModelRequest {
+                    messages: vec![user("hello")],
+                    tools: Vec::new(),
+                    max_tokens: None,
+                },
+                &observer,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.reasoning, "Think first");
+        assert_eq!(response.text, "Answer");
+        assert_eq!(
+            observer.reasoning_deltas(),
+            vec!["Think ".to_owned(), "first".to_owned()]
+        );
+        assert_eq!(observer.deltas(), vec!["Ans".to_owned(), "wer".to_owned()]);
     }
 
     #[tokio::test]

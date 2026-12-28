@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 use agent_app::memory::MemoryService;
 use agent_core::conversation::{
-    Admission, ConversationScope, ConversationStore, ConversationStoreError as StoreError,
-    Execution, ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
-    TurnUpdate, MAX_HISTORY_PAGE,
+    assistant_blocks, Admission, AssistantBlock, ConversationScope, ConversationStore,
+    ConversationStoreError as StoreError, Execution, ExecutionState, ExecutionStop, MessageBody,
+    ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
 use agent_core::memory::{
     MemoryId, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError, MemoryStore,
@@ -68,10 +68,12 @@ async fn start(store: &dyn ConversationStore, scope: &ConversationScope) -> Exec
 
 fn tool_step(ids: &[&str]) -> TurnUpdate {
     TurnUpdate::ToolStep {
+        reasoning: None,
         assistant_text: Some("I'll look that up.".into()),
         calls: ids
             .iter()
             .map(|id| ToolCallRecord {
+                duration_ms: None,
                 call_id: (*id).into(),
                 name: "memory_search".into(),
                 arguments: json!({"query": "preference"}),
@@ -189,15 +191,18 @@ async fn recovery_returns_only_committed_scoped_steps_and_retry_fences_stale_upd
     let TurnUpdate::ToolStep {
         assistant_text,
         calls,
+        ..
     } = update
     else {
         unreachable!()
     };
+    let expected_blocks = assistant_blocks(None, assistant_text.as_deref(), &calls);
     assert_eq!(
         page[0].body,
         MessageBody::Assistant {
             text: assistant_text,
-            tool_calls: calls
+            tool_calls: calls,
+            blocks: expected_blocks,
         }
     );
     let earlier = reopened
@@ -264,6 +269,7 @@ async fn recovery_returns_only_committed_scoped_steps_and_retry_fences_stale_upd
     );
 
     let reply = TurnUpdate::Complete {
+        reasoning: None,
         reply: "Preference found".into(),
     };
     assert_eq!(
@@ -288,7 +294,10 @@ async fn recovery_returns_only_committed_scoped_steps_and_retry_fences_stale_upd
         history[2].body,
         MessageBody::Assistant {
             text: Some("Preference found".into()),
-            tool_calls: vec![]
+            tool_calls: vec![],
+            blocks: vec![AssistantBlock::Text {
+                text: "Preference found".into(),
+            }],
         }
     );
     assert_eq!(
@@ -494,12 +503,173 @@ fn rejects_foreign_future_corrupt_and_unavailable_databases() {
     let future = db.0.join("future.db");
     drop(SqliteAgentStore::open(&future).unwrap());
     let connection = Connection::open(&future).unwrap();
-    connection.pragma_update(None, "user_version", 4).unwrap();
+    connection.pragma_update(None, "user_version", 5).unwrap();
     unavailable(&future);
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        4
+        5
     );
+}
+
+#[tokio::test]
+async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = scope();
+    let execution = start(&store, &scope).await;
+    store
+        .commit(
+            &scope,
+            execution.execution_id,
+            0,
+            TurnUpdate::ToolStep {
+                assistant_text: Some("Narration.".into()),
+                reasoning: Some("Plan the lookup.".into()),
+                calls: vec![ToolCallRecord {
+                    call_id: "call_1".into(),
+                    name: "memory_search".into(),
+                    arguments: json!({"query": "tea"}),
+                    outcome: ToolOutcome::Result {
+                        value: json!({"matches": []}),
+                    },
+                    duration_ms: Some(42),
+                }],
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    store
+        .commit(
+            &scope,
+            execution.execution_id,
+            1,
+            TurnUpdate::Complete {
+                reply: "Final answer.".into(),
+                reasoning: Some("Summarize the result.".into()),
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    drop(store);
+
+    let reopened = db.open();
+    let history = reopened.history(&scope, None, 10).await.unwrap();
+    assert_eq!(history.len(), 3);
+    let MessageBody::Assistant {
+        text,
+        tool_calls,
+        blocks,
+    } = &history[1].body
+    else {
+        panic!("expected assistant tool step");
+    };
+    assert_eq!(text.as_deref(), Some("Narration."));
+    assert_eq!(tool_calls[0].duration_ms, Some(42));
+    assert_eq!(
+        blocks,
+        &vec![
+            AssistantBlock::Reasoning {
+                text: "Plan the lookup.".into(),
+                duration_ms: None,
+            },
+            AssistantBlock::Text {
+                text: "Narration.".into(),
+            },
+            AssistantBlock::ToolCall {
+                call_id: "call_1".into(),
+            },
+        ]
+    );
+    let MessageBody::Assistant {
+        text,
+        tool_calls,
+        blocks,
+    } = &history[2].body
+    else {
+        panic!("expected assistant final step");
+    };
+    assert_eq!(text.as_deref(), Some("Final answer."));
+    assert!(tool_calls.is_empty());
+    assert_eq!(
+        blocks,
+        &vec![
+            AssistantBlock::Reasoning {
+                text: "Summarize the result.".into(),
+                duration_ms: None,
+            },
+            AssistantBlock::Text {
+                text: "Final answer.".into(),
+            },
+        ]
+    );
+    drop(reopened);
+
+    // 模拟 v3 数据库：移除 v4 新增列后重新打开，迁移应保留旧消息并合成兼容块。
+    {
+        let connection = Connection::open(db.path()).unwrap();
+        connection
+            .execute_batch(
+                "ALTER TABLE conversation_messages DROP COLUMN blocks;
+                 ALTER TABLE tool_calls DROP COLUMN duration_ms;",
+            )
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", 3u32)
+            .unwrap();
+    }
+    let migrated = db.open();
+    let legacy = migrated.history(&scope, None, 10).await.unwrap();
+    assert_eq!(legacy.len(), 3);
+    let MessageBody::Assistant {
+        tool_calls, blocks, ..
+    } = &legacy[1].body
+    else {
+        panic!("expected migrated assistant step");
+    };
+    assert_eq!(tool_calls[0].duration_ms, None);
+    assert_eq!(
+        blocks,
+        &vec![
+            AssistantBlock::Text {
+                text: "Narration.".into(),
+            },
+            AssistantBlock::ToolCall {
+                call_id: "call_1".into(),
+            },
+        ]
+    );
+    let MessageBody::Assistant { blocks, .. } = &legacy[2].body else {
+        panic!("expected migrated final step");
+    };
+    assert_eq!(
+        blocks,
+        &vec![AssistantBlock::Text {
+            text: "Final answer.".into(),
+        }]
+    );
+    drop(migrated);
+    let connection = Connection::open(db.path()).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+    let blocks_column: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('conversation_messages') WHERE name = 'blocks'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let duration_column: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tool_calls') WHERE name = 'duration_ms'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!((blocks_column, duration_column), (1, 1));
 }
