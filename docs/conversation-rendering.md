@@ -1,9 +1,10 @@
 # Conversation rendering model and implementation plan
 
-Status: proposal (2026-12-28), tracked by #187. Derived from the DSH, OpenCode, and Codex
+Status: Slice 1 implemented (2026-12-28, #197); later slices proposed (#198–#200). Tracked by
+#187 in the Conversation Rendering milestone (#12). Derived from the DSH, OpenCode, and Codex
 frontends and adapted to Soma's single conversation column, local-first security model, and
-vanilla ES-module UI. Implementation lands in slices; this document is the source of truth for the
-target behavior and data contracts.
+vanilla ES-module UI. This document is the source of truth for the target behavior and data
+contracts.
 
 ## Goals and non-goals
 
@@ -196,44 +197,47 @@ Recommended defaults:
 - The composer keeps Stop/Cancel; queued/steering input and optimistic placeholders live outside the
   finalized turn and are replaced when the committed history arrives.
 
-## 4. Markdown rendering pipeline
+## 4. Markdown rendering pipeline (Slice 1 implemented, #197)
 
-Soma currently renders assistant text as a plain `<p>` via `textContent`; Markdown syntax therefore
-appears literally. Introduce `ui/markdown.js` with a strict separation between lexing, token
-mapping, and DOM creation.
+Soma previously rendered assistant text as a plain `<p>` via `textContent`, so Markdown syntax
+appeared literally. `ui/markdown.js` now separates lexing, token mapping, and DOM creation;
+assistant history messages and streaming drafts render through it while user messages remain
+literal text.
 
-Recommended implementation:
-
-1. **Lexer:** vendor `marked`'s lexer only (pinned version, MIT notice in `THIRD_PARTY_NOTICES.md`)
-   to tokenize GFM (paragraphs, headings, emphasis/strong including CJK boundaries, strikethrough,
-   lists/task lists, blockquotes, fenced/indented code, code spans, links/autolinks, tables,
-   horizontal rules). Do not call `marked.parse()`/`innerHTML`; tokens are the only output we consume.
-   If the dependency is rejected later, replace the lexer behind the same token interface with a
-   bounded internal parser; the renderer and safety tests stay unchanged.
+1. **Lexer:** vendor `marked`'s lexer only (`marked` v18.4.4, `ui/vendor/marked.esm.js`, MIT notice
+   in `THIRD_PARTY_NOTICES.md`) to tokenize GFM (paragraphs, headings, emphasis/strong including CJK
+   boundaries, strikethrough, lists/task lists, blockquotes, fenced/indented code, code spans,
+   links/autolinks, tables, horizontal rules) with `gfm: true` and `breaks: true` so single line
+   breaks stay readable in chat. `marked.parse()`, HTML strings, and `innerHTML` are never used;
+   tokens are the only lexer output we consume. If lexing throws, the source renders as literal text.
 2. **DOM renderer:** map allowlisted tokens to DOM nodes created with `document.createElement` and
    `textContent`. Allowed elements: `p`, `h1`–`h6`, `ul/ol/li`, `blockquote`, `pre/code`, `table`
-   family, `a`, `strong`, `em`, `del`, `hr`, `br`. Raw HTML tokens render as literal text (or are
-   omitted) and never become markup. Code text is literal; code blocks get a language label and a
-   Copy action through catalog strings. Tables are wrapped in a horizontal-scroll container.
+   family, `strong`, `em`, `del`, `hr`, `br`, `span`, and disabled task `input` checkboxes. Raw HTML
+   tokens, including block HTML, render as literal text inside `.md-literal` and never become
+   markup. Unknown tokens fall back to bounded literal text; block/inline recursion is depth-capped
+   at 16/24. Code text is literal; code blocks get a language label and a Copy action through
+   catalog strings. Tables are wrapped in a keyboard-focusable horizontal-scroll region.
+   Entities in prose text are decoded once; code spans/blocks stay literal.
 3. **Links and images:**
-   - `http(s)` links never navigate the WebView. Clicking calls a future UI-initiated, validated
-     host bridge (`open_external_url`, allowing only `http`/`https` and launching the OS opener with
-     separate argv, not a model/plugin tool). Until that command ships, links render as
-     non-navigating text with a copy affordance; no `javascript:`, `data:`, `vbscript:`, `file:`,
-     inline HTML attributes, event handlers, or style injection.
-   - Do not auto-load remote images: zero-trust local-first UI should not perform hidden outbound
-     fetches from model output. Render images as safe links/placeholders in the first slice;
-     workspace-local image resolution can be added later through a validated host command.
-4. **Streaming:** lex the accumulated source per update (coalesced with `requestAnimationFrame`),
-   freeze completed top-level blocks by source offset/token prefix, and re-render only the growing
-   tail block. Keep fenced code/tables stable while the tail grows; when the turn settles, run one
-   final parse and patch changed blocks without remounting identical settled DOM. Cache finalized
-   DOM by `(source hash, width bucket)` for repaint-free history scrolling.
-5. **Safety and accessibility:** maintain a Markdown XSS/escaping regression corpus (raw HTML, bad
-   protocols, attribute injection, deeply nested lists, huge tables, malformed fences, CJK strong
-   markers, truncated surrogate/UTF-8-safe text). Copy actions copy the raw Markdown or code text as
-   catalogued; icons come from the existing icon set; headings keep a logical outline; streaming
-   status is announced only through the existing status line, not on every delta.
+   - Only `http`/`https` URLs are recognized (`sanitizeMarkdownUrl` rejects other schemes,
+     relative paths, whitespace/control-character obfuscation, and invalid URLs). Links never
+     navigate the WebView and no `<a href>` is created: they render as non-navigating label text
+     with a **Copy link** action that copies the URL. A future UI-initiated, validated host bridge
+     (`open_external_url`, allowing only `http`/`https` and launching the OS opener with separate
+     argv, not a model/plugin tool) can make links openable; until then copying is the only action.
+   - No automatic remote images: images render as non-loading `.md-image-placeholder` spans with a
+     user-facing label, no `<img>`, and no outbound fetch. Workspace-local image resolution can be
+     added later through a validated host command.
+4. **Streaming:** lex accumulated source on each update and compare top-level token signatures;
+   reuse matching settled block nodes and re-render only the growing tail, then settle with a full
+   comparison pass (unchanged blocks stay mounted, including copy handlers). Coalescing updates with
+   `requestAnimationFrame` and a width-bucketed finalized cache remain later polish.
+5. **Safety and accessibility:** `scripts/test-markdown.mjs` covers the supported GFM subset,
+   malformed input, deep nesting bounds, CJK emphasis, entity decoding, raw HTML literal behavior,
+   URL sanitization, link/image restrictions, streaming node reuse, and absence of HTML injection
+   sinks. Copy feedback uses catalog labels; table regions and task checkboxes have accessible
+   names; streaming status stays owned by the existing status line rather than every delta. Icons
+   come from the existing icon set and headings keep a logical outline.
 
 ## 5. Reasoning rows
 

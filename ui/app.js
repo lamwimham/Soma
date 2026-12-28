@@ -3,6 +3,7 @@
    structured values from IPC and events. Model output, tool bodies, and user
    text are inserted with textContent, never as HTML. */
 import { create, setIcon } from './dom.js';
+import { updateMarkdown } from './markdown.js';
 import { createShell } from './shell.js';
 import {
   collectActivityTurns,
@@ -77,6 +78,22 @@ const state = {
     } catch (_) {
       return text(key);
     }
+  }
+
+  function markdownLabels() {
+    return {
+      code: text('ui.markdown.code'),
+      copy: text('ui.markdown.copy'),
+      copied: text('ui.markdown.copied'),
+      copyFailed: text('ui.markdown.copy_failed'),
+      copyCodeAria: text('a11y.markdown_copy'),
+      copyLinkAria: text('a11y.markdown_copy_link'),
+      tableAria: text('a11y.markdown_table'),
+      image: text('ui.markdown.image'),
+      imageAlt: (alt) => formatText('ui.markdown.image_alt', { alt }),
+      taskDone: text('a11y.markdown_task_done'),
+      taskTodo: text('a11y.markdown_task_todo'),
+    };
   }
 
   const shell = createShell({
@@ -302,7 +319,11 @@ const state = {
     if (!body.trim() && tools.length === 0) return;
     const row = markMessageRow(create('div', 'msg assistant'), message);
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
-    if (body.trim()) row.append(create('p', 'answer-text', body));
+    if (body.trim()) {
+      const answer = create('div', 'answer-text markdown-body');
+      updateMarkdown(answer, body, { streaming: false, labels: markdownLabels() });
+      row.append(answer);
+    }
     if (tools.length) {
       const lines = create('div', 'tool-lines');
       tools.forEach((tool) => lines.append(toolButton(tool)));
@@ -347,7 +368,7 @@ const state = {
     if (state.streamEl && state.streamEl.isConnected) return state.streamEl;
     const row = create('div', 'msg assistant streaming');
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
-    row.append(create('p', 'answer-text', ''));
+    row.append(create('div', 'answer-text markdown-body'));
     $('thread').append(row);
     state.streamEl = row;
     state.streamText = '';
@@ -367,7 +388,9 @@ const state = {
     const row = ensureStreamingDraft();
     state.streamText += payload.text;
     const body = row.querySelector('.answer-text');
-    if (body) body.textContent = state.streamText;
+    if (body) {
+      updateMarkdown(body, state.streamText, { streaming: true, labels: markdownLabels() });
+    }
     scrollThread();
   }
 

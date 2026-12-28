@@ -288,4 +288,38 @@ assert.ok(terminalDocs.includes('terminal_open') && terminalDocs.includes('termi
 assert.ok(uiRooms.includes('Terminal (#162)') && uiRooms.includes('Terminal sessions (#162)'), 'desktop UI docs must cover terminal tabs');
 assert.ok(security.includes('terminal.open') && security.includes('terminal.md'), 'security docs must cover terminal actions');
 
-console.log('81 UI contract checks passed');
+// 9. Conversation Markdown foundation (#197).
+const markdownSource = read('ui/markdown.js');
+const markedSource = read('ui/vendor/marked.esm.js');
+for (const key of [
+  'ui.markdown.code',
+  'ui.markdown.copy',
+  'ui.markdown.copied',
+  'ui.markdown.copy_failed',
+  'ui.markdown.image',
+  'ui.markdown.image_alt',
+  'a11y.markdown_copy',
+  'a11y.markdown_copy_link',
+  'a11y.markdown_table',
+  'a11y.markdown_task_done',
+  'a11y.markdown_task_todo',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(markdownSource.includes("'./vendor/marked.esm.js'"), 'markdown.js must import the vendored marked ESM lexer');
+assert.ok(markdownSource.includes('marked.lexer') && !markdownSource.includes('marked.parse'), 'markdown.js must use marked only for tokenization');
+for (const forbidden of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write']) {
+  assert.ok(!markdownSource.includes(forbidden), `markdown.js must not use ${forbidden}`);
+}
+assert.ok(markdownSource.includes('sanitizeMarkdownUrl') && markdownSource.includes("data-streaming"), 'markdown.js must keep URL sanitization and streaming state');
+assert.ok(markedSource.includes('marked v18.4.4') && markedSource.length > 30000, 'vendored marked v18.4.4 ESM must be present');
+assert.ok(notices.includes('marked v18.4.4'), 'third-party notices must cover marked');
+assert.ok(app.includes("from './markdown.js'") && app.includes('updateMarkdown'), 'app.js must render assistant Markdown through ui/markdown.js');
+const renderThreadSource = app.slice(app.indexOf('function appendServerMessage'), app.indexOf('function appendWorking'));
+assert.ok(renderThreadSource.includes('answer-text markdown-body') && renderThreadSource.includes('updateMarkdown(answer, body'), 'assistant history answers must use the Markdown renderer');
+assert.ok(app.includes('updateMarkdown(body, state.streamText') && app.includes('streaming: true'), 'streaming drafts must update Markdown incrementally');
+assert.ok(uiRooms.includes('Conversation Markdown') && uiRooms.includes('#197'), 'desktop UI docs must record the Markdown foundation');
+assert.ok(read('docs/conversation-rendering.md').includes('Slice 1 implemented'), 'conversation rendering doc must record Slice 1 implementation status');
+
+console.log('UI contract checks passed');

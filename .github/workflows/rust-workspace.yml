@@ -21,12 +21,13 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check release version consistency
         run: python3 scripts/check-release-version.py
-      - name: Check Workbench dock model
+      - name: Check desktop UI models and contracts
         run: |
           for f in ui/*.js; do node --input-type=module --check < "$f"; done
           node scripts/test-workbench.mjs
           node scripts/test-ui-icons.mjs
           node scripts/test-ui-contract.mjs
+          node scripts/test-markdown.mjs
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Check the locked workspace
