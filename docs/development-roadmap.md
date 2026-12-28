@@ -8,9 +8,10 @@ Build a local-first Personal Agent that understands user requests, recalls scope
 
 The local macOS launch target, packaging requirements, and desktop acceptance scenarios are recorded
 in the [desktop MVP scope](desktop-mvp.md). Current delivery status and the next decision are tracked
-in [milestone alignment](milestone-alignment.md). Status (2026-12-27): the local macOS 14+ Apple
-silicon MVP is complete; Windows 11 x64, notarization, and MCP connection editing are post-MVP and
-must not block M0–M3 closure.
+in [milestone alignment](milestone-alignment.md). Status (2026-12-29): the local macOS 14+ Apple
+silicon MVP is complete; Conversation Rendering (#12) and low-risk cleanup (#212) are complete,
+Conversation Rendering structured data is ready for the next Desktop IA increment, and Windows 11
+x64, notarization, and MCP connection editing remain post-MVP and must not block M0–M3 closure.
 
 ## Milestones
 

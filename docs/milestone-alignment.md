@@ -1,23 +1,25 @@
 # Milestone and business-requirement alignment
 
 - Aligned: 2026-12-29 after the local macOS MVP, Desktop IA core delivery, Context Compaction,
-  Results/Activity split, user-facing prompt style (#195), and Conversation Rendering Slices 1–3
-  (#197/#198/#199).
+  Results/Activity split, user-facing prompt style (#195), Conversation Rendering delivery
+  (#197–#199, #204/#205, #208/#209), and maintenance cleanup (#212).
 - Scope decision (2026-12-27): the desktop MVP is the **local macOS 14+ Apple silicon** app. It
   does not require notarization, Windows x64, or MCP configuration-editing UI. Windows x64
   remains the lowest-priority post-MVP platform work.
 - Sources: [development roadmap](development-roadmap.md), [desktop MVP scope](desktop-mvp.md),
   [desktop acceptance](desktop-acceptance.md), [desktop UI direction](desktop-ui-rooms.md),
   [conversation rendering](conversation-rendering.md), [M1 acceptance](m1-acceptance.md),
-  [M3 acceptance](m3-acceptance.md), and GitHub milestones.
+  [M3 acceptance](m3-acceptance.md), roadmap issue #1, architecture follow-up #213, and GitHub
+  milestones.
 
 ## Business goal
 
 The local macOS MVP is a local-first desktop Agent: conversations with a configured model
 provider, scoped local memory, first-class Skills loaded on demand, and controlled tool calls
 through one host authorization path. **M0 through M3 form that MVP and are complete for the
-recorded local macOS acceptance.** M4+ is not started and is out of scope until a separate
-product decision.
+recorded local macOS acceptance.** The local desktop product surface now includes the DSH-aligned
+single-window workspace, Context Compaction, and structured Conversation Rendering. M4+ is not
+started and is out of scope until a separate product decision.
 
 ## Milestone status
 
@@ -28,8 +30,9 @@ product decision.
 | M2 Local desktop agent | Conversation workflow, memory, Skills, provider, English UI, local macOS packaging | Complete. The Chat UI, first-run setup, three permission modes, Memory/Skills/MCP drawers, Stop/Retry, streamed replies, and local acceptance evidence landed. A local Developer ID-signed app and DMG run on macOS | #36 and #115 closed with [desktop acceptance](desktop-acceptance.md); #113 moved to the Post-MVP milestone | M2 complete for the local macOS MVP. Notarization, Windows, and MCP connection editing are post-MVP |
 | M3 Controlled tools | MCP/Wasm tool-calling, sources, recovery, and authorization through the shared gateway | Complete for the local macOS MVP. Host tests cover Wasm/MCP, recovery, limits, and policy; the real provider invoked a configured MCP tool, and the MCP drawer read resources, prompts, remote Skills, and listed Skill files with automatic signed evidence | #40 and #41 closed; [M3 acceptance](m3-acceptance.md) records evidence. #112 closed for the delivered status/catalog/connect/read/manage UI; remaining connection editing and credential references are split to #149 in Post-MVP | M3 complete for the local macOS MVP. Third-party MCP validation, desktop Wasm configuration, and Windows are post-MVP |
 | Context Compaction (#10) | Token budgeting, deterministic retention, model-assisted summaries, checkpoint inspection | Complete | #153–#156 closed; Context Workbench tab and conversation divider shipped (#155); milestone closed | Complete |
-| Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Results/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Results artifact split, Activity trace, and user-facing prompt style landed | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (P1), #160 Workers (P2), #164 extension tabs (P3); remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; Browser needs an isolation/origin design, Workers follows structured process data, extension tabs are deferred/split |
-| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Complete. Slice 1 (#197) ships safe GFM DOM rendering/streaming; Slice 2 (#198) ships structured turn/reasoning/tool rows and folding; Slice 3 (#199) ships schema v4 persisted blocks/tool durations, reasoning parsing, and live reasoning/tool lifecycle events with live process rows. Follow-up #204 enforces response byte budgets during streaming/default stream paths (#206); #205 fixes live process ordering, reasoning finalization, and request-id-scoped event delivery; #208 adds specialized tool result cards and bounded Results/Preview links; #209 adds the assistant reply copy action and bounded presentation polish | #187 tracking issue; #197–#199, #204, #205, #208, #209 implemented; milestone complete | Conversation Rendering complete; next Desktop IA product decisions (#163 Browser, #160 Workers) apply |
+| Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Results/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Results artifact split, Activity trace, and user-facing prompt style landed; Conversation Rendering supplies structured process data | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (design-gated), #160 Workers (primary candidate), #164 extension tabs (deferred); remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; choose the next increment after business alignment. Browser needs an isolation/origin ADR/spike; Workers is the recommended primary increment |
+| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Complete. Safe GFM DOM Markdown rendering/streaming (#197); structured turns, reasoning/tool rows, folding (#198); schema v4 ordered blocks/tool durations and live process events (#199); streaming response budget enforcement (#204/#206); live process ordering, reasoning finalization, and request-id-scoped window events (#205/#207); specialized tool result cards and Results/Preview links (#208/#210); assistant reply copy action and presentation polish (#209/#211) | #187 tracking issue closed; #197–#199, #204, #205, #208, #209 implemented; milestone closed | Complete; structured data and live-event scoping are foundations for future Workers |
+| Maintenance & architecture backlog | Remove low-risk debt and record deferred design boundaries | #212 removed the dead reasoning duration contract, redundant committed `ToolView.state`, and unused workspace/crate dependencies; Cargo checks are warning-free. #213 records canonical `blocks` storage, `AssistantBlock` layering, and reasoning retention decisions | #212 closed; #213 open (no milestone) | #213 is a design prerequisite to revisit before worker/sync/schema work; low-risk cleanup is complete |
 | M4 Identity & sync | Device pairing and E2E CRDT sync | Not started | #50 | Not scheduled; start only after an explicit next-increment decision |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI deferred | #51, #114 | Not scheduled |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit later |
@@ -50,23 +53,68 @@ product decision.
 | M3: explicitly configured MCP server, model tool call, catalog change/disconnect, remote Skill stays content | Host/infra tests; real-provider stdio MCP call; A6–A8 windowed evidence | Complete; #41 closed |
 | Platform coverage | Local macOS 14+ Apple silicon Developer ID-signed app and DMG; acceptance recorded | Complete for the local macOS MVP; Windows is #113 post-MVP |
 
-## Active next increments
+## Open issue inventory (2026-12-29)
 
-The local macOS MVP (M0–M3) is complete. Active local product work proceeds in this order:
+| Issue | Milestone | State / disposition |
+| --- | --- | --- |
+| #1 Development roadmap | — | Open tracker; update status paragraph to match this alignment |
+| #213 Architecture: canonical blocks storage and reasoning retention semantics | — | Open design record; resolve scoped conversation-contract decisions before Workers/M4/schema migration |
+| #160 Workers column and worker session switching | Desktop IA (#11) | Open; proposed primary next increment pending business discussion; split into reviewable child issues before coding |
+| #163 Embedded Browser tab with origin policy and isolation | Desktop IA (#11) | Open; design-gated. Run a time-boxed Tauri 2 embedding/origin-isolation ADR/spike before implementation |
+| #164 Extension Workbench tabs (Plan, Deliverables, Schedule, Timeline, Inspector, embedded conversations) | Desktop IA (#11) | Open; deferred umbrella, split per tab only when scheduled |
+| #149 MCP connection editing and credential references | Post-MVP (#9) | Open; optional small user-facing increment, not a blocker for Workers |
+| #113 Windows x64 build and packaged acceptance | Post-MVP (#9) | Open; lowest priority post-MVP |
+| #50 M4 device pairing and sync; #51/#114 M5 ownership/headless | M4/M5 (#5/#6) | Not scheduled; require a separate product decision |
+| M6 (#7), M7 (#8) | — | Empty placeholders with no concrete issues; keep deferred |
 
-1. **Conversation Rendering (#12) — complete:** #197 Markdown foundation, #198 structured turn/
-   reasoning/tool process rows, #199 persisted ordered blocks/live process events, follow-up fixes
-   #204 (streaming response budget) and #205 (live process ordering and request-id-scoped events),
-   #208 specialized tool result cards, and #209 message copy action/presentation polish are
-   implemented.
-2. **Desktop IA (#11):** #163 Browser requires a Tauri 2 embedding and origin/isolation decision
-   before implementation; #160 Workers should build on structured process data and follows the
-   Conversation Rendering model; #164 extension tabs remain deferred and should be split when
-   scheduled. Choose the next increment explicitly before starting.
-3. **Not scheduled:** M4/M5 (#50/#51/#114), Windows x64 (#113), MCP connection configuration
-   editing (#149), notarization, Voice room, a first-class deliverables model, and compact/multi-
-   window support. Do not start these or parallel large increments without an explicit product
-   decision.
+## Proposed next increment (pending business discussion)
+
+The local desktop baseline is ready, but the next business increment should be chosen
+explicitly before implementation.
+
+1. **Recommended primary increment: Workers (#160).** It matches the single-window multi-worker
+   product direction and builds on the just-completed structured Conversation Rendering model
+   and request-id-scoped live events. It is application/host/UI work with existing policy and
+   credential boundaries, avoiding the platform-embedding risk of Browser.
+2. **Prerequisite decision: #213 (scoped).** Before worker sessions introduce another consumer
+   of conversation state, decide whether `blocks` remains a validated display projection or is
+   derived from canonical fields, and define the conversation contract workers read. Reasoning
+   retention/privacy can be documented and deferred separately if not needed for the first
+   worker slice.
+3. **Split #160 before implementation:**
+   - Worker/session contracts and runtime (list/create/cancel, parent/lead binding, status,
+     activity, budgets, scoped persistence, authorization, audit, stable errors, independent
+     streaming state).
+   - Third-column Workers UI (status-grouped roster, current task/duration/usage, Stop/retry,
+     conversation switching, collapsed session island, hidden when unavailable).
+   - Shared task board and background activity, including worker conversations in Workbench
+     tabs if selected for the first slice.
+   - Acceptance and regression coverage (single-window only, background persistence, cancel/
+     failure/offline behavior, no fake controls when disabled).
+4. **Browser (#163):** run a time-boxed ADR/spike for Tauri 2 WebView embedding versus sandboxed
+   iframe, CSP/IPC isolation, and allowed-origin/navigation policy. Do not start implementation
+   until the security boundary is accepted; keep it independent of the Workers PR sequence.
+5. **MCP configuration (#149):** candidate small increment if quick consumer setup is more
+   urgent than Workers; otherwise schedule after the Workers baseline.
+6. **Parked:** M4 (#50), M5 (#51/#114), M6/M7, Windows (#113), notarization, #164 extension
+   tabs, Voice room, first-class deliverables, compact/multi-window support.
+
+## Business decisions to discuss
+
+- **Worker model:** Should a lead/router session delegate automatically, or should the first
+  release expose explicit user-created workers? What conversation/task boundaries and parent
+  links are required?
+- **Concurrency and limits:** Is the first slice sequential worker switching or concurrent
+  background workers? What per-worker budgets, timeouts, and usage displays are needed?
+- **Authority:** Should workers inherit the active permission mode and automatic signed evidence
+  path, and how should worker actions/results be attributed in audit? No worker may exceed the
+  existing policy/grant/credential boundary.
+- **Browser priority:** Is embedded browsing needed before Workers for the target workflow, or
+  can it follow once the isolation design is proven?
+- **MCP setup:** Is hand-editing `mcp.json` an immediate usability blocker worth a quick #149
+  increment before Workers?
+- **Sync timing:** Confirm M4 stays out of scope until single-device collaboration is validated;
+  if multi-device becomes the priority, revisit #213 and M4/M5 together.
 
 ## Deferred / non-goals
 
@@ -90,7 +138,7 @@ The shipped desktop follows the DSH-aligned shell and Workbench direction in
 
 - **Browser (#163):** isolated embedded browser with allowed-origin policy and no host IPC exposure.
 - **Workers (#160):** worker/session contracts and the third column; depends on structured
-  conversation/process data.
+  conversation/process data and the scoped #213 conversation contract decision.
 - **Extension Workbench tabs (#164):** Plan, Deliverables/Changes, Schedule task, Timeline, Session
   Inspector, embedded conversations; split per tab when scheduled.
 - **Voice room:** ASR/TTS, microphone capture, transcript/privacy policy, and a room switch. No fake
@@ -108,12 +156,15 @@ deferred.
 
 - No manual MVP acceptance action remains. The local macOS evidence is recorded in
   [desktop acceptance](desktop-acceptance.md).
-- Conversation Rendering (#12) is complete; choose the next Desktop IA increment (#163 Browser or
-  #160 Workers) explicitly before starting it.
-- Windows x64 (#113) and MCP connection editing (#149) remain post-MVP and lowest priority.
-- Notarization/stapling is intentionally not required for this MVP and is not scheduled.
-- Schedule the Voice room, first-class deliverables, compact window, or extension tabs only after a
+- Conversation Rendering (#12) and low-risk cleanup (#212) are complete; agree the next business
+  increment (recommend Workers #160, with #213 scoped first) before starting implementation.
+- #163 Browser requires an accepted embedding/origin-isolation ADR/spike before implementation.
+- #164 extension tabs, Voice room, compact window, and first-class deliverables require a later
   product decision.
+- Windows x64 (#113) and MCP connection editing (#149) remain post-MVP; #149 is the only
+  candidate small pre-Workers usability increment.
+- Notarization/stapling is intentionally not required for this MVP and is not scheduled.
+- M4/M5 (#50/#51/#114) remain unscheduled until a separate multi-device/edge decision.
 
 ## Verification
 
