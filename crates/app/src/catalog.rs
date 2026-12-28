@@ -685,6 +685,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.workbench.exit_fullscreen", "Exit fullscreen"),
     ("ui.workbench.add_tab", "Open guide"),
     ("ui.workbench.split_narrow", "Not enough width to split, widen the Workbench"),
+    ("ui.workbench.split_requires_tabs", "Open at least two tabs in this pane to split"),
     ("ui.workbench.drop_center", "Move here"),
     ("ui.workbench.drop_left", "Add left split"),
     ("ui.workbench.drop_right", "Add right split"),

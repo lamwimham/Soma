@@ -16,6 +16,7 @@ const {
   PREVIEW_KIND,
   RESULTS_KIND,
   canCloseTab,
+  canSplitPane,
   closeTab,
   collapseWorkbench,
   computeWorkbenchGeometry,
@@ -152,41 +153,90 @@ check('closing tabs preserves a seeded guide and merges empty panes', () => {
   assert.equal(state.panes.length, 1);
   assert.equal(state.tabs[state.panes[0].tabs[0]].kind, GUIDE_KIND);
 
+  const guideOnly = JSON.stringify(state);
   state = splitPane(state);
-  assert.equal(state.panes.length, 2);
-  assert.equal(state.panes[1].tabs.length, 1);
-  assert.equal(state.tabs[state.panes[1].tabs[0]].kind, GUIDE_KIND);
-  assert.equal(state.activePaneId, state.panes[1].id);
-
-  const secondGuide = state.panes[1].tabs[0];
-  state = openPage(state, RESULTS_KIND, { replaceTabId: secondGuide, paneId: state.panes[1].id });
-  const resultsId = state.panes[1].tabs[0];
-  assert.equal(state.tabs[resultsId].kind, RESULTS_KIND);
-  state = closeTab(state, resultsId);
   assert.equal(state.panes.length, 1);
-  assert.equal(state.panes[0].tabs.length, 1);
-  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, GUIDE_KIND);
-});
+  assert.equal(JSON.stringify(state), guideOnly);
 
-check('split seeds a guide pane, respects the two-pane budget, and guide add dedupes', () => {
-  let state = expandWorkbench(createDockState());
   state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
   state = openPage(state, RESULTS_KIND, { paneId: state.panes[0].id });
-  const rootTabsBefore = [...state.panes[0].tabs];
   state = splitPane(state);
   assert.equal(state.panes.length, 2);
-  assert.deepEqual(state.panes[0].tabs, rootTabsBefore);
-  assert.equal(state.tabs[state.panes[1].tabs[0]].kind, GUIDE_KIND);
+  assert.deepEqual(
+    state.panes[1].tabs.map((id) => state.tabs[id].kind),
+    [RESULTS_KIND],
+  );
+  const resultsId = state.panes[1].tabs[0];
+  state = closeTab(state, resultsId);
+  assert.equal(state.panes.length, 1);
+  assert.deepEqual(
+    state.panes[0].tabs.map((id) => state.tabs[id].kind),
+    [GUIDE_KIND, FILES_KIND],
+  );
+});
+
+check('split moves the active tab to a new right pane and requires two tabs', () => {
+  let state = expandWorkbench(createDockState());
+  const pane1 = state.panes[0].id;
+  assert.equal(canSplitPane(state), false);
+  const loneSnapshot = JSON.stringify(state);
+  state = splitPane(state);
+  assert.equal(state.panes.length, 1);
+  assert.equal(JSON.stringify(state), loneSnapshot);
+
+  state = openPage(state, FILES_KIND, { paneId: pane1 });
+  assert.equal(canSplitPane(state, pane1), true);
+  const tabsBefore = [...state.panes[0].tabs];
+  const activeId = state.panes[0].activeTabId;
+  assert.equal(state.tabs[activeId].kind, FILES_KIND);
+  state = splitPane(state, pane1);
+  assert.equal(state.panes.length, 2);
+  assert.deepEqual(
+    state.panes[0].tabs,
+    tabsBefore.filter((id) => id !== activeId),
+  );
+  assert.deepEqual(state.panes[1].tabs, [activeId]);
+  assert.equal(state.panes[1].activeTabId, activeId);
   assert.equal(state.activePaneId, state.panes[1].id);
+  assert.equal(state.expanded, true);
+  let guideCount = state.panes.reduce(
+    (count, pane) => count + pane.tabs.filter((id) => state.tabs[id].kind === GUIDE_KIND).length,
+    0,
+  );
+  assert.equal(guideCount, 1);
+
+  let movedGuide = expandWorkbench(createDockState());
+  movedGuide = openPage(movedGuide, FILES_KIND, { paneId: movedGuide.panes[0].id });
+  movedGuide = openPage(movedGuide, GUIDE_KIND, { paneId: movedGuide.panes[0].id });
+  assert.equal(movedGuide.tabs[movedGuide.panes[0].activeTabId].kind, GUIDE_KIND);
+  movedGuide = splitPane(movedGuide);
+  assert.equal(movedGuide.panes.length, 2);
+  assert.deepEqual(
+    movedGuide.panes.map((pane) => pane.tabs.map((id) => movedGuide.tabs[id].kind)),
+    [[FILES_KIND], [GUIDE_KIND]],
+  );
 
   const panesBefore = state.panes.map((pane) => pane.id);
   state = splitPane(state);
   assert.equal(MAX_PANES, 2);
   assert.deepEqual(state.panes.map((pane) => pane.id), panesBefore);
 
-  const secondGuide = state.panes[1].tabs[0];
-  state = openGuideTab(state, state.panes[1].id);
-  assert.deepEqual(state.panes[1].tabs, [secondGuide]);
+  const guidePane = movedGuide.panes[1];
+  const guideTab = guidePane.tabs[0];
+  assert.deepEqual(openGuideTab(movedGuide, guidePane.id).panes[1].tabs, [guideTab]);
+  const filesPane = movedGuide.panes[0];
+  const withGuide = openGuideTab(movedGuide, filesPane.id);
+  assert.equal(withGuide.panes[0].tabs.length, 2);
+  assert.equal(
+    withGuide.panes[0].tabs.filter((id) => withGuide.tabs[id].kind === GUIDE_KIND).length,
+    1,
+  );
+  assert.equal(
+    openGuideTab(withGuide, filesPane.id).panes[0].tabs.filter(
+      (id) => withGuide.tabs[id].kind === GUIDE_KIND,
+    ).length,
+    1,
+  );
 });
 
 check('moving tabs reorders, moves across panes, merges duplicate pages, and unfloats', () => {
@@ -234,16 +284,30 @@ check('moving tabs reorders, moves across panes, merges duplicate pages, and unf
   assert.equal(state.panes.some((pane) => pane.tabs.includes(floatedTabId)), true);
 });
 
-check('edge drops split a single pane and seed the vacated guide; center drops move between panes', () => {
+check('edge drops split only panes with two tabs and never seed a duplicate guide', () => {
+  const countGuides = (state) =>
+    state.panes.reduce(
+      (count, pane) => count + pane.tabs.filter((id) => state.tabs[id]?.kind === GUIDE_KIND).length,
+      0,
+    );
+
   let state = expandWorkbench(createDockState());
-  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
   const pane1 = state.panes[0].id;
+  const guideId = state.panes[0].activeTabId;
+  const loneSnapshot = JSON.stringify(state);
+  state = dropTab(state, guideId, pane1, 'right');
+  assert.equal(JSON.stringify(state), loneSnapshot);
+  assert.equal(state.panes.length, 1);
+
+  state = openPage(state, FILES_KIND, { paneId: pane1 });
   const filesId = state.panes[0].tabs.find((id) => state.tabs[id].kind === FILES_KIND);
   state = dropTab(state, filesId, pane1, 'right');
   assert.equal(state.panes.length, 2);
-  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, GUIDE_KIND);
+  assert.deepEqual(state.panes[0].tabs, [guideId]);
+  assert.deepEqual(state.panes[1].tabs, [filesId]);
   assert.equal(state.tabs[state.panes[1].tabs[0]].kind, FILES_KIND);
-  assert.equal(state.panes[1].id !== pane1, true);
+  assert.equal(state.activePaneId, state.panes[1].id);
+  assert.equal(countGuides(state), 1);
 
   const guidePane = state.panes[0].id;
   const newPane = state.panes[1].id;
@@ -258,6 +322,22 @@ check('edge drops split a single pane and seed the vacated guide; center drops m
   assert.equal(state.panes.length, 2);
   assert.equal(state.panes[0].tabs.some((id) => state.tabs[id].kind === FILES_KIND), true);
   assert.equal(state.panes[1].tabs.some((id) => state.tabs[id].kind === RESULTS_KIND), true);
+  assert.equal(countGuides(state), 1);
+
+  let leftState = expandWorkbench(createDockState());
+  leftState = openPage(leftState, FILES_KIND, { paneId: leftState.panes[0].id });
+  leftState = openPage(leftState, RESULTS_KIND, { paneId: leftState.panes[0].id });
+  const leftPaneId = leftState.panes[0].id;
+  const leftResultsId = leftState.panes[0].tabs.find((id) => leftState.tabs[id].kind === RESULTS_KIND);
+  leftState = dropTab(leftState, leftResultsId, leftPaneId, 'left');
+  assert.equal(leftState.panes.length, 2);
+  assert.deepEqual(leftState.panes[0].tabs, [leftResultsId]);
+  assert.deepEqual(
+    leftState.panes[1].tabs.map((id) => leftState.tabs[id].kind),
+    [GUIDE_KIND, FILES_KIND],
+  );
+  assert.equal(leftState.activePaneId, leftState.panes[0].id);
+  assert.equal(countGuides(leftState), 1);
 
   state = setSplitRatio(state, 0.95);
   assert.equal(state.splitRatio, 0.8);

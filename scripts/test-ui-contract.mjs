@@ -1,4 +1,4 @@
-// Contract checks for the #175 Chat/Workbench interaction design.
+// Contract checks for the #175/#178 Chat/Workbench interaction design.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -8,6 +8,7 @@ const read = (path) => readFileSync(new URL(path, root), 'utf8');
 const html = read('ui/index.html');
 const app = read('ui/app.js');
 const shell = read('ui/shell.js');
+const dock = read('ui/dock-model.js');
 const css = read('ui/style.css');
 const catalog = read('crates/app/src/catalog.rs');
 const commands = read('src-tauri/src/commands.rs');
@@ -95,4 +96,13 @@ assert.ok(uiRooms.includes('#178') && uiRooms.includes('#179'), 'docs must map f
 assert.ok(security.includes('open_workspace_file'), 'security docs must cover native file opening');
 assert.ok(security.includes('/usr/bin/open'), 'security docs must document the OS opener boundary');
 
-console.log('23 UI contract checks passed');
+// 5. Workbench split semantics (#178).
+assert.ok(dock.includes('export function canSplitPane'), 'dock model must expose canSplitPane');
+assert.ok(dock.includes('source.pane.tabs.length < 2'), 'edge drops must require two source tabs');
+assert.ok(!dock.includes('seedGuide(draft, source.pane)'), 'edge drops must not seed a duplicate Guide');
+assert.ok(shell.includes('Dock.canSplitPane'), 'shell split blocking must require two tabs');
+assert.ok(shell.includes('split_requires_tabs'), 'shell must explain the two-tab split requirement');
+assert.ok(catalog.includes('"ui.workbench.split_requires_tabs"') && commands.includes('"ui.workbench.split_requires_tabs"'), 'split requirement copy must be in catalog and UI_KEYS');
+assert.ok(uiRooms.includes('Split right moves the active tab') && !uiRooms.includes('persists until #178 lands'), 'docs must record shipped #178 split rules');
+
+console.log('30 UI contract checks passed');

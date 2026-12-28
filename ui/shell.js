@@ -139,23 +139,28 @@ export function createShell({ text, createTabContent, onControlSection }) {
 
   /* ---------- geometry ---------- */
 
-  function splitBlockReason(geo) {
+  function splitBlockReason(geo, paneId) {
     if (state.dock.panes.length >= Dock.MAX_PANES) return 'budget';
+    if (!Dock.canSplitPane(state.dock, paneId || state.dock.activePaneId)) return 'tabs';
     const active = geo || geometry || currentGeometry();
     const panelWidth = active.fullscreen ? active.viewportWidth : active.trackWidth || active.panelWidth;
     if (panelWidth > 0 && panelWidth < MIN_SPLIT_PANEL_WIDTH) return 'width';
     return null;
   }
 
+  function splitBlockLabel(block) {
+    if (block === 'budget') return text('ui.workbench.split_unavailable');
+    if (block === 'tabs') return text('ui.workbench.split_requires_tabs');
+    if (block === 'width') return text('ui.workbench.split_narrow');
+    return text('ui.workbench.split');
+  }
+
   function updateSplitControls(geo) {
-    const block = splitBlockReason(geo);
-    const label =
-      block === 'budget'
-        ? text('ui.workbench.split_unavailable')
-        : block === 'width'
-          ? text('ui.workbench.split_narrow')
-          : text('ui.workbench.split');
     document.querySelectorAll('[data-workbench-split]').forEach((button) => {
+      const paneEl = button.closest('.dock-pane');
+      const paneId = paneEl ? paneEl.dataset.paneId : null;
+      const block = splitBlockReason(geo, paneId);
+      const label = splitBlockLabel(block);
       button.disabled = block !== null;
       button.title = label;
       button.setAttribute('aria-label', label);
@@ -397,14 +402,10 @@ export function createShell({ text, createTabContent, onControlSection }) {
 
     strip.append(create('div', 'strip-fill'));
 
-    const block = splitBlockReason(geometry);
+    const block = splitBlockReason(geometry, pane.id);
     const splitWrap = create('span', 'strip-control');
     splitWrap.dataset.splitControl = 'true';
-    splitWrap.title = block === 'budget'
-      ? text('ui.workbench.split_unavailable')
-      : block === 'width'
-        ? text('ui.workbench.split_narrow')
-        : text('ui.workbench.split');
+    splitWrap.title = splitBlockLabel(block);
     splitWrap.setAttribute('aria-label', splitWrap.title);
     if (block !== null) splitWrap.tabIndex = 0;
     const splitBtn = create('button', 'strip-icon-btn');
@@ -756,8 +757,8 @@ export function createShell({ text, createTabContent, onControlSection }) {
   }
 
   function splitPaneAction(paneId) {
-    if (splitBlockReason(geometry) !== null) return;
     const target = paneId || state.dock.activePaneId;
+    if (splitBlockReason(geometry, target) !== null) return;
     const before = state.dock.panes.length;
     state.dock = Dock.splitPane(state.dock, target);
     if (state.dock.panes.length === before) return;
@@ -894,6 +895,10 @@ export function createShell({ text, createTabContent, onControlSection }) {
 
     const computeDrop = (clientX, clientY) => {
       const under = document.elementFromPoint(clientX, clientY);
+      const sourcePane = state.dock.panes.find((pane) => pane.tabs.includes(tabId));
+      const canSplit = state.dock.panes.length < Dock.MAX_PANES &&
+        !!sourcePane &&
+        sourcePane.tabs.length >= 2;
       const panelRect = workbenchPanel.getBoundingClientRect();
       const insidePanel =
         clientX >= panelRect.left &&
@@ -922,6 +927,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
           if (state.dock.panes.length >= Dock.MAX_PANES) {
             return { kind: 'zone', paneId: targetPaneId, zone: 'center' };
           }
+          if (!canSplit) return null;
           const rect = paneEl.getBoundingClientRect();
           const zone = clientX < rect.left + rect.width / 2 ? 'left' : 'right';
           return { kind: 'zone', paneId: targetPaneId, zone };
@@ -971,11 +977,11 @@ export function createShell({ text, createTabContent, onControlSection }) {
           ? workbenchDock.querySelector(`.dock-pane[data-pane-id="${nextDrop.paneId}"]`)
           : null;
         if (paneEl) {
-          showDropHints(
-            paneEl,
-            state.dock.panes.length >= Dock.MAX_PANES ? 'center' : 'split',
-            nextDrop.zone,
-          );
+          const sourcePane = state.dock.panes.find((pane) => pane.tabs.includes(tabId));
+          const canSplit = state.dock.panes.length < Dock.MAX_PANES &&
+            !!sourcePane &&
+            sourcePane.tabs.length >= 2;
+          showDropHints(paneEl, canSplit ? 'split' : 'center', nextDrop.zone);
         }
         return;
       }
@@ -1256,12 +1262,13 @@ export function createShell({ text, createTabContent, onControlSection }) {
     closeTabMenu();
     const menu = create('div', 'dock-menu');
     menu.setAttribute('role', 'menu');
-    const addItem = (label, handler, disabled = false) => {
+    const addItem = (label, handler, disabled = false, hint = '') => {
       const button = create('button', '');
       button.type = 'button';
       button.setAttribute('role', 'menuitem');
       button.textContent = label;
       button.disabled = disabled;
+      if (hint) button.title = hint;
       button.addEventListener('click', (event) => {
         event.stopPropagation();
         closeTabMenu();
@@ -1273,11 +1280,12 @@ export function createShell({ text, createTabContent, onControlSection }) {
       addItem(text('ui.workbench.close_tab'), () => closeTabAction(tabId));
     }
     if (state.dock.panes.length === 1) {
-      const block = splitBlockReason(geometry);
+      const block = splitBlockReason(geometry, paneId);
       addItem(
         text('ui.workbench.split'),
         () => splitPaneAction(paneId),
         block !== null,
+        splitBlockLabel(block),
       );
     } else {
       addItem(text('ui.workbench.move_pane'), () => moveTabToOtherPane(tabId, paneId));

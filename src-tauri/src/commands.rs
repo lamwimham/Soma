@@ -309,6 +309,7 @@ const UI_KEYS: &[&str] = &[
     "ui.workbench.exit_fullscreen",
     "ui.workbench.add_tab",
     "ui.workbench.split_narrow",
+    "ui.workbench.split_requires_tabs",
     "ui.workbench.drop_center",
     "ui.workbench.drop_left",
     "ui.workbench.drop_right",
