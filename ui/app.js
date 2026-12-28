@@ -138,6 +138,31 @@ const state = {
       outcomeError: text('ui.results.outcome_error'),
       noOutput: text('ui.activity.no_detail'),
       openFile: text('ui.results.open_file'),
+      openResults: text('ui.conversation.open_results'),
+      cardTool: text('ui.conversation.card_tool'),
+      cardSummary: text('ui.conversation.card_summary'),
+      cardPath: text('ui.conversation.card_path'),
+      cardBytes: text('ui.conversation.card_bytes'),
+      cardBytesValue: (bytes) =>
+        formatText('ui.conversation.card_bytes_value', { bytes: String(bytes) }),
+      cardScript: text('ui.conversation.card_script'),
+      cardInterpreter: text('ui.conversation.card_interpreter'),
+      cardExitCode: text('ui.conversation.card_exit_code'),
+      cardExitUnknown: text('ui.conversation.card_exit_unknown'),
+      cardStdout: text('ui.conversation.card_stdout'),
+      cardStderr: text('ui.conversation.card_stderr'),
+      cardMatches: text('ui.conversation.card_matches'),
+      cardMatchCount: (count) =>
+        formatText('ui.conversation.card_match_count', { count: String(count) }),
+      cardNoMatches: text('ui.conversation.card_no_matches'),
+      cardSkill: text('ui.conversation.card_skill'),
+      cardScope: text('ui.conversation.card_scope'),
+      cardVersion: text('ui.conversation.card_version'),
+      cardDescription: text('ui.conversation.card_description'),
+      cardDigest: text('ui.conversation.card_digest'),
+      cardInstructions: text('ui.conversation.card_instructions'),
+      cardDuration: text('ui.conversation.card_duration'),
+      cardTruncated: text('ui.conversation.card_truncated'),
       formatDuration: (durationMs) => {
         if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
           return '';
@@ -341,12 +366,19 @@ const state = {
     else shell.openFile(path);
   }
 
+  function conversationActions() {
+    return {
+      openFile: openWorkspacePath,
+      openResults: () => openResource('soma-resource://results'),
+    };
+  }
+
   function ensureLiveProcess() {
     if (state.liveProcess) return state.liveProcess;
     const live = createLiveProcess({
       labels: conversationLabels(),
       markdownLabels: markdownLabels(),
-      actions: { openFile: openWorkspacePath },
+      actions: conversationActions(),
     });
     state.liveProcess = live;
     const thread = $('thread');
@@ -371,7 +403,7 @@ const state = {
     renderConversation($('thread'), turns, {
       labels: conversationLabels(),
       markdownLabels: markdownLabels(),
-      actions: { openFile: openWorkspacePath },
+      actions: conversationActions(),
     });
     updateEmptyState();
     return turns;

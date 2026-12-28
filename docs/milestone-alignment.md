@@ -29,7 +29,7 @@ product decision.
 | M3 Controlled tools | MCP/Wasm tool-calling, sources, recovery, and authorization through the shared gateway | Complete for the local macOS MVP. Host tests cover Wasm/MCP, recovery, limits, and policy; the real provider invoked a configured MCP tool, and the MCP drawer read resources, prompts, remote Skills, and listed Skill files with automatic signed evidence | #40 and #41 closed; [M3 acceptance](m3-acceptance.md) records evidence. #112 closed for the delivered status/catalog/connect/read/manage UI; remaining connection editing and credential references are split to #149 in Post-MVP | M3 complete for the local macOS MVP. Third-party MCP validation, desktop Wasm configuration, and Windows are post-MVP |
 | Context Compaction (#10) | Token budgeting, deterministic retention, model-assisted summaries, checkpoint inspection | Complete | #153–#156 closed; Context Workbench tab and conversation divider shipped (#155); milestone closed | Complete |
 | Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Results/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Results artifact split, Activity trace, and user-facing prompt style landed | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (P1), #160 Workers (P2), #164 extension tabs (P3); remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; Browser needs an isolation/origin design, Workers follows structured process data, extension tabs are deferred/split |
-| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Active. Slice 1 (#197) ships safe GFM DOM rendering/streaming; Slice 2 (#198) ships structured turn/reasoning/tool rows and folding; Slice 3 (#199) ships schema v4 persisted blocks/tool durations, reasoning parsing, and live reasoning/tool lifecycle events with live process rows. Follow-up #204 enforces response byte budgets during streaming/default stream paths (#206); #205 fixes live process ordering, reasoning finalization, and request-id-scoped event delivery. Slice 4 remains | #187 tracking issue; #197–#199, #204, #205 implemented; #200 tool cards/actions open; design in [conversation rendering](conversation-rendering.md) | Proceed with #200 next; remaining slice is not deferred |
+| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Active. Slice 1 (#197) ships safe GFM DOM rendering/streaming; Slice 2 (#198) ships structured turn/reasoning/tool rows and folding; Slice 3 (#199) ships schema v4 persisted blocks/tool durations, reasoning parsing, and live reasoning/tool lifecycle events with live process rows. Follow-up #204 enforces response byte budgets during streaming/default stream paths (#206); #205 fixes live process ordering, reasoning finalization, and request-id-scoped event delivery; #208 adds specialized tool result cards and bounded Results/Preview links. Message actions/polish remain #209 | #187 tracking issue; #197–#199, #204, #205, #208 implemented; #209 open; design in [conversation rendering](conversation-rendering.md) | Proceed with #209; remaining slice is not deferred |
 | M4 Identity & sync | Device pairing and E2E CRDT sync | Not started | #50 | Not scheduled; start only after an explicit next-increment decision |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI deferred | #51, #114 | Not scheduled |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit later |
@@ -55,9 +55,10 @@ product decision.
 The local macOS MVP (M0–M3) is complete. Active local product work proceeds in this order:
 
 1. **Conversation Rendering (#12):** #197 Markdown foundation, #198 structured turn/reasoning/
-   tool process rows, and #199 persisted ordered blocks/live process events are implemented, along
-   with follow-up fixes #204 (streaming response budget) and #205 (live process ordering and
-   request-id-scoped events); next is #200 specialized tool cards/actions. This is the current focus.
+   tool process rows, #199 persisted ordered blocks/live process events, and follow-up fixes #204
+   (streaming response budget) and #205 (live process ordering and request-id-scoped events) are
+   implemented, along with #208 specialized tool result cards. Next is #209 message
+   actions/presentation polish. This is the current focus.
 2. **Desktop IA (#11):** #163 Browser requires a Tauri 2 embedding and origin/isolation decision
    before implementation; #160 Workers should build on structured process data and follows the
    Conversation Rendering model; #164 extension tabs remain deferred and should be split when
@@ -107,7 +108,7 @@ deferred.
 
 - No manual MVP acceptance action remains. The local macOS evidence is recorded in
   [desktop acceptance](desktop-acceptance.md).
-- Continue the Conversation Rendering milestone slice #200 (and its split follow-ups) before
+- Continue the Conversation Rendering milestone slices #208 and #209 (split from #200) before
   starting Browser or Workers work.
 - Windows x64 (#113) and MCP connection editing (#149) remain post-MVP and lowest priority.
 - Notarization/stapling is intentionally not required for this MVP and is not scheduled.
