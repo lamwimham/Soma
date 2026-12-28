@@ -19,6 +19,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check release version consistency
+        run: python3 scripts/check-release-version.py
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Check the locked workspace

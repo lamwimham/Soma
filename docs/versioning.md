@@ -1,31 +1,66 @@
-# Versioning and milestone tags
+# Versioning, release versions, and tags
 
 Maintained in English.
 
-## Scheme
+## Release version source of truth
 
-- **Package versions** (`Cargo.toml` workspace `version`, Tauri app version) follow SemVer and are
-  bumped when an installable release is prepared. The workspace stays at `0.1.0` for the local
-  macOS MVP; a production release bump is a separate post-MVP decision.
-- **Milestone tags** mark the merged `main` state at a milestone boundary. They are annotated git
-  tags named `v<major>.<minor>.<patch>`, where the minor number maps to the milestone:
-  - `v0.1.0` — M1 security kernel complete (M1 complete; tag not yet created)
-  - `v0.2.0` — M2 local conversation desktop shell complete (M2 complete; tag not yet created)
-  - `v0.3.0` — M3 controlled tool calling and MCP complete (M3 complete; tag not yet created)
-- **Pre-release tags** (`v0.3.0-alpha.N`) snapshot merged milestone work that is not yet at its exit
-  criteria. They are immutable; further work uses the next alpha number.
-- Tags are created on merged `main` only, after all required checks pass. They are never moved or
-  reused.
+The desktop release version is one value stored in three files that must always match:
 
-## Current state
+- `Cargo.toml` `[workspace.package] version` — inherited by workspace crates through
+  `version.workspace = true`.
+- `src-tauri/Cargo.toml` `[package] version` — the standalone Tauri host.
+- `src-tauri/tauri.conf.json` `version` — the bundled app/product version.
 
-- `v0.3.0-alpha.1` — #37 controlled tool execution complete on `main`: Wasm runtime, registry,
-  external executors, plugin-policy execution, effect/unknown-outcome handling, durable dispatch
-  journal and recovery, output normalization, host-mediated HTTPS network tools.
-  Since then, the local macOS M1/M2/M3 acceptance has been recorded. No milestone tag has been
-  created yet; the published alpha tag remains `v0.3.0-alpha.1`.
+`python3 scripts/check-release-version.py` verifies the three values are valid SemVer (`0.1.0`
+style, no leading `v` in manifests) and equal; the Rust workspace CI runs this check. Update all
+three files in the same change, refresh `Cargo.lock` and `src-tauri/Cargo.lock`, and commit the
+lockfile updates. Do not duplicate the release version in UI strings, scripts, or docs.
 
-## Changelog
+These are not release versions: `rust-version` (MSRV), protocol/audit/schema format versions, and
+plugin manifest fixtures (`plugin-sdk/rust-sdk/tests/fixtures/`).
 
-Record each tag's content in [CHANGELOG.md](../CHANGELOG.md). Entries group changes by milestone and
-link the closing issues/PRs. Do not rewrite a released section; correct it in a new entry.
+## SemVer and bump rules
+
+- Use `MAJOR.MINOR.PATCH[-prerelease]`; git tags add a leading `v`.
+- Bump **MAJOR** for incompatible product or contract changes, **MINOR** for backward-compatible
+  user-visible capabilities/milestone releases, and **PATCH** for backward-compatible fixes,
+  documentation, or packaging fixes.
+- Pre-releases use `-alpha.N`, `-beta.N`, or `-rc.N` with an increasing sequence. They are
+  immutable snapshots; to promote or advance, create the next version rather than moving a tag.
+- Feature and bug-fix PRs do **not** bump the release version. The version is bumped only in an
+  explicit release-preparation change after the release content is merged or on a release PR.
+- The local macOS MVP stays at `0.1.0` until a release decision; bump when preparing an
+  installable release.
+
+## Release preparation checklist
+
+1. Choose the next SemVer version from changes since the last tag, or a pre-release version when
+   the release is not final.
+2. Update all three release version fields together:
+   - `Cargo.toml` (`[workspace.package] version`)
+   - `src-tauri/Cargo.toml` (`[package] version`)
+   - `src-tauri/tauri.conf.json` (`version`)
+3. Refresh both lockfiles by running `cargo check --workspace` and
+   `cargo check --manifest-path src-tauri/Cargo.toml` without `--locked`, then verify the locked
+   checks pass and commit `Cargo.lock` plus `src-tauri/Cargo.lock`.
+4. Run `python3 scripts/check-release-version.py`.
+5. Update [CHANGELOG.md](../CHANGELOG.md): move `Unreleased` entries into a new
+   `## vX.Y.Z - YYYY-MM-DD` (or pre-release) section with linked issues/PRs. Never rewrite a
+   released section; correct it in a new entry.
+6. Run full validation (`cargo fmt --all -- --check`, `cargo check --workspace --locked`,
+   `cargo clippy --workspace --locked -- -D warnings`, `cargo test --workspace --locked`,
+   `cargo +1.89.0 check --workspace --locked`) and the Tauri checks
+   (`fmt`, `check --locked`, `test --lib`). When packaging locally, verify the artifact name
+   (`Soma_<version>_<arch>.dmg`) and the app bundle version match the new value.
+7. Open a focused release-preparation PR (for example `Prepare vX.Y.Z release`) and merge it
+   after required checks pass.
+8. On merged `main`, after required checks pass, create an annotated tag `vX.Y.Z` (or the
+   matching pre-release tag) on that commit and push the tag. Tags are immutable: never move,
+   delete, or reuse a tag. Further work uses the next version number.
+
+## Git tags and historical tags
+
+- Release tags are annotated `v<package-version>` tags on merged `main`, created only after
+  required checks pass; the tag name, package version, and `CHANGELOG.md` heading must agree.
+- The existing `v0.3.0-alpha.1` tag is an immutable historical pre-release snapshot; future
+  release tags follow the package-version rule and must not reuse or move it.
