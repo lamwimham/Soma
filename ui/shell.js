@@ -409,7 +409,7 @@ export function createShell({ text, createTabContent, onControlSection }) {
       collapseBtn.dataset.workbenchCollapse = 'true';
       collapseBtn.title = text('ui.workbench.collapse');
       collapseBtn.setAttribute('aria-label', text('a11y.workbench_collapse'));
-      setIcon(collapseBtn, 'workbench');
+      setIcon(collapseBtn, 'panelClose');
       collapseBtn.addEventListener('click', (event) => {
         event.stopPropagation();
         collapseAction();
