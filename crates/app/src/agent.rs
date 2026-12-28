@@ -361,6 +361,7 @@ impl<'a> AgentLoop<'a> {
                 agent_did: scope.agent_did.clone(),
                 device_id: facts.device_id,
                 task_id: execution.task_id,
+                max_response_bytes: self.config.max_response_bytes,
             };
 
             let response = 'attempts: loop {
@@ -564,6 +565,11 @@ impl<'a> AgentLoop<'a> {
                                     state,
                                 )
                                 .await;
+                        }
+                        if matches!(error, ModelProviderError::ResponseTooLarge) {
+                            self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                .await?;
+                            return Err(AgentLoopError::ResponseLimit);
                         }
                         if matches!(error, ModelProviderError::ContextOverflow)
                             && !state.overflow_recovery_attempted
@@ -899,6 +905,7 @@ impl<'a> AgentLoop<'a> {
             agent_did: scope.agent_did.clone(),
             device_id: facts.device_id,
             task_id: execution.task_id,
+            max_response_bytes: self.config.max_response_bytes,
         };
         for attempt in 0..2u32 {
             if cancellation.is_cancelled() {

@@ -2013,6 +2013,7 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             }
             ModelProviderError::UnsupportedCapability => ("invalid_input", "error.invalid_input"),
             ModelProviderError::ContextOverflow => ("context_overflow", "error.context_overflow"),
+            ModelProviderError::ResponseTooLarge => ("response_limit", "error.response_limit"),
         },
         HostError::Loop(AgentLoopError::ExecutionInProgress) => {
             ("execution_in_progress", "error.execution_in_progress")

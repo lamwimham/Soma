@@ -116,6 +116,23 @@ fn invalid_response(issue: ModelResponseIssue) -> ModelProviderError {
     ModelProviderError::InvalidResponse(issue)
 }
 
+fn ensure_response_budget(
+    response: &ModelResponse,
+    max_response_bytes: usize,
+) -> Result<(), ModelProviderError> {
+    // JSON 序列化后的字节数才是中性响应的真实大小；
+    // 流式阶段另有增量预算用于在解析完成前尽早停止。
+    let encoded = serde_json::to_vec(response)
+        .map_err(|_| invalid_response(ModelResponseIssue::MalformedProtocol))?;
+    if encoded.len() > max_response_bytes {
+        return Err(ModelProviderError::ResponseTooLarge);
+    }
+    Ok(())
+}
+
+/// 单个 SSE 事件或非流式 JSON 正文允许的固定框架余量；超出此值即视为异常响应。
+const STREAM_FRAME_OVERHEAD_BYTES: usize = 64 * 1024;
+
 fn map_finish_reason(reason: Option<&str>) -> Result<ModelStopReason, ModelProviderError> {
     match reason {
         // 旧供应商可能省略 finish_reason；缺少时按正常结束处理以保持兼容。
@@ -198,6 +215,7 @@ struct StreamAccumulator {
     line_buffer: Vec<u8>,
     data_lines: Vec<String>,
     raw: Vec<u8>,
+    raw_is_json: Option<bool>,
     text: String,
     reasoning: String,
     tool_calls: BTreeMap<usize, PartialToolCall>,
@@ -206,14 +224,18 @@ struct StreamAccumulator {
     saw_event: bool,
     done: bool,
     failure: Option<ModelProviderError>,
+    max_response_bytes: usize,
+    payload_bytes: usize,
+    event_bytes: usize,
 }
 
 impl StreamAccumulator {
-    fn new() -> Self {
+    fn new(max_response_bytes: usize) -> Self {
         Self {
             line_buffer: Vec::new(),
             data_lines: Vec::new(),
             raw: Vec::new(),
+            raw_is_json: None,
             text: String::new(),
             reasoning: String::new(),
             tool_calls: BTreeMap::new(),
@@ -222,7 +244,15 @@ impl StreamAccumulator {
             saw_event: false,
             done: false,
             failure: None,
+            max_response_bytes,
+            payload_bytes: 0,
+            event_bytes: 0,
         }
+    }
+
+    fn frame_limit(&self) -> usize {
+        self.max_response_bytes
+            .saturating_add(STREAM_FRAME_OVERHEAD_BYTES)
     }
 
     fn fail(&mut self, issue: ModelResponseIssue) {
@@ -231,23 +261,71 @@ impl StreamAccumulator {
         }
     }
 
-    fn append(&mut self, chunk: &[u8], observer: &dyn ModelStreamObserver) {
+    fn fail_budget(&mut self) {
+        if self.failure.is_none() {
+            self.failure = Some(ModelProviderError::ResponseTooLarge);
+        }
+    }
+
+    fn accept_payload(&mut self, bytes: usize) -> bool {
+        self.payload_bytes = self.payload_bytes.saturating_add(bytes);
+        if self.payload_bytes > self.max_response_bytes {
+            self.fail_budget();
+            return false;
+        }
+        true
+    }
+
+    fn accumulate_raw(&mut self, chunk: &[u8]) {
+        if self.raw_is_json.is_none() {
+            if let Some(byte) = chunk.iter().find(|byte| !byte.is_ascii_whitespace()) {
+                if *byte != b'{' && *byte != b'[' {
+                    self.raw_is_json = Some(false);
+                    self.raw.clear();
+                    return;
+                }
+                self.raw_is_json = Some(true);
+            }
+        }
+        if self.raw_is_json == Some(true) {
+            self.raw.extend_from_slice(chunk);
+            if self.raw.len() > self.frame_limit() {
+                self.fail_budget();
+            }
+        }
+    }
+
+    fn append(&mut self, chunk: &[u8], observer: &dyn ModelStreamObserver) -> bool {
         if self.done || self.failure.is_some() {
-            return;
+            return false;
         }
-        self.raw.extend_from_slice(chunk);
-        self.line_buffer.extend_from_slice(chunk);
-        while let Some(position) = self.line_buffer.iter().position(|byte| *byte == b'\n') {
-            let mut line: Vec<u8> = self.line_buffer.drain(..=position).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            self.process_line(&line, observer);
-            if self.done || self.failure.is_some() {
-                break;
+        let frame_limit = self.frame_limit();
+        let mut rest = chunk;
+        while !rest.is_empty() && !self.done && self.failure.is_none() {
+            if let Some(position) = rest.iter().position(|byte| *byte == b'\n') {
+                self.line_buffer.extend_from_slice(&rest[..position]);
+                rest = &rest[position + 1..];
+                if self.line_buffer.len() > frame_limit {
+                    self.fail_budget();
+                    break;
+                }
+                let mut line = std::mem::take(&mut self.line_buffer);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                self.process_line(&line, observer);
+            } else {
+                self.line_buffer.extend_from_slice(rest);
+                rest = &[];
+                if self.line_buffer.len() > frame_limit {
+                    self.fail_budget();
+                }
             }
         }
+        if !self.saw_event && self.failure.is_none() && !self.done {
+            self.accumulate_raw(chunk);
+        }
+        !self.done && self.failure.is_none()
     }
 
     fn finish(
@@ -269,10 +347,12 @@ impl StreamAccumulator {
         if let Some(failure) = self.failure {
             return Err(failure);
         }
+        let max_response_bytes = self.max_response_bytes;
         if !self.saw_event {
             let raw = String::from_utf8(self.raw)
                 .map_err(|_| invalid_response(ModelResponseIssue::MalformedProtocol))?;
             let response = normalize_chat_completion(&raw)?;
+            ensure_response_budget(&response, max_response_bytes)?;
             if !response.reasoning.is_empty() {
                 observer.on_reasoning_delta(&response.reasoning);
             }
@@ -315,13 +395,15 @@ impl StreamAccumulator {
                 arguments,
             });
         }
-        Ok(ModelResponse {
+        let response = ModelResponse {
             text: self.text,
             reasoning: self.reasoning,
             tool_calls,
             stop_reason,
             usage: self.usage,
-        })
+        };
+        ensure_response_budget(&response, max_response_bytes)?;
+        Ok(response)
     }
 
     fn process_line(&mut self, line: &[u8], observer: &dyn ModelStreamObserver) {
@@ -345,16 +427,29 @@ impl StreamAccumulator {
         };
         if field == "data" {
             self.saw_event = true;
+            self.raw.clear();
+            self.raw_is_json = Some(false);
+            let next = self
+                .event_bytes
+                .saturating_add(value.len())
+                .saturating_add(1);
+            if next > self.frame_limit() {
+                self.fail_budget();
+                return;
+            }
+            self.event_bytes = next;
             self.data_lines.push(value.to_owned());
         }
     }
 
     fn dispatch_event(&mut self, observer: &dyn ModelStreamObserver) {
         if self.data_lines.is_empty() {
+            self.event_bytes = 0;
             return;
         }
         let data = self.data_lines.join("\n");
         self.data_lines.clear();
+        self.event_bytes = 0;
         if data.trim() == "[DONE]" {
             self.done = true;
             return;
@@ -386,35 +481,48 @@ impl StreamAccumulator {
             };
             if let Some(reasoning) = delta.reasoning_content {
                 if !reasoning.is_empty() {
+                    if !self.accept_payload(reasoning.len()) {
+                        return;
+                    }
                     self.reasoning.push_str(&reasoning);
                     observer.on_reasoning_delta(&reasoning);
                 }
             }
             if let Some(content) = delta.content {
                 if !content.is_empty() {
+                    if !self.accept_payload(content.len()) {
+                        return;
+                    }
                     self.text.push_str(&content);
                     observer.on_text_delta(&content);
                 }
             }
+            let mut tool_bytes = 0usize;
             for (position, raw_call) in delta.tool_calls.unwrap_or_default().into_iter().enumerate()
             {
                 let index = raw_call.index.unwrap_or(position);
                 let entry = self.tool_calls.entry(index).or_default();
                 if let Some(id) = raw_call.id.filter(|value| !value.trim().is_empty()) {
                     if entry.id.is_none() {
+                        tool_bytes = tool_bytes.saturating_add(id.len());
                         entry.id = Some(id);
                     }
                 }
                 if let Some(function) = raw_call.function {
                     if let Some(name) = function.name.filter(|value| !value.trim().is_empty()) {
                         if entry.name.is_none() {
+                            tool_bytes = tool_bytes.saturating_add(name.len());
                             entry.name = Some(name);
                         }
                     }
                     if let Some(arguments) = function.arguments {
+                        tool_bytes = tool_bytes.saturating_add(arguments.len());
                         entry.arguments.push_str(&arguments);
                     }
                 }
+            }
+            if tool_bytes > 0 && !self.accept_payload(tool_bytes) {
+                return;
             }
         }
     }
@@ -429,13 +537,14 @@ pub trait ModelTransport: Send + Sync {
     async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError>;
 
     /// 流式发送，成功响应通过回调交付原始响应字节。
+    /// 回调返回 `true` 表示继续读取，返回 `false` 表示停止读取并丢弃后续字节。
     async fn send_stream(
         &self,
         body: Vec<u8>,
-        on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+        on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
     ) -> Result<(), ModelTransportError> {
         let response = self.send(body).await?;
-        on_chunk(&response);
+        let _ = on_chunk(&response);
         Ok(())
     }
 }
@@ -778,7 +887,7 @@ fn encode_assistant_tool_calls(
 impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
     async fn generate(
         &self,
-        _context: &ModelContext,
+        context: &ModelContext,
         request: &ModelRequest,
     ) -> Result<ModelResponse, ModelProviderError> {
         let aliases = ToolNameAliases::for_request(request);
@@ -788,38 +897,47 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
             .send(body)
             .await
             .map_err(map_transport_error)?;
+        if response.len() > context.max_response_bytes {
+            return Err(ModelProviderError::ResponseTooLarge);
+        }
         let response = String::from_utf8(response).map_err(|_| {
             ModelProviderError::InvalidResponse(ModelResponseIssue::MalformedProtocol)
         })?;
         let mut response = normalize_chat_completion(&response)?;
         aliases.restore(&mut response);
+        ensure_response_budget(&response, context.max_response_bytes)?;
         Ok(response)
     }
 
     async fn generate_stream(
         &self,
-        _context: &ModelContext,
+        context: &ModelContext,
         request: &ModelRequest,
         observer: &dyn ModelStreamObserver,
     ) -> Result<ModelResponse, ModelProviderError> {
         let aliases = ToolNameAliases::for_request(request);
         let body = encode_chat_completion_body(&self.model, request, true, Some(&aliases))?;
-        let accumulator = Mutex::new(StreamAccumulator::new());
+        let max_response_bytes = context.max_response_bytes;
+        let accumulator = Mutex::new(StreamAccumulator::new(max_response_bytes));
         self.transport
             .send_stream(body, &|chunk| {
                 let mut accumulator = accumulator
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                accumulator.append(chunk, observer);
+                accumulator.append(chunk, observer)
             })
             .await
             .map_err(map_transport_error)?;
         let mut accumulator = accumulator
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut response =
-            std::mem::replace(&mut *accumulator, StreamAccumulator::new()).finish(observer)?;
+        let mut response = std::mem::replace(
+            &mut *accumulator,
+            StreamAccumulator::new(max_response_bytes),
+        )
+        .finish(observer)?;
         aliases.restore(&mut response);
+        ensure_response_budget(&response, max_response_bytes)?;
         Ok(response)
     }
 
@@ -830,6 +948,7 @@ impl<T: ModelTransport> ModelProvider for ChatCompletionsProvider<T> {
 
 #[cfg(test)]
 mod provider_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use agent_core::identity::{AgentDid, DeviceId, TaskId};
@@ -885,23 +1004,33 @@ mod provider_tests {
     struct ChunkedTransport {
         chunks: Arc<Vec<Vec<u8>>>,
         sent: Arc<Mutex<Vec<Vec<u8>>>>,
+        delivered: Arc<AtomicUsize>,
     }
 
     impl ChunkedTransport {
         fn new(body: &str, width: usize) -> Self {
+            Self::from_chunks(
+                body.as_bytes()
+                    .chunks(width)
+                    .map(|chunk| chunk.to_vec())
+                    .collect(),
+            )
+        }
+
+        fn from_chunks(chunks: Vec<Vec<u8>>) -> Self {
             Self {
-                chunks: Arc::new(
-                    body.as_bytes()
-                        .chunks(width)
-                        .map(|chunk| chunk.to_vec())
-                        .collect(),
-                ),
+                chunks: Arc::new(chunks),
                 sent: Arc::new(Mutex::new(Vec::new())),
+                delivered: Arc::new(AtomicUsize::new(0)),
             }
         }
 
         fn sent(&self) -> Vec<Vec<u8>> {
             self.sent.lock().unwrap().clone()
+        }
+
+        fn delivered(&self) -> usize {
+            self.delivered.load(Ordering::SeqCst)
         }
     }
 
@@ -914,11 +1043,14 @@ mod provider_tests {
         async fn send_stream(
             &self,
             body: Vec<u8>,
-            on_chunk: &(dyn for<'a> Fn(&'a [u8]) + Send + Sync),
+            on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
         ) -> Result<(), ModelTransportError> {
             self.sent.lock().unwrap().push(body);
             for chunk in self.chunks.iter() {
-                on_chunk(chunk);
+                self.delivered.fetch_add(1, Ordering::SeqCst);
+                if !on_chunk(chunk) {
+                    break;
+                }
             }
             Ok(())
         }
@@ -959,6 +1091,22 @@ mod provider_tests {
             agent_did: AgentDid::try_from("did:web:local.soma".to_owned()).unwrap(),
             device_id: DeviceId::from(uuid::Uuid::from_u128(2)),
             task_id: TaskId::from(uuid::Uuid::from_u128(3)),
+            max_response_bytes: 32 * 1024,
+        }
+    }
+
+    fn context_with_budget(max_response_bytes: usize) -> ModelContext {
+        ModelContext {
+            max_response_bytes,
+            ..context()
+        }
+    }
+
+    fn text_request(text: &str) -> ModelRequest {
+        ModelRequest {
+            messages: vec![user(text)],
+            tools: Vec::new(),
+            max_tokens: None,
         }
     }
 
@@ -1465,6 +1613,102 @@ mod provider_tests {
             body["messages"][1]["tool_calls"][0]["function"]["name"],
             wire_name
         );
+    }
+
+    #[tokio::test]
+    async fn stops_streaming_once_response_budget_is_exceeded() {
+        let event =
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"0123456789\"},\"finish_reason\":null}]}\n\n";
+        let mut chunks = vec![event.to_vec(); 12];
+        chunks.push(b"data: [DONE]\n\n".to_vec());
+        let transport = ChunkedTransport::from_chunks(chunks);
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let result = provider
+            .generate_stream(&context_with_budget(16), &text_request("hello"), &observer)
+            .await;
+
+        assert_eq!(result, Err(ModelProviderError::ResponseTooLarge));
+        assert_eq!(observer.deltas(), vec!["0123456789".to_owned()]);
+        assert_eq!(transport.delivered(), 2);
+    }
+
+    #[tokio::test]
+    async fn bounds_oversized_stream_frames_without_emitting_deltas() {
+        let line = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}},\"finish_reason\":null}}]}}\n\n",
+            "x".repeat(200_000)
+        );
+        let chunks: Vec<Vec<u8>> = line
+            .as_bytes()
+            .chunks(1024)
+            .map(|chunk| chunk.to_vec())
+            .collect();
+        let total = chunks.len();
+        let transport = ChunkedTransport::from_chunks(chunks);
+        let provider = ChatCompletionsProvider::new(transport.clone(), "deepseek-chat");
+        let observer = RecordingObserver::default();
+        let result = provider
+            .generate_stream(&context_with_budget(32), &text_request("hello"), &observer)
+            .await;
+
+        assert_eq!(result, Err(ModelProviderError::ResponseTooLarge));
+        assert!(observer.deltas().is_empty());
+        assert!(transport.delivered() < total);
+    }
+
+    #[tokio::test]
+    async fn enforces_response_budget_for_reasoning_and_tool_arguments() {
+        let reasoning_chunks = vec![
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"0123456789\"},\"finish_reason\":null}]}\n\n".to_vec(),
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"0123456789\"},\"finish_reason\":null}]}\n\n".to_vec(),
+        ];
+        let reasoning_transport = ChunkedTransport::from_chunks(reasoning_chunks);
+        let reasoning_provider =
+            ChatCompletionsProvider::new(reasoning_transport.clone(), "deepseek-chat");
+        let reasoning_observer = RecordingObserver::default();
+        let reasoning = reasoning_provider
+            .generate_stream(
+                &context_with_budget(16),
+                &text_request("hello"),
+                &reasoning_observer,
+            )
+            .await;
+        assert_eq!(reasoning, Err(ModelProviderError::ResponseTooLarge));
+        assert_eq!(
+            reasoning_observer.reasoning_deltas(),
+            vec!["0123456789".to_owned()]
+        );
+        assert_eq!(reasoning_transport.delivered(), 2);
+
+        let tool_chunks = vec![
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"run_script\",\"arguments\":\"{\\\"x\\\":\\\"\"}}]},\"finish_reason\":null}]}\n\n".to_vec(),
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"0123456789\"}}]},\"finish_reason\":null}]}\n\n".to_vec(),
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"0123456789\"}}]},\"finish_reason\":null}]}\n\n".to_vec(),
+        ];
+        let tool_transport = ChunkedTransport::from_chunks(tool_chunks);
+        let tool_provider = ChatCompletionsProvider::new(tool_transport.clone(), "deepseek-chat");
+        let tool_observer = RecordingObserver::default();
+        let tools = tool_provider
+            .generate_stream(
+                &context_with_budget(24),
+                &text_request("hello"),
+                &tool_observer,
+            )
+            .await;
+        assert_eq!(tools, Err(ModelProviderError::ResponseTooLarge));
+        assert_eq!(tool_transport.delivered(), 2);
+    }
+
+    #[tokio::test]
+    async fn enforces_response_budget_for_non_streaming_generate() {
+        let response = chat_response(Some(&"x".repeat(200)), None, "stop");
+        let transport = FakeTransport::responding(response);
+        let provider = ChatCompletionsProvider::new(transport, "deepseek-chat");
+        let result = provider
+            .generate(&context_with_budget(32), &text_request("hello"))
+            .await;
+        assert_eq!(result, Err(ModelProviderError::ResponseTooLarge));
     }
 
     #[tokio::test]

@@ -318,3 +318,16 @@ fn serializes_context_overflow_as_a_stable_error_code() {
         overflow
     );
 }
+
+#[test]
+fn serializes_response_too_large_as_a_stable_error_code() {
+    let error = ModelProviderError::ResponseTooLarge;
+    assert_eq!(
+        serde_json::to_string(&error).unwrap(),
+        r#"{"code":"response_too_large"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ModelProviderError>(r#"{"code":"response_too_large"}"#).unwrap(),
+        error
+    );
+}
