@@ -351,9 +351,10 @@ browser:
   `Turn[]`/`Step[]`/blocks, legacy fallback, tool state/path/duration normalization, and final-answer
   selection.
 - `ui/conversation.js`: incremental renderer for turns in `#thread` (user bubble, foldable process
-  disclosure, reasoning rows, tool rows, Markdown process/answer blocks), preserving node identity
-  by turn ID and disclosure state across updates, plus `createLiveProcess` for active-turn
-  event-ordered process text, reasoning finalization, and tool lifecycle rows.
+  disclosure, reasoning rows, tool rows, Markdown process/answer blocks, assistant reply copy
+  action), preserving node identity by turn ID and disclosure state across updates, plus
+  `createLiveProcess` for active-turn event-ordered process text, reasoning finalization, and tool
+  lifecycle rows.
 - `ui/app.js`: projects `state.serverMessages` with `turnMeta` from live turn results, renders turns,
   resets session state, routes Activity locate through `revealConversationTool`, filters
   `model-stream` events by the active `request_id`, flushes intermediate streaming text into the
@@ -384,9 +385,10 @@ compaction divider, Results/Activity, or terminal behavior.
    compatibility; live process rows during the active turn; running shimmer/elapsed status,
    turn fold-on-completion, failed/stopped behavior, and scroll anchoring.
 4. **Tool cards and chrome (split):** #208 implements specialized cards for
-   write/script/search/skill/MCP with bounded fallbacks and Results/Preview links; #209 covers
-   message copy/action affordances, optional presentation policy modes, and polish for wide
-   tables/code and large histories.
+   write/script/search/skill/MCP with bounded fallbacks and Results/Preview links; #209 adds an
+   assistant reply copy action with shared clipboard fallback/feedback, keeps wide Markdown
+   tables/code and long threads bounded, and schedules optional presentation policy modes
+   (`compact`/`detailed`/`verbose`) for a later explicit decision.
 5. **Deferred:** math/KaTeX, syntax highlighting, local image gallery/attachment resolution,
    trajectory inspector extensions, and external URL/image bridges if not yet added.
 

@@ -52,6 +52,9 @@ const labels = {
   outcomeError: 'Error',
   noOutput: 'No output recorded.',
   openFile: 'Open file',
+  copyReply: 'Copy reply',
+  copied: 'Copied',
+  copyFailed: 'Copy failed',
   cardTool: 'Tool',
   cardSummary: 'Summary',
   cardPath: 'Path',
@@ -465,6 +468,10 @@ check('renders a completed turn folded with visible answer and expandable proces
   assert.ok(answer);
   assert.equal(answer.querySelector('strong').textContent, 'answer');
   assert.equal(process.querySelector('strong').textContent, 'note');
+  const answerCopy = turn.querySelector('.turn-answer-copy');
+  assert.ok(answerCopy);
+  assert.equal(answerCopy.textContent, 'Copy reply');
+  assert.equal(answerCopy.getAttribute('aria-label'), 'Copy reply');
 
   const reasoning = process.querySelector('.reasoning-row');
   assert.equal(reasoning.dataset.state, 'done');
@@ -976,5 +983,40 @@ check('renders specialized tool result cards with bounded safe fallbacks', () =>
   resultsButton.click();
   assert.deepEqual(rendered.results, ['mcp']);
 });
+
+await (async () => {
+  const doc = createFakeDocument();
+  let copied = '';
+  doc.execCommand = (command) => {
+    assert.equal(command, 'copy');
+    copied = doc.body.lastChild.value;
+    return true;
+  };
+  const container = doc.createElement('div');
+  const turns = model.projectConversation(baseMessages());
+  conversation.renderConversation(container, turns, {
+    document: doc,
+    labels,
+    markdownLabels,
+    actions: { openFile: () => {}, openResults: () => {} },
+  });
+  const copy = container.querySelector('.turn-answer-copy');
+  assert.ok(copy);
+  copy.click();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(copied, 'Final **answer**');
+  assert.equal(copy.textContent, 'Copied');
+  assert.equal(copy.getAttribute('data-copy-state'), 'copied');
+
+  doc.execCommand = () => false;
+  copy.click();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(copy.textContent, 'Copy failed');
+  assert.equal(copy.getAttribute('data-copy-state'), 'failed');
+  passed += 1;
+  console.log(`ok ${passed} - assistant reply copy action provides success/failure feedback`);
+})();
 
 console.log(`\n${passed} conversation rendering checks passed`);

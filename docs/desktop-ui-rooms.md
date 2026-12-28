@@ -325,8 +325,10 @@ reasoning settles when text or a tool starts, and events carry the turn `request
 originating window so stale events are ignored (#205). Tool events carry only call id, name, state,
 bounded summary, outcome, and optional duration — never arguments or result bodies. Specialized
 tool cards (#208) render bounded file, script, memory-search, skill, and generic result details
-with safe fallbacks and Results/Preview actions; message actions and presentation polish remain
-#209. Catalog keys `ui.conversation.*` and `a11y.reasoning_details` cover labels.
+with safe fallbacks and Results/Preview actions; #209 adds the assistant reply copy action with
+success/failure feedback and keeps wide Markdown content and long threads bounded (presentation
+policy modes remain deferred). Catalog keys `ui.conversation.*` and `a11y.reasoning_details` cover
+labels.
 
 ### Issue map
 
@@ -337,7 +339,7 @@ with safe fallbacks and Results/Preview actions; message actions and presentatio
 - #187/#197–#200: Conversation Rendering milestone (#12): Markdown foundation (#197, shipped),
   structured turns/process rows (#198, shipped), persisted blocks/live events (#199, shipped),
   follow-up streaming-budget (#204) and live-process ordering/scope (#205) fixes, specialized
-  tool cards (#208), message actions/polish (#209).
+  tool cards (#208), message copy action and presentation polish (#209).
 - #155 Context/compaction summary; #162 Terminal (shipped); #163 Browser; #164 extension tabs; #160
   Workers column and embedded worker conversations.
 

@@ -159,7 +159,7 @@ function flashCopyButton(button, labels, succeeded) {
   copyTimers.set(button, timer);
 }
 
-function bindCopyButton(button, text, labels, doc) {
+export function bindCopyButton(button, text, labels, doc) {
   button.addEventListener('click', () => {
     writeClipboard(doc, text).then((succeeded) => flashCopyButton(button, labels, succeeded));
   });
