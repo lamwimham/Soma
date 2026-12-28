@@ -127,7 +127,6 @@ const state = {
       hideProcess: text('ui.conversation.hide_process'),
       thinking: text('ui.conversation.thinking'),
       thought: text('ui.conversation.thought'),
-      thoughtFor: (duration) => formatText('ui.conversation.thought_for', { duration }),
       reasoningDetails: text('a11y.reasoning_details'),
       toolDetails: text('ui.conversation.tool_details'),
       toolPreparing: text('ui.conversation.tool_preparing'),

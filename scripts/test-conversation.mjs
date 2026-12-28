@@ -41,7 +41,6 @@ const labels = {
   hideProcess: 'Hide work details',
   thinking: 'Thinking',
   thought: 'Thought',
-  thoughtFor: (duration) => `Thought for ${duration}`,
   reasoningDetails: 'Reasoning details',
   toolDetails: 'Tool details',
   toolPreparing: 'Preparing',
@@ -569,7 +568,7 @@ check('auto-expands failed turns and renders running reasoning previews', () => 
           call_id: 'c1',
           name: 'run_script',
           outcome: 'result',
-          summary: 'still running',
+          summary: 'completed',
           state: 'running',
         },
       ],
@@ -591,8 +590,8 @@ check('auto-expands failed turns and renders running reasoning previews', () => 
   assert.equal(reasoning.querySelector('.reasoning-title').textContent, 'Thinking');
   assert.equal(reasoning.querySelector('.reasoning-preview').dataset.streaming, 'true');
   const toolRow = turn.querySelector('.tool-row');
-  assert.equal(toolRow.dataset.state, 'running');
-  assert.equal(toolRow.querySelector('.tool-state-badge').textContent, 'Running');
+  assert.equal(toolRow.dataset.state, 'ok', 'committed tool state derives from outcome');
+  assert.ok(toolRow.querySelector('.visually-hidden').textContent.includes('Done'));
   assert.equal(toolRow.querySelector('.tool-row-open'), null);
 
   const processOnly = renderTurns([

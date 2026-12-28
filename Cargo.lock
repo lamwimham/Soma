@@ -1251,9 +1251,6 @@ dependencies = [
 [[package]]
 name = "memory-sqlite"
 version = "0.3.0"
-dependencies = [
- "agent-core",
-]
 
 [[package]]
 name = "mio"

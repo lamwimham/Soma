@@ -140,7 +140,7 @@ Conversation
       id, messageId, createdAt
       blocks: Block[]            # ordered as emitted/persisted
         TextBlock { text }
-        ReasoningBlock { text, durationMs? }
+        ReasoningBlock { text }
         ToolCallBlock { callId, name, arguments?, outcome, summary, body,
                         durationMs?, startedAt?, finishedAt? }
         ImageBlock { reference } # later slice; no automatic remote loading
@@ -175,22 +175,24 @@ Current mapping (Slice 3 implemented in #199):
   structured turn on `TurnView`. Streamed text moves into the process timeline when a tool or later
   process item starts so the final answer draft remains after process rows; reasoning settles to
   `done` when text streaming starts, when a tool starts, and on the next round `reset`. History
-  `ToolView` includes `state` (`ok`/`error`/`stopped`) and optional `duration_ms`;
-  `MessageView.blocks` matches the persisted shape.
+  `ToolView` exposes `outcome` and optional `duration_ms`; committed `state`
+  (`ok`/`error`/`stopped`) is derived in the frontend from `outcome`/error body, while live events
+  carry lifecycle `state` directly; `MessageView.blocks` matches the persisted shape.
 - **Slice 2 frontend projection (#198):** `ui/conversation-model.js` consumes `history` and
   produces turns keyed by user `message_id` (`turn-{id}`; synthetic `turn-synthetic-{id}` for an
   assistant-only prefix), steps keyed by assistant `message_id`, and blocks with stable IDs. The
   optional additive message field is `blocks`: an ordered array of
-  `{kind: "reasoning", text, state?: "running"|"done", duration_ms?}`,
+  `{kind: "reasoning", text, state?: "running"|"done"}`,
   `{kind: "text", text}`, or `{kind: "tool_call", call_id}` referencing an entry in
   `message.tool_calls`. When `blocks` is absent/empty, legacy `text` followed by `tool_calls`
   projects identically. Empty reasoning/text blocks, malformed entries, and missing tool references
-  are skipped; unreferenced tool calls are appended so history is never lost. Tool views consume
-  optional `state` (`preparing|running|ok|error|stopped`) and `duration_ms`/`elapsed_ms`; otherwise
-  state derives from `outcome` (`result` -> `ok`, `error` -> `error`, with `cancelled`/
-  `not_executed` mapping to `stopped`). Optional live turn metadata (`status`, `durationMs`) is
-  keyed by turn ID; historical duration is computed from message timestamps. Slice 3 (#199)
-  persists these fields and streams the live events described next.
+  are skipped; unreferenced tool calls are appended so history is never lost. Committed tool views
+  derive `state` from `outcome` (`result` -> `ok`, `error` -> `error`, with `cancelled`/
+  `not_executed` mapping to `stopped`); live tool events provide `preparing`/`running`/`ok`/`error`/
+  `stopped` directly. Optional `duration_ms`/`elapsed_ms` remain supported. Optional live turn
+  metadata (`status`, `durationMs`) is keyed by turn ID; historical duration is computed from
+  message timestamps. Slice 3 (#199) persists these fields and streams the live events described
+  next.
 - Backward compatibility: old histories with only `text` + `tool_calls` project to steps with text
   and tool blocks; old `model-stream` events without a phase project to answer text. Unknown blocks
   render as bounded JSON details rather than being dropped.
@@ -283,7 +285,7 @@ Implemented in #198 for projected blocks; live reasoning deltas arrive with #199
 Slice 2 (#198) renders the generic disclosure row, lifecycle states, localized titles, lazy
 bounded inline body, file-open action, durations, and `.tool-line[data-call-id]` anchors. Slice 3
 (#199) feeds live `tool_started`/`tool_finished` updates into a live process strip and persists
-`duration_ms`/`state` into committed history. Slice 4 is split into #208 (specialized result cards
+`duration_ms` into committed history. Slice 4 is split into #208 (specialized result cards
 and bounded Results/Preview links) and #209 (message actions and presentation polish);
 Activity/Results keep their existing formatting.
 

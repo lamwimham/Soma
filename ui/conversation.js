@@ -376,16 +376,7 @@ function buildReasoningRow(block, ctx, view) {
   toggle.title = ctx.labels.reasoningDetails || '';
 
   const head = make(ctx.doc, 'span', 'reasoning-head');
-  const duration =
-    typeof ctx.labels.formatDuration === 'function' && block.durationMs !== null
-      ? ctx.labels.formatDuration(block.durationMs)
-      : '';
-  const title =
-    state === 'running'
-      ? ctx.labels.thinking || ''
-      : duration && typeof ctx.labels.thoughtFor === 'function'
-        ? ctx.labels.thoughtFor(duration)
-        : ctx.labels.thought || '';
+  const title = state === 'running' ? ctx.labels.thinking || '' : ctx.labels.thought || '';
   head.appendChild(make(ctx.doc, 'span', 'reasoning-title', title));
   const preview = reasoningPreview(block.text);
   if (preview) {
@@ -807,7 +798,6 @@ export function createLiveProcess(options = {}) {
     role: 'process',
     text,
     state,
-    durationMs: null,
   });
 
   const toolBlock = (tool) => ({

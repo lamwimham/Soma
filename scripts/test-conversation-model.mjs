@@ -176,10 +176,10 @@ check('projects optional ordered blocks with reasoning, tools, and final answer 
     'text',
   ]);
   assert.equal(blocks[0].state, 'running');
-  assert.equal(blocks[0].durationMs, 1200);
+  assert.equal(blocks[0].durationMs, undefined, 'legacy reasoning duration is ignored');
   assert.equal(blocks[0].role, 'process');
   assert.equal(blocks[1].role, 'process');
-  assert.equal(blocks[2].tool.state, 'running');
+  assert.equal(blocks[2].tool.state, 'ok', 'committed state ignores wire state');
   assert.equal(blocks[2].tool.durationMs, 320);
   assert.equal(blocks[2].tool.path, 'scripts/demo.py');
   assert.equal(blocks[3].tool.state, 'ok');
@@ -293,7 +293,7 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
   assert.equal(projected[4].state, 'error');
   assert.equal(projected[5].durationMs, 1250);
   assert.equal(projected[6].state, 'preparing');
-  assert.equal(projected[7].state, 'running');
+  assert.equal(projected[7].state, 'preparing');
   assert.equal(projected[7].durationMs, null);
   assert.equal(turns[0].durationMs, null, 'missing timestamps produce no computed duration');
 });

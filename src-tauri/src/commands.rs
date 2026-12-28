@@ -197,7 +197,6 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.hide_process",
     "ui.conversation.thinking",
     "ui.conversation.thought",
-    "ui.conversation.thought_for",
     "ui.conversation.tool_preparing",
     "ui.conversation.tool_running",
     "ui.conversation.tool_ok",
@@ -594,7 +593,6 @@ pub struct ToolView {
     pub call_id: String,
     pub name: String,
     pub outcome: String,
-    pub state: String,
     pub summary: String,
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1985,7 +1983,6 @@ fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
         call_id: record.call_id.clone(),
         name: record.name.clone(),
         outcome: outcome.to_owned(),
-        state: tool_state(&record.outcome).to_owned(),
         summary,
         body,
         duration_ms: record.duration_ms,
@@ -2235,7 +2232,6 @@ mod tests {
                 blocks: vec![
                     AssistantBlock::Reasoning {
                         text: "Think first.".to_owned(),
-                        duration_ms: None,
                     },
                     AssistantBlock::Text {
                         text: "Narration.".to_owned(),
@@ -2255,7 +2251,7 @@ mod tests {
                 {"kind": "tool_call", "call_id": "call_1"}
             ])
         );
-        assert_eq!(view["tool_calls"][0]["state"], "ok");
+        assert!(view["tool_calls"][0].get("state").is_none());
         assert_eq!(view["tool_calls"][0]["duration_ms"], 42);
         assert_eq!(view["tool_calls"][0]["outcome"], "result");
         assert!(view["tool_calls"][0].get("arguments").is_none());
@@ -2270,7 +2266,7 @@ mod tests {
             duration_ms: None,
         };
         let view = serde_json::to_value(tool_view(&stopped, &translator)).unwrap();
-        assert_eq!(view["state"], "stopped");
+        assert!(view.get("state").is_none());
         assert_eq!(view["outcome"], "error");
         assert!(view.get("duration_ms").is_none());
 
@@ -2284,7 +2280,7 @@ mod tests {
             duration_ms: Some(5),
         };
         let view = serde_json::to_value(tool_view(&failed, &translator)).unwrap();
-        assert_eq!(view["state"], "error");
+        assert!(view.get("state").is_none());
         assert_eq!(view["duration_ms"], 5);
     }
 
@@ -2313,7 +2309,7 @@ mod tests {
                 {"kind": "tool_call", "call_id": "call_legacy"}
             ])
         );
-        assert_eq!(view["tool_calls"][0]["state"], "ok");
+        assert!(view["tool_calls"][0].get("state").is_none());
         let user = conversation_message(4, MessageBody::User("Question".to_owned()));
         let user_view = serde_json::to_value(message_view(&user, &translator)).unwrap();
         assert!(user_view.get("blocks").is_none());

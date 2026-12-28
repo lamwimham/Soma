@@ -1029,7 +1029,6 @@ async fn streams_reasoning_tool_lifecycle_and_persists_blocks_and_durations() {
         &vec![
             agent_core::conversation::AssistantBlock::Reasoning {
                 text: "Plan search.".to_owned(),
-                duration_ms: None,
             },
             agent_core::conversation::AssistantBlock::Text {
                 text: "Checking. ".to_owned(),
@@ -1054,7 +1053,6 @@ async fn streams_reasoning_tool_lifecycle_and_persists_blocks_and_durations() {
         &vec![
             agent_core::conversation::AssistantBlock::Reasoning {
                 text: "Synthesize.".to_owned(),
-                duration_ms: None,
             },
             agent_core::conversation::AssistantBlock::Text {
                 text: "You prefer tea.".to_owned(),
