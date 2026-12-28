@@ -265,6 +265,23 @@ const UI_KEYS: &[&str] = &[
     "a11y.workbench_tabs",
     "a11y.rail_expand",
     "a11y.rail_collapse",
+    "ui.workbench.files",
+    "ui.workbench.activity",
+    "ui.workbench.preview",
+    "ui.workbench.files_refresh",
+    "ui.workbench.files_empty",
+    "ui.workbench.preview_empty",
+    "ui.workbench.preview_binary",
+    "ui.workbench.preview_meta",
+    "ui.workbench.preview_path",
+    "ui.workbench.activity_empty",
+    "ui.workbench.activity_tool",
+    "error.workspace_invalid_path",
+    "error.workspace_not_found",
+    "error.workspace_too_large",
+    "error.workspace_unavailable",
+    "ui.control.filter",
+    "ui.error.open_settings",
 ];
 
 #[derive(Serialize)]
@@ -628,6 +645,63 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
 pub async fn history(state: State<'_, AppState>) -> Result<Vec<MessageView>, UiError> {
     let host = state.host();
     Ok(history_views(&host, &state.scope(), &state.translator).await)
+}
+
+/// 工作区目录项视图；仅暴露相对路径与大小元数据。
+#[derive(Serialize)]
+pub struct WorkspaceEntryView {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+}
+
+/// 工作区只读文件视图；二进制文件 text 为 None。
+#[derive(Serialize)]
+pub struct WorkspaceFileView {
+    pub path: String,
+    pub bytes: usize,
+    pub binary: bool,
+    pub text: Option<String>,
+}
+
+#[tauri::command]
+pub fn workspace_list(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<Vec<WorkspaceEntryView>, UiError> {
+    state
+        .host()
+        .workspace_list(path.as_deref())
+        .map(|entries| {
+            entries
+                .into_iter()
+                .map(|entry| WorkspaceEntryView {
+                    name: entry.name,
+                    path: entry.path,
+                    is_dir: entry.is_dir,
+                    size: entry.size,
+                })
+                .collect()
+        })
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub fn workspace_read(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<WorkspaceFileView, UiError> {
+    state
+        .host()
+        .workspace_read(&path)
+        .map(|file| WorkspaceFileView {
+            path: file.path,
+            bytes: file.bytes,
+            binary: file.binary,
+            text: file.text,
+        })
+        .map_err(|error| ui_error(&state, &error))
 }
 
 #[tauri::command]
@@ -1295,6 +1369,18 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         HostError::Loop(AgentLoopError::ModelDenied(_)) => ("model_denied", "error.model_denied"),
         HostError::Audit(_) => ("audit_unavailable", "error.audit_unavailable"),
         HostError::Mcp(_) => ("mcp_error", "ui.mcp.error"),
+        HostError::Workspace(agent_host::WorkspaceError::InvalidPath) => {
+            ("workspace_invalid_path", "error.workspace_invalid_path")
+        }
+        HostError::Workspace(agent_host::WorkspaceError::NotFound) => {
+            ("workspace_not_found", "error.workspace_not_found")
+        }
+        HostError::Workspace(agent_host::WorkspaceError::TooLarge) => {
+            ("workspace_too_large", "error.workspace_too_large")
+        }
+        HostError::Workspace(agent_host::WorkspaceError::Unavailable) => {
+            ("workspace_unavailable", "error.workspace_unavailable")
+        }
         _ => ("generic", "error.generic"),
     };
     UiError {
