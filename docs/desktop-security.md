@@ -13,6 +13,20 @@ This record defines the desktop trust boundary for M1 policy and M3 tools. The l
 | Application to local audit store | Record decisions and execution outcomes with a request ID. Write required authorization evidence before an L2 side effect. If that write fails, withhold the operation. |
 | Device to future sync relay | In M4 the relay may carry encrypted state. It never grants tool authority. Reconnecting devices must refresh revocation state and obtain new grants where required. |
 
+## Conversation Markdown rendering
+
+Model reply text is untrusted. `ui/markdown.js` uses the vendored `marked` v18.4.4 lexer only
+(pinned, MIT notice in `THIRD_PARTY_NOTICES.md`) and maps tokens to an allowlisted DOM element set
+with `document.createElement` and `textContent`; it never calls `marked.parse()` or uses
+`innerHTML`/HTML strings. Raw HTML block/inline tokens render as literal text; unknown and deeply
+nested tokens fall back to bounded literal text. Links are non-navigating copy-only labels for
+`http`/`https` URLs only — other schemes and relative URLs are stripped and no `<a href>` is
+created. Images render as non-loading placeholders with no `<img>` and no outbound fetch. Code copy
+uses the browser clipboard API with a local fallback. Tests in `scripts/test-markdown.mjs` cover
+raw HTML, unsafe protocols, event/style attributes, images, malformed input, nesting depth,
+CJK/entities, and streaming reuse; a future external-link bridge must be UI-initiated, allow only
+`http`/`https`, and use separate OS opener argv rather than WebView navigation.
+
 ## Initial action catalog
 
 The catalog is an allowlist. The host denies unknown actions, missing policy, and requests outside the declared resource scope. Policy can raise risk when context warrants it.

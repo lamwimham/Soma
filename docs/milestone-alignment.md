@@ -1,13 +1,15 @@
 # Milestone and business-requirement alignment
 
-- Aligned: 2026-12-27 after the local macOS MVP acceptance, the approval-UI removal (#146), and
-  the documentation cleanup (#148).
+- Aligned: 2026-12-28 after the local macOS MVP, Desktop IA core delivery, Context Compaction,
+  Results/Activity split, user-facing prompt style (#195), and Conversation Rendering Slice 1
+  (#197).
 - Scope decision (2026-12-27): the desktop MVP is the **local macOS 14+ Apple silicon** app. It
   does not require notarization, Windows x64, or MCP configuration-editing UI. Windows x64
   remains the lowest-priority post-MVP platform work.
 - Sources: [development roadmap](development-roadmap.md), [desktop MVP scope](desktop-mvp.md),
   [desktop acceptance](desktop-acceptance.md), [desktop UI direction](desktop-ui-rooms.md),
-  [M1 acceptance](m1-acceptance.md), [M3 acceptance](m3-acceptance.md), and GitHub milestones.
+  [conversation rendering](conversation-rendering.md), [M1 acceptance](m1-acceptance.md),
+  [M3 acceptance](m3-acceptance.md), and GitHub milestones.
 
 ## Business goal
 
@@ -23,13 +25,16 @@ product decision.
 | --- | --- | --- | --- | --- |
 | M0 Foundations | Workspace contracts, CI baseline, English-first maintenance, architecture | Complete | 9/9 closed | Complete |
 | M1 Security kernel | One policy/approval/grant/credential/audit path | Complete for the local macOS MVP. Desktop interactive approval and OS presence were removed; app-signed evidence, policy, grants, credentials, and audit remain | #24 closed as superseded by the automatic evidence path; #30 closed with [M1 acceptance](m1-acceptance.md) | M1 complete. Windows and notarization are post-MVP and do not reopen M1 |
-| M2 Local desktop agent | Conversation workflow, memory, Skills, provider, English UI, local macOS packaging | Complete. The Chat UI, first-run setup, three permission modes, Results shelf, Memory/Skills/MCP drawers, Stop/Retry, streamed replies, and local acceptance evidence landed. A local Developer ID-signed app and DMG run on macOS | #36 and #115 closed with [desktop acceptance](desktop-acceptance.md); #113 moved to the Post-MVP milestone | M2 complete for the local macOS MVP. Notarization, Windows, the activity timeline, and MCP connection editing are post-MVP |
+| M2 Local desktop agent | Conversation workflow, memory, Skills, provider, English UI, local macOS packaging | Complete. The Chat UI, first-run setup, three permission modes, Memory/Skills/MCP drawers, Stop/Retry, streamed replies, and local acceptance evidence landed. A local Developer ID-signed app and DMG run on macOS | #36 and #115 closed with [desktop acceptance](desktop-acceptance.md); #113 moved to the Post-MVP milestone | M2 complete for the local macOS MVP. Notarization, Windows, and MCP connection editing are post-MVP |
 | M3 Controlled tools | MCP/Wasm tool-calling, sources, recovery, and authorization through the shared gateway | Complete for the local macOS MVP. Host tests cover Wasm/MCP, recovery, limits, and policy; the real provider invoked a configured MCP tool, and the MCP drawer read resources, prompts, remote Skills, and listed Skill files with automatic signed evidence | #40 and #41 closed; [M3 acceptance](m3-acceptance.md) records evidence. #112 closed for the delivered status/catalog/connect/read/manage UI; remaining connection editing and credential references are split to #149 in Post-MVP | M3 complete for the local macOS MVP. Third-party MCP validation, desktop Wasm configuration, and Windows are post-MVP |
+| Context Compaction (#10) | Token budgeting, deterministic retention, model-assisted summaries, checkpoint inspection | Complete | #153–#156 closed; Context Workbench tab and conversation divider shipped (#155); milestone closed | Complete |
+| Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Results/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Results artifact split, Activity trace, and user-facing prompt style landed | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (P1), #160 Workers (P2), #164 extension tabs (P3); remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; Browser needs an isolation/origin design, Workers follows structured process data, extension tabs are deferred/split |
+| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Active. Slice 1 (#197) ships safe GFM DOM rendering, streaming block reuse, code/link copy affordances, and image placeholders. Slices 2–4 remain | #187 tracking issue; #197 implemented; #198 structured turns/process rows, #199 persisted blocks/live events, #200 tool cards/actions open; design in [conversation rendering](conversation-rendering.md) | Proceed with #198–#200 in order; remaining slices are not deferred |
 | M4 Identity & sync | Device pairing and E2E CRDT sync | Not started | #50 | Not scheduled; start only after an explicit next-increment decision |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI deferred | #51, #114 | Not scheduled |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit later |
 | M7 Distributed compute | Compute routing, budgets, settlement | Deferred; no concrete issues | — | Revisit after M5/M6 |
-| Post-MVP | Optional platform and client follow-ups | Workspace script execution (#151) implemented for macOS; other items not started | Windows x64 (#113); MCP connection editing and credential references (#149); sandboxed workspace script execution (#151, macOS); distribution/notarization; recorded Voice, deliverables, router/worker, compact-window, and activity-timeline backlog | Tracked for later; none blocks the local macOS MVP |
+| Post-MVP | Optional platform and client follow-ups | Workspace script execution (#151) implemented for macOS; other items not started | Windows x64 (#113); MCP connection editing and credential references (#149); distribution/notarization; Voice room, compact window, full deliverables model | Tracked for later; none blocks the local macOS MVP |
 
 ## Requirement-to-issue map
 
@@ -38,21 +43,28 @@ product decision.
 | M1: exact-action policy, app-signed evidence, grants, credentials kept out of UI/logs/audit | Core/host contracts and tests; [M1 acceptance](m1-acceptance.md) | Complete; #30 closed |
 | M2: configure provider, conversation persists/restores, unavailable provider keeps input for retry | Tauri/app/host tests and windowed A0–A3 evidence | Complete |
 | M2: confirmed memory retained, scoped, inspect/delete, cross-agent isolation | Host/infra tests and windowed B1/B2 evidence | Complete |
-| M2: Skill summaries, on-demand `load_skill`, path containment, unrelated task does not load body | Host/app tests and windowed C1/C2 evidence | Complete |
+| M2: Skill summaries, on-demand `load_skill`, path containment, unrelated task does not load body | Host/app/infra tests and windowed C1/C2 evidence | Complete |
 | M2: built-in tool loop, unknown/malformed/over-budget fail closed, cancellation bounded | App/host/infra tests; Stop/trajectory-stats windowed probe | Complete |
 | M2: English catalog, locale fallback, localized errors/accessibility | Catalog/UI tests and E1 evidence | Complete |
 | M3: low-risk external tool and policy-gated action; changed scope, rejected/stale grants, single-use consumption | Host/infra tests; automatic evidence path | Complete |
 | M3: explicitly configured MCP server, model tool call, catalog change/disconnect, remote Skill stays content | Host/infra tests; real-provider stdio MCP call; A6–A8 windowed evidence | Complete; #41 closed |
 | Platform coverage | Local macOS 14+ Apple silicon Developer ID-signed app and DMG; acceptance recorded | Complete for the local macOS MVP; Windows is #113 post-MVP |
 
-## Next decision
+## Active next increments
 
-There are no open M0–M3 requirement items. The selected post-MVP increment, sandboxed
-workspace script execution (#151), is implemented for macOS. M4 (#50) remains the roadmap's next
-declared milestone but has not been started; device pairing and encrypted sync are not needed for
-local use. The next increment should still be chosen explicitly. Do not open parallel work on
-M4/M5, Windows (#113), MCP connection configuration (#149), notarization, or the deferred UI
-rooms.
+The local macOS MVP (M0–M3) is complete. Active local product work proceeds in this order:
+
+1. **Conversation Rendering (#12):** #197 Markdown foundation is implemented; next are #198
+   structured turn projection with reasoning/tool/turn-process rows, #199 persisted ordered blocks
+   and live process events, and #200 specialized tool cards/actions. This is the current focus.
+2. **Desktop IA (#11):** #163 Browser requires a Tauri 2 embedding and origin/isolation decision
+   before implementation; #160 Workers should build on structured process data and follows the
+   Conversation Rendering model; #164 extension tabs remain deferred and should be split when
+   scheduled.
+3. **Not scheduled:** M4/M5 (#50/#51/#114), Windows x64 (#113), MCP connection configuration
+   editing (#149), notarization, Voice room, a first-class deliverables model, and compact/multi-
+   window support. Do not start these or parallel large increments without an explicit product
+   decision.
 
 ## Deferred / non-goals
 
@@ -60,49 +72,57 @@ rooms.
   not part of M0–M3 and are not scheduled.
 - Headless CLI / local daemon (#114, M5) is deferred; pulling it forward requires a new ADR under
   ADR-0001's revisit rule.
-- OAuth connector flows and a marketplace are not part of the MVP.
+- OAuth connector flows, a marketplace, and a first-class deliverables/export model are not part
+  of the shipped local MVP. The Results shelf collects successful tool artifacts (#193) but is not
+  a full deliverables system.
 - Remote MCP Skills remain source-labelled content; they do not gain tool authority.
-- Script or shell execution is not a built-in M0–M3 tool; it would require a separate tool and
-  permission design.
+- Workspace scripts run only through the dedicated `run_script` tool within the policy and
+  Seatbelt boundary (#151); arbitrary shell strings remain excluded.
 - Notarization/stapling, Windows, and MCP connection-editing UI are post-MVP; none is required
   for the local macOS MVP.
 
-## Recorded post-MVP desktop experience milestones (not scheduled)
+## Recorded post-MVP desktop experience items
 
-The selected **B · Rooms** direction is the target desktop experience; the Chat slice is what
-shipped in the MVP. The remaining pieces stay recorded in [desktop UI direction](desktop-ui-rooms.md)
-and do not block M0–M3:
+The shipped desktop follows the DSH-aligned shell and Workbench direction in
+[desktop UI direction](desktop-ui-rooms.md). Remaining or deferred experience items:
 
-- **Voice room:** ASR/TTS, microphone capture, transcript/privacy policy, and a room switch. No
-  fake microphone affordance is shown.
-- **Deliverables / artifacts:** generated files with storage, provenance, preview, right-hand
-  shelf, and export. The shipped Results shelf lists only tool outcomes.
-- **Router and worker sessions:** orchestration, workstreams, budgets, and state; aligns with
-  later M5/M7 work.
+- **Browser (#163):** isolated embedded browser with allowed-origin policy and no host IPC exposure.
+- **Workers (#160):** worker/session contracts and the third column; depends on structured
+  conversation/process data.
+- **Extension Workbench tabs (#164):** Plan, Deliverables/Changes, Schedule task, Timeline, Session
+  Inspector, embedded conversations; split per tab when scheduled.
+- **Voice room:** ASR/TTS, microphone capture, transcript/privacy policy, and a room switch. No fake
+  microphone affordance is shown.
+- **Deliverables / artifacts:** generated files with storage, provenance, preview, and export;
+  beyond the Results artifact shelf.
 - **Compact / separate window:** multi-window Tauri management or a compact mode.
-- **Activity timeline:** the Chat first slice shows tool outcomes in the thread and Results shelf;
-  a separate activity/dispatch-resolution timeline is not implemented.
-- **MCP connection configuration and credential references (#149):** add/edit `mcp.json`
-  connection entries and resolve credential references without secret exposure.
+- **MCP connection configuration and credential references (#149):** add/edit `mcp.json` entries
+  and resolve credential references without secret exposure (Post-MVP).
+
+The Activity timeline and Context checkpoint surfaces are shipped (#155, #179, #193); they are not
+deferred.
 
 ## Open decisions / user actions
 
 - No manual MVP acceptance action remains. The local macOS evidence is recorded in
   [desktop acceptance](desktop-acceptance.md).
-- Choose the next product increment after using the local MVP: M4 sync, local capability work such
-  as script execution, or one of the post-MVP follow-ups. Do not start more than one.
+- Continue the Conversation Rendering milestone slices (#198–#200) before starting Browser or
+  Workers work.
 - Windows x64 (#113) and MCP connection editing (#149) remain post-MVP and lowest priority.
 - Notarization/stapling is intentionally not required for this MVP and is not scheduled.
-- Schedule the Voice room, deliverables, router/worker sessions, compact window, or activity
-  timeline only after a product decision.
+- Schedule the Voice room, first-class deliverables, compact window, or extension tabs only after a
+  product decision.
 
 ## Verification
 
-- Code gate: `cargo fmt --all -- --check`, `cargo clippy --workspace --locked -- -D warnings`,
-  `cargo test --workspace --locked`; Tauri: `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`,
-  `cargo check --manifest-path src-tauri/Cargo.toml --locked`,
-  `cargo test --manifest-path src-tauri/Cargo.toml --lib`.
+- Code gate: `cargo fmt --all -- --check`, `cargo check --workspace --locked`,
+  `cargo clippy --workspace --locked -- -D warnings`, `cargo test --workspace --locked`,
+  `cargo +1.89.0 check --workspace --locked`; Tauri: fmt check, check, clippy, tests, and
+  `python3 scripts/check-release-version.py`.
+- JS gates: `node scripts/test-workbench.mjs`, `node scripts/test-ui-icons.mjs`,
+  `node scripts/test-ui-contract.mjs`, `node scripts/test-markdown.mjs`, plus JS syntax checks.
 - CI required checks: Rust stable, Rust minimum, Tauri desktop (macOS). A Windows job is tracked
   in post-MVP #113.
 - Evidence docs: [M1 acceptance](m1-acceptance.md), [M3 acceptance](m3-acceptance.md),
-  [desktop acceptance](desktop-acceptance.md), [desktop UI direction](desktop-ui-rooms.md).
+  [desktop acceptance](desktop-acceptance.md), [desktop UI direction](desktop-ui-rooms.md),
+  [conversation rendering](conversation-rendering.md).

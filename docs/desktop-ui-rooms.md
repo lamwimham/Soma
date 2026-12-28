@@ -275,12 +275,34 @@ hint are removed along with their DOM wrappers, CSS, catalog keys and translate 
 entries. Permission modes remain selectable in Control Center, and the composer/send controls
 keep their accessible labels.
 
+### Conversation Markdown (#197)
+
+Assistant history answers and streaming drafts render through `ui/markdown.js`, backed by the
+vendored `marked` v18.4.4 lexer (`ui/vendor/marked.esm.js`, MIT notice in
+`THIRD_PARTY_NOTICES.md`) used only for tokenization. The allowlisted DOM renderer supports the GFM
+subset for paragraphs, headings, emphasis/strong including CJK, strikethrough, lists/task lists,
+blockquotes, fenced/indented code and inline code, links/autolinks, tables, horizontal rules, and
+single-line breaks. Raw HTML renders as literal `.md-literal` text; unknown/deeply nested tokens
+fall back to bounded literal text; no `marked.parse()`, HTML strings, or `innerHTML` are used.
+Code blocks have a language label and Copy action; tables use a keyboard-focusable horizontal
+scroll region; task checkboxes are disabled with accessible names. Only `http`/`https` links are
+recognized, rendered as non-navigating labels with a **Copy link** action (no `<a href>`); other
+schemes are stripped, and images render as non-loading placeholders (no `<img>` or remote fetch).
+Streaming reuses matching settled top-level blocks by token signature and re-renders only the
+growing tail, settling with a full comparison pass. User messages remain literal text. Catalog keys
+`ui.markdown.*` and `a11y.markdown_*` cover copy, image, table, and task labels. Remaining slices
+#198–#200 cover structured turns, reasoning/tool rows, live events, and specialized cards; see
+[conversation rendering](conversation-rendering.md).
+
 ### Issue map
 
 - #175: conversation Maximize/Restore, type-aware file opening (Open / Open With…), remove
   composer helper copy.
 - #178: Split semantics move the active tab, single-tab split disabled, no duplicate Guide.
-- #179: Results vs Activity differentiation.
+- #179/#193: Results vs Activity differentiation and artifact/timeline split.
+- #187/#197–#200: Conversation Rendering milestone (#12): Markdown foundation (#197, shipped),
+  structured turns/process rows (#198), persisted blocks/live events (#199), specialized tool
+  cards/actions (#200).
 - #155 Context/compaction summary; #162 Terminal (shipped); #163 Browser; #164 extension tabs; #160
   Workers column and embedded worker conversations.
 
@@ -528,6 +550,10 @@ no shell, filesystem, or network plugin is installed for the webview.
   and its stats recorded.
 - `node scripts/test-ui-icons.mjs` checks the required icon keys, Lucide/Phosphor source
   viewBoxes, inline index icon markup, referenced icon names, and license notices.
+- `node scripts/test-markdown.mjs` covers the supported GFM subset, raw HTML literal rendering,
+  URL sanitization, link/image restrictions, event/style-attribute avoidance, CJK/entities,
+  malformed input and nesting bounds, and settled-block reuse during streaming; a browser mock
+  verifies rendered Markdown, copy feedback, and no unsafe markup in the real page.
 - The DOM-free Workbench model and geometry are covered by `node scripts/test-workbench.mjs`
   (12 checks: width clamping, center protection, fullscreen thresholds, guide seeding/replacement,
   split/close/move/drop/floating, preview dedupe, legacy P1/P2 migration, and malformed-state
