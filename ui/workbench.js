@@ -19,6 +19,32 @@ export function fileOpenMode(path) {
   return NATIVE_OPEN_EXTENSIONS.has(extension) ? 'native' : 'preview';
 }
 
+/** 将提交历史按带工具的 assistant 消息分组为 Activity 时间线；保持原有顺序。 */
+export function collectActivityTurns(messages) {
+  if (!Array.isArray(messages)) return [];
+  const turns = [];
+  for (const message of messages) {
+    if (!message || !Array.isArray(message.tool_calls)) continue;
+    const tools = message.tool_calls.filter((tool) => tool && typeof tool === 'object');
+    if (!tools.length) continue;
+    turns.push({
+      index: turns.length + 1,
+      createdAt: typeof message.created_at === 'string' ? message.created_at : '',
+      tools,
+    });
+  }
+  return turns;
+}
+
+/** 读取可选的工具耗时（毫秒）；无效或负数返回 null。 */
+export function toolDurationMs(tool) {
+  if (!tool || typeof tool !== 'object') return null;
+  for (const value of [tool.duration_ms, tool.elapsed_ms]) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  }
+  return null;
+}
+
 export const WORKBENCH_TABS = [
   { id: 'guide', kind: 'guide', titleKey: 'ui.workbench.guide', icon: 'guideSmall' },
   { id: 'files', kind: 'files', titleKey: 'ui.workbench.files', icon: 'folderClosed' },

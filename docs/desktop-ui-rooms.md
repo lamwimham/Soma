@@ -84,9 +84,10 @@ content model and the Control Center remain.
   reload and change-folder icon controls; rows use folder/file icons, lazy directory expansion
   with loading/empty/error notes, and clicking a file opens a preview tab in the originating pane
   while keeping the Files tab. Preview loads bounded text or binary metadata; errors stay inline.
-- **Results and Activity:** pages render tool outcomes from committed history; conversation tool
-  lines open or focus Results; the result preview modal is unchanged; Activity lists the same
-  calls with outcome and time.
+- **Results and Activity:** Results is the outcome/artifact shelf; Activity is a turn-grouped
+  timeline of the same committed tool calls with distinct labels, turn headings and optional
+  durations. Conversation tool lines open or focus Results; clicking an artifact or timeline step
+  opens the result preview modal. See [Results and Activity](#results-and-activity-179).
 - **Keyboard:** `Cmd/Ctrl+Alt+B` toggles the Workbench; `Cmd/Ctrl+P` opens or focuses Files;
   `Cmd/Ctrl+\` splits the active pane when it has at least two tabs; `Cmd/Ctrl+Alt+Enter` toggles
   Workbench fullscreen;
@@ -166,8 +167,8 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 | --- | --- | --- |
 | Files | Workspace path header (click to change folder), Reload, Change folder; lazily expanded directory tree with loading/empty/error states | Text/code opens Preview in the originating pane; images, PDF, Office, audio/video and archives launch the default associated app (#175); directories expand; current file can be marked |
 | Preview | File name, relative path and bytes header; bounded literal text body; binary/oversize metadata states | Preview header offers **Open** (default app) and **Open With…** (installed application chooser); errors inline/toast with stable codes; deduped per file path |
-| Results | Collected tool outcomes (success/error, summary, tool name, outcome, time) and result detail entry | Conversation tool lines open/focus Results; selecting a result shows its bounded detail; empty state shown when none |
-| Activity | Chronological execution trace grouped by turn/time with tool calls, outcomes and duration; later background/worker activity (#160) | Selecting an entry reveals its matching result or conversation location; distinct from Results (#179) |
+| Results | Outcome/artifact shelf: page intro, collected tool cards with outcome badge, summary, tool name and bounded result detail entry | Conversation tool lines open/focus Results; selecting a card opens the result preview modal; empty state shown when none; read-only and literal-text |
+| Activity | Execution timeline: page intro, turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; later background/worker activity (#160) | Selecting a step opens the matching result preview; distinct information architecture from Results (#179); read-only and literal-text |
 | Context (#155) | Latest compaction summary as untrusted literal text, shadowed range, model/prompt version, token metadata and timestamp | Opens/focuses from the conversation compacted-history divider or `soma-resource://...`; one per pane; read-only |
 | Terminal (#162) | Scoped PTY session with workspace-root cwd, exit state, bounded output | Multiple instances; Read Only denies creation/input; Workspace Write runs sandboxed; closing kills the process group; no reconnect after restart |
 | Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
@@ -183,6 +184,26 @@ float outside the panel. At most two horizontal panes remain; closing a non-root
 merges it back. Page tabs (Guide, Files, Results, Activity, Context) are unique per pane; the `+`
 Open Guide control stays hidden when the pane already has Guide. Resource tabs (Preview by file
 path, Terminal, Browser) allow multiple instances and dedupe by content id.
+
+### Results and Activity (#179)
+
+Results is output/artifact-oriented: its page intro uses `ui.results.eyebrow/title/subtitle`, then
+a counted section of collected tool cards; each card shows an outcome badge (Result/Error), summary,
+tool name and opens the bounded result preview modal. Conversation tool lines keep deep-linking to
+`/results` and focus the Results page.
+
+Activity is process/timeline-oriented: its page intro uses `ui.activity.*`, and the page groups
+tool calls by assistant message in chronological order as turns (`Turn {index}`, formatted turn
+time, call count). Each step has a timeline marker, tool name, outcome badge, summary, optional
+duration (`duration_ms` or `elapsed_ms`, rendered as ms or seconds) and call reference; selecting a
+step opens its matching result preview. Empty states use distinct Results and Activity copy. Both
+pages render committed history only, read-only and literal-text, bounded by the existing history
+page (`MAX_HISTORY_PAGE`), and are persisted per pane by the Workbench dock model.
+
+Process data that is not in the committed history yet is a documented follow-up; Activity can
+consume these fields without changing Results when available: stable `turn_id`, tool `duration_ms`
+(or `started_at`/`finished_at`), `worker_id`/`parent_call_id`, and an activity `kind` for
+background/worker entries (#160). No new backend payload is introduced in #179.
 
 ### Type-aware file opening (#175)
 

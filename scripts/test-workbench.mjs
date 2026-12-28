@@ -469,6 +469,48 @@ check('conversation maximize hides the rightdock without mutating Workbench stat
   assert.equal(restored.trackWidth, 495);
 });
 
+check('activity groups tool calls by turn in chronological order and reads optional durations', () => {
+  assert.equal(typeof workbench.collectActivityTurns, 'function');
+  assert.equal(typeof workbench.toolDurationMs, 'function');
+  const messages = [
+    { role: 'user', text: 'first', created_at: '2026-12-28T09:00:00Z' },
+    {
+      role: 'assistant',
+      text: 'working',
+      created_at: '2026-12-28T09:00:05Z',
+      tool_calls: [
+        { call_id: 'c1', name: 'workspace_list', outcome: 'result', summary: 'Listed root' },
+        { call_id: 'c2', name: 'workspace_read', outcome: 'result', summary: 'Read text.txt' },
+      ],
+    },
+    { role: 'assistant', text: 'no tools', created_at: '2026-12-28T09:00:30Z', tool_calls: [] },
+    {
+      role: 'assistant',
+      text: 'failed',
+      created_at: '2026-12-28T09:01:00Z',
+      tool_calls: [
+        { call_id: 'c3', name: 'workspace_read', outcome: 'error', summary: 'Read failed' },
+      ],
+    },
+  ];
+  const turns = workbench.collectActivityTurns(messages);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0].index, 1);
+  assert.equal(turns[0].createdAt, '2026-12-28T09:00:05Z');
+  assert.deepEqual(turns[0].tools.map((tool) => tool.call_id), ['c1', 'c2']);
+  assert.equal(turns[1].index, 2);
+  assert.equal(turns[1].tools[0].outcome, 'error');
+  assert.deepEqual(workbench.collectActivityTurns(null), []);
+  assert.deepEqual(workbench.collectActivityTurns([{ role: 'assistant' }, null]), []);
+  assert.equal(workbench.toolDurationMs({ duration_ms: 0 }), 0);
+  assert.equal(workbench.toolDurationMs({ duration_ms: 850 }), 850);
+  assert.equal(workbench.toolDurationMs({ elapsed_ms: 1250 }), 1250);
+  assert.equal(workbench.toolDurationMs({ duration_ms: -1 }), null);
+  assert.equal(workbench.toolDurationMs({ duration_ms: 'fast' }), null);
+  assert.equal(workbench.toolDurationMs({}), null);
+  assert.equal(workbench.toolDurationMs(null), null);
+});
+
 check('file open mode keeps text/code in Preview and sends rich media to the native app', () => {
   assert.equal(workbench.fileOpenMode('README.md'), 'preview');
   assert.equal(workbench.fileOpenMode('src/main.rs'), 'preview');
