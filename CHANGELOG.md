@@ -21,10 +21,6 @@ All notable changes are recorded here. Tags follow [versioning](docs/versioning.
   state (#162/#184, #185/#186/#188).
 - Soma mascot logo branding: `assets/logo.png` now backs the macOS app icon and in-app brand
   marks via `ui/logo.png` (#185/#188).
-- Cloud macOS release workflow `.github/workflows/release-macos.yml`: validates release tag,
-  manifests, lockfiles and CHANGELOG, builds the arm64 app/DMG on GitHub's macOS arm64 runner
-  (ad-hoc signed by default, Developer ID/notarization when Apple secrets are configured), verifies
-  bundle version and checksum, and publishes GitHub Release assets (#189).
 
 ### Changed
 
@@ -52,7 +48,7 @@ All notable changes are recorded here. Tags follow [versioning](docs/versioning.
 - Full Rust workspace checks (`fmt`, `check --locked`, `clippy -D warnings`, `test --locked`,
   `+1.89.0 check --locked`), Tauri host checks/tests, and UI model/icon/contract tests pass.
 - Host integration tests cover real PTY, Seatbelt sandbox, audit denial, UTF-8 output and
-  process-group cleanup; cloud macOS build validates the packaged bundle and DMG.
+  process-group cleanup; the local signed macOS build validates the packaged v0.3.0 bundle and DMG.
 
 ## v0.2.0 - 2026-12-28
 

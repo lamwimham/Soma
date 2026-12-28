@@ -57,40 +57,20 @@ plugin manifest fixtures (`plugin-sdk/rust-sdk/tests/fixtures/`).
    (`Soma_<version>_<arch>.dmg`) and the app bundle version match the new value.
 7. Open a focused release-preparation PR (for example `Prepare vX.Y.Z release`) and merge it
    after required checks pass.
-8. On merged `main`, after required checks pass, create an annotated tag `vX.Y.Z` (or the
-   matching pre-release tag) on that commit and push the tag. Tags are immutable: never move,
-   delete, or reuse a tag. Further work uses the next version number.
-9. The pushed tag triggers `.github/workflows/release-macos.yml`, which validates the tag,
-   manifests, lockfiles and CHANGELOG, builds the arm64 app/DMG on GitHub's `macos-15` arm64
-   runner, verifies bundle version, architecture, signature, DMG integrity and checksum, and
-   publishes the GitHub Release with `Soma_<version>_aarch64.dmg` and its `.sha256` file. The release
-   notes are extracted from the matching CHANGELOG section. Never re-run the workflow with a tag that
-   points to a different version or commit; use `workflow_dispatch` with an existing tag and
-   `publish=true` only to rebuild/replace assets for the same immutable release.
-
-## Cloud macOS release workflow
-
-The workflow is `.github/workflows/release-macos.yml` (`Release macOS`, permissions
-`contents: write`).
-
-- **Triggers**: pushing an annotated `v*` tag builds and publishes automatically; manual
-  `workflow_dispatch` can run a build-only check on a branch (leave `tag` empty, `publish=false`)
-  or republish an existing tag (`tag=vX.Y.Z`, `publish=true`).
-- **Validation**: the tag must be annotated, point to a commit on `main`, match the three
-  manifests/lockfiles via `scripts/check-release-version.py --tag`, and have a matching CHANGELOG
-  heading. UI syntax/Workbench/icon/contract checks run before packaging.
-- **Signing**:
-  - Default (no secrets): Tauri ad-hoc signs the app (`APPLE_SIGNING_IDENTITY=-`), so the DMG is
-    installable after right-click **Open** or removing the quarantine attribute; the release notes
-    include that instruction.
-  - Developer ID + notarization: configure repository secrets `APPLE_CERTIFICATE` (base64 `.p12`),
-    `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, plus either `APPLE_ID`,
-    `APPLE_PASSWORD`, `APPLE_TEAM_ID` or `APPLE_API_KEY`, `APPLE_API_ISSUER`. Tauri then signs and
-    notarizes the bundle and DMG; the release notes omit the ad-hoc note.
-- **Artifacts**: `Soma_<version>_aarch64.dmg` (from the three release version sources) and
-  `Soma_<version>_aarch64.dmg.sha256`, attached to the GitHub Release titled `Soma <version>`.
-- **Dry run**: run the workflow manually on a branch; it builds and verifies without publishing,
-  then the tag can be created safely after the dry run succeeds.
+8. On merged `main`, after required checks pass, build and install the signed macOS app locally
+   (cloud release builds are disabled for now):
+   - run `python3 scripts/check-release-version.py --tag vX.Y.Z`;
+   - from `src-tauri/`, run `cargo tauri build --bundles app,dmg` with the local Developer ID
+     signing identity configured (`APPLE_SIGNING_IDENTITY`); clean stale `Soma_<old>.dmg`/`rw.*.dmg`
+     files first so the target artifact name is unambiguous;
+   - verify the DMG name is `Soma_<version>_<arch>.dmg`, `Info.plist` `CFBundleShortVersionString`
+     and `CFBundleVersion` equal `<version>`, `codesign --verify --deep --strict` passes,
+     `hdiutil verify` passes, and the installed `/Applications/Soma.app` matches;
+   - create an annotated tag `vX.Y.Z` (or the matching pre-release tag) on the merged `main`
+     commit and push the tag only after the local package passes. Tags are immutable: never move,
+     delete, or reuse a tag. Further work uses the next version number.
+9. Cloud macOS release workflow is intentionally disabled until separately re-enabled; CI only
+   validates the workspace, Tauri host, UI contracts, and release version consistency.
 
 ## Git tags and historical tags
 
