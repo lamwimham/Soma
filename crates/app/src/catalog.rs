@@ -651,7 +651,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
         "ui.control.diagnostics.subtitle",
         "Local data location and connection status.",
     ),
-    ("ui.control.diagnostics.version", "Everything stays on this device. Soma 0.1.0."),
+    ("ui.control.diagnostics.version", "Everything stays on this device."),
     ("ui.control.diagnostics.ok", "Local storage and services are ready."),
     ("a11y.rail", "Workspace tools"),
     ("a11y.control_center", "Control Center"),

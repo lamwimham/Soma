@@ -115,7 +115,7 @@ APPLE_SIGNING_IDENTITY="Developer ID Application: <name> (<TEAMID>)" \
 Artifacts:
 
 - `src-tauri/target/release/bundle/macos/Soma.app`
-- `src-tauri/target/release/bundle/dmg/Soma_0.1.0_aarch64.dmg`
+- `src-tauri/target/release/bundle/dmg/Soma_<version>_<arch>.dmg`
 
 Developer ID signing, hardened runtime, the JIT entitlement, and the signed DMG can be verified
 locally with `codesign --verify --deep --strict --verbose=2` and `codesign -dv --verbose=4`.

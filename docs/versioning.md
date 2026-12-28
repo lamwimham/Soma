@@ -11,7 +11,7 @@ The desktop release version is one value stored in three files that must always 
 - `src-tauri/Cargo.toml` `[package] version` — the standalone Tauri host.
 - `src-tauri/tauri.conf.json` `version` — the bundled app/product version.
 
-`python3 scripts/check-release-version.py` verifies the three values are valid SemVer (`0.1.0`
+`python3 scripts/check-release-version.py` verifies the three values are valid SemVer (`1.2.3`
 style, no leading `v` in manifests) and equal; the Rust workspace CI runs this check. Update all
 three files in the same change, refresh `Cargo.lock` and `src-tauri/Cargo.lock`, and commit the
 lockfile updates. Do not duplicate the release version in UI strings, scripts, or docs.
@@ -29,8 +29,8 @@ plugin manifest fixtures (`plugin-sdk/rust-sdk/tests/fixtures/`).
   immutable snapshots; to promote or advance, create the next version rather than moving a tag.
 - Feature and bug-fix PRs do **not** bump the release version. The version is bumped only in an
   explicit release-preparation change after the release content is merged or on a release PR.
-- The local macOS MVP stays at `0.1.0` until a release decision; bump when preparing an
-  installable release.
+- The local macOS MVP keeps its current release version between releases; bump it only when
+  preparing an installable release.
 
 ## Release preparation checklist
 
