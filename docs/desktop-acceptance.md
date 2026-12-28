@@ -72,7 +72,7 @@ provider and are not substitutes for configured-provider acceptance evidence:
 
 | # | Scenario | Steps | Expected | Evidence |
 | --- | --- | --- | --- | --- |
-| A0 | First-run setup | Launch with no model env and no saved provider; submit with an empty key; then enter endpoint, model, and test key; connect | Setup card stays on screen with the catalog key hint for the empty key; after connect the app opens on Chat, the top bar shows the model as ready, and no secret appears in `provider.json`, chat, Results, or logs | Screenshot + `provider.json` excerpt (no key) |
+| A0 | First-run setup | Launch with no model env and no saved provider; submit with an empty key; then enter endpoint, model, and test key; connect | Setup card stays on screen with the catalog key hint for the empty key; after connect the app opens on Chat, the header provider status shows the model as ready, and no secret appears in `provider.json`, chat, Results, or logs | Screenshot + `provider.json` excerpt (no key) |
 | A1 | Configured provider turn | Send a short prompt | Reply rendered with no approval card and no OS prompt; the tool/result line appears; the Results count matches the committed tool outcomes; audit has policy/approval/grant records from the desktop's internal model consent | Screenshot + audit query |
 | A2 | Provider unavailable and retry | Use an invalid endpoint or disconnect the network; send a prompt; restore connectivity and press **Retry** | Inline error card with stable code; input remains in the conversation; Retry resumes without duplicating the user message; a successful retry renders the reply | Screenshot |
 | A3 | Stop/cancel | Send a prompt and press **Stop** while the streaming draft or working row is visible | "Stopped. Nothing was sent." note plus trajectory stats (`Rounds`, `Tool calls`, `Time`); no reply; the composer re-enables; the next send works | Screenshot |
@@ -245,7 +245,7 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
 - **A0 pass (packaged build)** - first-run setup accepted the real key and wrote `credentials.json`
   with mode `0600`; `provider.json` contained no key; a restart loaded provider mode `configured`.
 - **A1 pass** - a real prompt (`在吗`) received a real model reply, with no approval card or OS
-  prompt; the top bar showed `deepseek-chat · ready`.
+  prompt; the header provider status showed `deepseek-chat · ready`.
 - **A2 pass** - with the loopback proxy returning `502`, a prompt produced "The model provider
   is unavailable." and the saved user message with **Retry**. Switching the proxy to tunnel mode
   and pressing **Retry** produced a real reply; the turn used two `memory_search` calls, Results

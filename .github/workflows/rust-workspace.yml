@@ -19,6 +19,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Check Workbench dock model
+        run: |
+          for f in ui/*.js; do node --input-type=module --check < "$f"; done
+          node scripts/test-workbench.mjs
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Check the locked workspace

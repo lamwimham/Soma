@@ -23,6 +23,7 @@ use agent_infra::mcp::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::desktop::{ActiveTurn, AppState, ProviderInput, ProviderStatus};
@@ -181,6 +182,7 @@ const UI_KEYS: &[&str] = &[
     "ui.turn.stopping",
     "ui.turn.stats",
     "ui.error.retry_hint",
+    "ui.provider.configured",
     "ui.provider.development",
     "ui.provider.unconfigured",
     "ui.results.eyebrow",
@@ -288,6 +290,35 @@ const UI_KEYS: &[&str] = &[
     "error.workspace_unavailable",
     "ui.control.filter",
     "ui.error.open_settings",
+    "ui.workspace.label",
+    "ui.workspace.choose_title",
+    "ui.workspace.change",
+    "ui.workspace.changed",
+    "ui.workbench.expand",
+    "ui.workbench.collapse",
+    "ui.workbench.fullscreen",
+    "ui.workbench.exit_fullscreen",
+    "ui.workbench.add_tab",
+    "ui.workbench.split_narrow",
+    "ui.workbench.drop_center",
+    "ui.workbench.drop_left",
+    "ui.workbench.drop_right",
+    "ui.workbench.dock_float",
+    "ui.workbench.guide_files_title",
+    "ui.workbench.guide_files_body",
+    "ui.workbench.guide_results_title",
+    "ui.workbench.guide_results_body",
+    "ui.workbench.guide_activity_title",
+    "ui.workbench.guide_activity_body",
+    "ui.workbench.files_root",
+    "ui.workbench.files_loading",
+    "a11y.workbench_expand",
+    "a11y.workbench_collapse",
+    "a11y.workbench_fullscreen",
+    "a11y.workbench_add_tab",
+    "a11y.workbench_close_tab",
+    "a11y.workbench_resize",
+    "a11y.workbench_drop",
 ];
 
 #[derive(Serialize)]
@@ -299,6 +330,7 @@ pub struct Bootstrap {
     pub skills: Vec<SkillView>,
     pub provider: ProviderStatus,
     pub permission_mode: PermissionMode,
+    pub workspace_root: String,
 }
 
 #[derive(Serialize)]
@@ -500,7 +532,68 @@ fn bootstrap_view(state: &AppState) -> Bootstrap {
         skills: skill_views(state),
         provider: state.provider(),
         permission_mode: state.permission_mode(),
+        workspace_root: state.workspace_root().to_string_lossy().into_owned(),
     }
+}
+
+/// 打开系统文件夹选择器；取消时返回 None，不改变当前工作区。
+#[tauri::command]
+pub async fn choose_workspace_folder(
+    state: State<'_, AppState>,
+) -> Result<Option<String>, UiError> {
+    let title = state.translator.translate("ui.workspace.choose_title", &[]);
+    let mut picker = state.app_handle().dialog().file().set_title(title);
+    let current = state.workspace_root();
+    if current.is_dir() {
+        picker = picker.set_directory(&current);
+    }
+    match picker.blocking_pick_folder() {
+        None => Ok(None),
+        Some(folder) => folder
+            .into_path()
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|_| UiError {
+                code: "workspace_invalid_path".to_owned(),
+                message: state
+                    .translator
+                    .translate("error.workspace_invalid_path", &[]),
+            }),
+    }
+}
+
+/// 切换工作区根目录并重建宿主运行时；先校验路径，空闲时才允许切换。
+#[tauri::command]
+pub async fn set_workspace_root(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Bootstrap, UiError> {
+    state
+        .set_workspace_root(std::path::Path::new(path.trim()))
+        .map_err(|error| match error {
+            HostError::Workspace(agent_host::WorkspaceError::InvalidPath) => UiError {
+                code: "workspace_invalid_path".to_owned(),
+                message: state
+                    .translator
+                    .translate("error.workspace_invalid_path", &[]),
+            },
+            HostError::Workspace(agent_host::WorkspaceError::NotFound) => UiError {
+                code: "workspace_not_found".to_owned(),
+                message: state.translator.translate("error.workspace_not_found", &[]),
+            },
+            HostError::Workspace(agent_host::WorkspaceError::Unavailable) => UiError {
+                code: "workspace_unavailable".to_owned(),
+                message: state
+                    .translator
+                    .translate("error.workspace_unavailable", &[]),
+            },
+            _ => UiError {
+                code: "invalid_input".to_owned(),
+                message: state
+                    .translator
+                    .translate("error.execution_in_progress", &[]),
+            },
+        })?;
+    Ok(bootstrap_view(&state))
 }
 
 #[tauri::command]

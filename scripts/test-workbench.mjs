@@ -1,0 +1,372 @@
+// Deterministic checks for the DOM-free Workbench dock model and layout geometry.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const source = readFileSync(new URL('../ui/dock-model.js', import.meta.url), 'utf8');
+const model = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+
+const {
+  AUTO_FULLSCREEN_BREAKPOINT,
+  ACTIVITY_KIND,
+  FILES_KIND,
+  GUIDE_KIND,
+  MAX_PANES,
+  PREVIEW_KIND,
+  RESULTS_KIND,
+  canCloseTab,
+  closeTab,
+  collapseWorkbench,
+  computeWorkbenchGeometry,
+  createDockState,
+  dropTab,
+  expandWorkbench,
+  floatTab,
+  focusPane,
+  hydrateDockState,
+  moveFloat,
+  moveTab,
+  openGuideTab,
+  openPage,
+  openPreview,
+  resizeFloat,
+  setSplitRatio,
+  splitPane,
+  toggleFullscreen,
+  toggleWorkbench,
+  unfloatPane,
+} = model;
+
+let passed = 0;
+function check(name, fn) {
+  fn();
+  passed += 1;
+  console.log(`ok ${passed} - ${name}`);
+}
+
+check('geometry defaults to 45% and protects the center column', () => {
+  const closed = computeWorkbenchGeometry(1100, null, { expanded: false, mode: 'push' });
+  assert.equal(closed.panelWidth, 495);
+  assert.equal(closed.trackWidth, 0);
+  assert.equal(closed.centerWidth, 1100);
+  assert.equal(closed.fullscreen, false);
+  assert.equal(closed.autoFullscreen, false);
+  assert.equal(closed.canShow, true);
+
+  const open = computeWorkbenchGeometry(1100, null, { expanded: true, mode: 'push' });
+  assert.equal(open.panelWidth, 495);
+  assert.equal(open.trackWidth, 495);
+  assert.equal(open.centerWidth, 605);
+  assert.equal(open.fullscreen, false);
+});
+
+check('geometry clamps width and lets the right dock concede before the center', () => {
+  assert.equal(computeWorkbenchGeometry(1100, 9999, { expanded: true, mode: 'push' }).panelWidth, 700);
+  assert.equal(computeWorkbenchGeometry(1100, 1, { expanded: true, mode: 'push' }).panelWidth, 300);
+
+  const squeezed = computeWorkbenchGeometry(800, 600, { expanded: true, mode: 'push' });
+  assert.equal(squeezed.panelWidth, 400);
+  assert.equal(squeezed.trackWidth, 400);
+  assert.equal(squeezed.centerWidth, 400);
+
+  const tooSmall = computeWorkbenchGeometry(600, 500, { expanded: false, mode: 'push' });
+  assert.equal(tooSmall.autoFullscreen, true);
+  assert.equal(tooSmall.canShow, false);
+  assert.equal(tooSmall.trackWidth, 0);
+  assert.equal(tooSmall.centerWidth, 600);
+});
+
+check('geometry presents the panel fullscreen below 768px and in manual fullscreen', () => {
+  assert.equal(AUTO_FULLSCREEN_BREAKPOINT, 768);
+  const narrow = computeWorkbenchGeometry(700, 400, { expanded: true, mode: 'push' });
+  assert.equal(narrow.autoFullscreen, true);
+  assert.equal(narrow.fullscreen, true);
+  assert.equal(narrow.trackWidth, 0);
+  assert.equal(narrow.panelWidth, 701);
+
+  const full = computeWorkbenchGeometry(1100, 400, { expanded: true, mode: 'fullscreen' });
+  assert.equal(full.fullscreen, true);
+  assert.equal(full.panelWidth, 1101);
+  assert.equal(full.trackWidth, 400);
+  assert.equal(full.centerWidth, 700);
+});
+
+check('a fresh dock starts collapsed and expands to a seeded Guide page', () => {
+  let state = createDockState();
+  assert.equal(state.expanded, false);
+  assert.equal(state.panes.length, 1);
+  assert.equal(state.panes[0].tabs.length, 0);
+  state = expandWorkbench(state);
+  assert.equal(state.expanded, true);
+  assert.equal(state.panes[0].tabs.length, 1);
+  const guide = state.tabs[state.panes[0].tabs[0]];
+  assert.equal(guide.kind, GUIDE_KIND);
+  assert.equal(canCloseTab(state, guide.id), false);
+  state = collapseWorkbench(state);
+  assert.equal(state.expanded, false);
+  assert.equal(state.panes[0].tabs.length, 1);
+  state = toggleWorkbench(state);
+  assert.equal(state.expanded, true);
+  state = toggleFullscreen(state);
+  assert.equal(state.mode, 'fullscreen');
+  state = toggleFullscreen(state);
+  assert.equal(state.mode, 'push');
+});
+
+check('guide entries replace the guide in place and opening an already open page focuses it', () => {
+  let state = expandWorkbench(createDockState());
+  const guideId = state.panes[0].tabs[0];
+  const guide = state.tabs[guideId];
+  state = openPage(state, FILES_KIND, { replaceTabId: guideId, paneId: state.panes[0].id });
+  assert.equal(state.panes[0].tabs.length, 1);
+  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, FILES_KIND);
+  assert.equal(canCloseTab(state, state.panes[0].tabs[0]), true);
+
+  state = openPage(state, RESULTS_KIND, { paneId: state.panes[0].id });
+  assert.deepEqual(
+    state.panes[0].tabs.map((id) => state.tabs[id].kind),
+    [FILES_KIND, RESULTS_KIND],
+  );
+  assert.equal(state.tabs[state.panes[0].activeTabId].kind, RESULTS_KIND);
+
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  assert.equal(state.panes[0].tabs.length, 2);
+  assert.equal(state.tabs[state.panes[0].activeTabId].kind, FILES_KIND);
+
+  state = openPage(state, ACTIVITY_KIND, { paneId: state.panes[0].id });
+  assert.deepEqual(
+    state.panes[0].tabs.map((id) => state.tabs[id].kind),
+    [FILES_KIND, RESULTS_KIND, ACTIVITY_KIND],
+  );
+  state = openPage(state, GUIDE_KIND, { paneId: state.panes[0].id });
+  assert.equal(state.tabs[state.panes[0].activeTabId].kind, GUIDE_KIND);
+  assert.equal(state.panes[0].tabs.length, 4);
+});
+
+check('closing tabs preserves a seeded guide and merges empty panes', () => {
+  let state = expandWorkbench(createDockState());
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  const filesId = state.panes[0].tabs.find((id) => state.tabs[id].kind === FILES_KIND);
+  state = closeTab(state, filesId);
+  assert.equal(state.panes.length, 1);
+  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, GUIDE_KIND);
+
+  state = splitPane(state);
+  assert.equal(state.panes.length, 2);
+  assert.equal(state.panes[1].tabs.length, 1);
+  assert.equal(state.tabs[state.panes[1].tabs[0]].kind, GUIDE_KIND);
+  assert.equal(state.activePaneId, state.panes[1].id);
+
+  const secondGuide = state.panes[1].tabs[0];
+  state = openPage(state, RESULTS_KIND, { replaceTabId: secondGuide, paneId: state.panes[1].id });
+  const resultsId = state.panes[1].tabs[0];
+  assert.equal(state.tabs[resultsId].kind, RESULTS_KIND);
+  state = closeTab(state, resultsId);
+  assert.equal(state.panes.length, 1);
+  assert.equal(state.panes[0].tabs.length, 1);
+  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, GUIDE_KIND);
+});
+
+check('split seeds a guide pane, respects the two-pane budget, and guide add dedupes', () => {
+  let state = expandWorkbench(createDockState());
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  state = openPage(state, RESULTS_KIND, { paneId: state.panes[0].id });
+  const rootTabsBefore = [...state.panes[0].tabs];
+  state = splitPane(state);
+  assert.equal(state.panes.length, 2);
+  assert.deepEqual(state.panes[0].tabs, rootTabsBefore);
+  assert.equal(state.tabs[state.panes[1].tabs[0]].kind, GUIDE_KIND);
+  assert.equal(state.activePaneId, state.panes[1].id);
+
+  const panesBefore = state.panes.map((pane) => pane.id);
+  state = splitPane(state);
+  assert.equal(MAX_PANES, 2);
+  assert.deepEqual(state.panes.map((pane) => pane.id), panesBefore);
+
+  const secondGuide = state.panes[1].tabs[0];
+  state = openGuideTab(state, state.panes[1].id);
+  assert.deepEqual(state.panes[1].tabs, [secondGuide]);
+});
+
+check('moving tabs reorders, moves across panes, merges duplicate pages, and unfloats', () => {
+  let state = expandWorkbench(createDockState());
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  state = openPage(state, RESULTS_KIND, { paneId: state.panes[0].id });
+  state = openPage(state, ACTIVITY_KIND, { paneId: state.panes[0].id });
+  const pane1 = state.panes[0].id;
+  const filesId = state.panes[0].tabs.find((id) => state.tabs[id].kind === FILES_KIND);
+  const resultsId = state.panes[0].tabs.find((id) => state.tabs[id].kind === RESULTS_KIND);
+
+  state = moveTab(state, resultsId, pane1, 0);
+  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, RESULTS_KIND);
+
+  state = splitPane(state);
+  const pane2 = state.panes[1].id;
+  state = focusPane(state, pane1);
+  state = moveTab(state, filesId, pane2);
+  assert.equal(state.panes[1].tabs.length, 2);
+  assert.equal(state.tabs[state.panes[1].activeTabId].kind, FILES_KIND);
+  assert.equal(state.activePaneId, pane2);
+
+  state = openPage(state, FILES_KIND, { paneId: pane1 });
+  const filesInPane1 = state.panes[0].activeTabId;
+  assert.equal(state.tabs[filesInPane1].kind, FILES_KIND);
+  state = moveTab(state, filesInPane1, pane2);
+  assert.equal(state.panes[1].tabs.filter((id) => state.tabs[id].kind === FILES_KIND).length, 1);
+
+  state = splitPane(state);
+  assert.equal(state.panes.length, 2);
+  state = floatTab(state, state.panes[0].tabs[0], { x: 40, y: 60, width: 480, height: 360 });
+  assert.equal(state.floats.length, 1);
+  const floatPane = state.floats[0].paneId;
+  const floatedTabId = state.floats[0].tabId;
+  assert.equal(state.panes.some((pane) => pane.tabs.includes(floatedTabId)), false);
+  state = moveFloat(state, floatPane, 90, 120);
+  assert.deepEqual(
+    { x: state.floats[0].rect.x, y: state.floats[0].rect.y },
+    { x: 90, y: 120 },
+  );
+  state = resizeFloat(state, floatPane, { x: 90, y: 120, width: 620, height: 420 });
+  assert.equal(state.floats[0].rect.width, 620);
+  state = unfloatPane(state, floatPane);
+  assert.equal(state.floats.length, 0);
+  assert.equal(state.panes.some((pane) => pane.tabs.includes(floatedTabId)), true);
+});
+
+check('edge drops split a single pane and seed the vacated guide; center drops move between panes', () => {
+  let state = expandWorkbench(createDockState());
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  const pane1 = state.panes[0].id;
+  const filesId = state.panes[0].tabs.find((id) => state.tabs[id].kind === FILES_KIND);
+  state = dropTab(state, filesId, pane1, 'right');
+  assert.equal(state.panes.length, 2);
+  assert.equal(state.tabs[state.panes[0].tabs[0]].kind, GUIDE_KIND);
+  assert.equal(state.tabs[state.panes[1].tabs[0]].kind, FILES_KIND);
+  assert.equal(state.panes[1].id !== pane1, true);
+
+  const guidePane = state.panes[0].id;
+  const newPane = state.panes[1].id;
+  state = openPage(state, RESULTS_KIND, { paneId: guidePane });
+  const resultsId = state.panes[0].tabs.find((id) => state.tabs[id].kind === RESULTS_KIND);
+  state = dropTab(state, resultsId, newPane, 'center');
+  assert.equal(state.panes.length, 2);
+  assert.equal(state.panes[0].tabs.some((id) => state.tabs[id].kind === RESULTS_KIND), false);
+  assert.equal(state.panes[1].tabs.some((id) => state.tabs[id].kind === RESULTS_KIND), true);
+
+  state = dropTab(state, filesId, guidePane, 'center');
+  assert.equal(state.panes.length, 2);
+  assert.equal(state.panes[0].tabs.some((id) => state.tabs[id].kind === FILES_KIND), true);
+  assert.equal(state.panes[1].tabs.some((id) => state.tabs[id].kind === RESULTS_KIND), true);
+
+  state = setSplitRatio(state, 0.95);
+  assert.equal(state.splitRatio, 0.8);
+  state = setSplitRatio(state, 0.1);
+  assert.equal(state.splitRatio, 0.2);
+});
+
+check('preview tabs dedupe by file path, keep their path, and close normally', () => {
+  let state = expandWorkbench(createDockState());
+  state = openPreview(state, 'notes/todo.txt');
+  const previewId = state.panes[0].activeTabId;
+  const tab = state.tabs[previewId];
+  assert.equal(tab.kind, PREVIEW_KIND);
+  assert.equal(tab.path, 'notes/todo.txt');
+  assert.equal(tab.contentId, 'file:notes/todo.txt');
+  assert.equal(tab.title, 'todo.txt');
+  assert.equal(state.expanded, true);
+
+  const previewCount = () =>
+    state.panes[0].tabs.filter((id) => state.tabs[id].kind === PREVIEW_KIND).length;
+  state = openPreview(state, 'notes/todo.txt');
+  assert.equal(previewCount(), 1);
+  state = openPreview(state, 'notes/other.txt');
+  assert.equal(previewCount(), 2);
+  const otherId = state.panes[0].activeTabId;
+  state = closeTab(state, otherId);
+  assert.equal(previewCount(), 1);
+  assert.equal(state.panes[0].tabs.includes(previewId), true);
+  assert.equal(state.panes[0].activeTabId, previewId);
+});
+
+check('legacy single-pane and two-pane dock states migrate into one strip with previews preserved', () => {
+  const fromLegacyP1 = hydrateDockState({ open: true, tab: 'files', previewPath: null });
+  assert.equal(fromLegacyP1.expanded, true);
+  assert.equal(fromLegacyP1.panes.length, 1);
+  assert.equal(fromLegacyP1.tabs[fromLegacyP1.panes[0].tabs[0]].kind, FILES_KIND);
+
+  const fromLegacyP2 = hydrateDockState({
+    open: false,
+    panes: [
+      { id: 'pane-1', tabs: ['guide', 'results', 'activity'], activeTab: 'guide' },
+      { id: 'pane-2', tabs: ['files'], activeTab: 'files' },
+    ],
+    activePane: 'pane-2',
+    ratio: 50,
+    previewPath: 'text.txt',
+  });
+  assert.equal(fromLegacyP2.expanded, false);
+  assert.equal(fromLegacyP2.panes.length, 1);
+  const kinds = fromLegacyP2.panes[0].tabs.map((id) => fromLegacyP2.tabs[id].kind);
+  assert.deepEqual(kinds, [GUIDE_KIND, RESULTS_KIND, ACTIVITY_KIND, FILES_KIND, PREVIEW_KIND]);
+  const preview = Object.values(fromLegacyP2.tabs).find((tab) => tab.kind === PREVIEW_KIND);
+  assert.equal(preview.path, 'text.txt');
+  assert.equal(fromLegacyP2.panes[0].activeTabId, preview.id);
+
+  const legacyOpenFiles = hydrateDockState({
+    open: true,
+    panes: [
+      { id: 'pane-1', tabs: ['guide', 'results', 'activity'], activeTab: 'guide' },
+      { id: 'pane-2', tabs: ['files'], activeTab: 'files' },
+    ],
+    activePane: 'pane-2',
+    ratio: 50,
+    previewPath: null,
+  });
+  assert.equal(legacyOpenFiles.expanded, true);
+  assert.equal(legacyOpenFiles.panes.length, 1);
+  assert.deepEqual(
+    legacyOpenFiles.panes[0].tabs.map((id) => legacyOpenFiles.tabs[id].kind),
+    [GUIDE_KIND, RESULTS_KIND, ACTIVITY_KIND, FILES_KIND],
+  );
+  assert.equal(legacyOpenFiles.tabs[legacyOpenFiles.panes[0].activeTabId].kind, FILES_KIND);
+});
+
+check('hydrated state rejects garbage, repairs duplicates, and round-trips ids', () => {
+  assert.deepEqual(hydrateDockState(null), createDockState());
+  assert.deepEqual(hydrateDockState('nope'), createDockState());
+
+  const state = hydrateDockState({
+    version: 2,
+    expanded: true,
+    mode: 'bogus',
+    splitRatio: 4,
+    tabs: {
+      'tab-1': { id: 'tab-1', kind: GUIDE_KIND, contentId: 'page:guide', title: '' },
+      'tab-2': { id: 'tab-2', kind: FILES_KIND, contentId: 'page:files', title: '' },
+      'tab-3': { id: 'tab-3', kind: FILES_KIND, contentId: 'page:files', title: '' },
+      'tab-4': { id: 'tab-4', kind: 'weird', contentId: 'x', title: 'x' },
+      'tab-5': { id: 'tab-5', kind: PREVIEW_KIND, contentId: 'file:a.txt', title: 'a.txt', path: 'a.txt' },
+      'tab-6': { id: 'tab-6', kind: FILES_KIND, contentId: 'page:files', title: '' },
+    },
+    panes: [
+      { id: 'pane-1', tabs: ['tab-1', 'tab-2', 'tab-3', 'tab-2', 'tab-4', 'tab-5'], activeTabId: 'tab-3' },
+      { id: 'pane-2', tabs: ['tab-1', 'tab-5', 'tab-6'], activeTabId: 'tab-5' },
+    ],
+    activePaneId: 'missing',
+    floats: [],
+    nextId: 1,
+  });
+  assert.equal(state.mode, 'push');
+  assert.equal(state.splitRatio, 0.8);
+  assert.equal(state.panes.length, 2);
+  assert.deepEqual(state.panes[0].tabs.map((id) => state.tabs[id].kind), [GUIDE_KIND, FILES_KIND, PREVIEW_KIND]);
+  assert.deepEqual(state.panes[1].tabs.map((id) => state.tabs[id].kind), [FILES_KIND]);
+  assert.equal(state.activePaneId, 'pane-1');
+  assert.equal(state.tabs[state.panes[0].activeTabId].kind, FILES_KIND);
+  assert.ok(state.nextId >= 6);
+
+  const saved = JSON.parse(JSON.stringify(state));
+  const restored = hydrateDockState(saved);
+  assert.deepEqual(restored, state);
+});
+
+console.log(`\n${passed} workbench model checks passed`);
