@@ -4,7 +4,7 @@
    text are inserted with textContent, never as HTML. */
 import { create, setIcon } from './dom.js';
 import { createShell } from './shell.js';
-import { resolveResource } from './workbench.js';
+import { fileOpenMode, resolveResource } from './workbench.js';
 
 const tauri = window.__TAURI__ || {};
 const invoke = (command, args = {}) => tauri.core.invoke(command, args);
@@ -43,6 +43,7 @@ const state = {
   const resultsContainers = new Set();
   const activityContainers = new Set();
   let workspaceToastTimer = null;
+  const openWith = { path: null, trigger: null };
 
   const $ = (id) => document.getElementById(id);
 
@@ -73,19 +74,9 @@ const state = {
     },
   });
 
-  const PERMISSION_HINT_KEYS = {
-    read_only: 'ui.chat.hint.read_only',
-    workspace_write: 'ui.chat.hint.workspace_write',
-    full_access: 'ui.chat.hint.full_access',
-  };
-
   function renderPermissionMode() {
     const select = $('permissionMode');
     if (select) select.value = state.permissionMode;
-    const hint = $('permissionHint');
-    if (hint) {
-      hint.textContent = text(PERMISSION_HINT_KEYS[state.permissionMode] || PERMISSION_HINT_KEYS.workspace_write);
-    }
   }
 
   function scrollThread() {
@@ -797,7 +788,10 @@ const state = {
         setIcon(icon, 'file');
         const name = create('span', 'files-entry-name', entry.name || entry.path || '');
         button.append(icon, name);
-        button.addEventListener('click', () => shell.openFile(entry.path, filesTabId));
+        button.addEventListener('click', () => {
+          if (fileOpenMode(entry.path) === 'native') openWorkspaceFileNatively(entry.path);
+          else shell.openFile(entry.path, filesTabId);
+        });
         row.append(button);
       }
       container.append(row);
@@ -845,7 +839,15 @@ const state = {
     const title = create('h2', 'preview-page-title', tab.title || basenameOf(tab.path));
     const meta = create('p', 'preview-page-meta', tab.path || '');
     heading.append(title, meta);
-    header.append(icon, heading);
+    const actions = create('div', 'preview-page-actions');
+    const openButton = create('button', 'preview-action', text('ui.workbench.open_native'));
+    openButton.type = 'button';
+    openButton.addEventListener('click', () => openWorkspaceFileNatively(tab.path));
+    const openWithButton = create('button', 'preview-action', text('ui.workbench.open_with'));
+    openWithButton.type = 'button';
+    openWithButton.addEventListener('click', () => showOpenWithDialog(tab.path, openWithButton));
+    actions.append(openButton, openWithButton);
+    header.append(icon, heading, actions);
     const error = create('p', 'memory-error preview-error');
     error.hidden = true;
     error.setAttribute('role', 'alert');
@@ -891,6 +893,79 @@ const state = {
         load();
       },
     };
+  }
+
+  async function openWorkspaceFileNatively(path) {
+    try {
+      await invoke('open_workspace_file', { path });
+    } catch (error) {
+      showWorkspaceToast(workspaceErrorText(error));
+    }
+  }
+
+  function setOpenWithError(message) {
+    const node = $('openWithError');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function closeOpenWithDialog() {
+    const modal = $('openWithModal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    openWith.path = null;
+    const trigger = openWith.trigger;
+    openWith.trigger = null;
+    if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+  }
+
+  async function showOpenWithDialog(path, trigger) {
+    const modal = $('openWithModal');
+    const list = $('openWithList');
+    if (!modal || !list) return;
+    openWith.path = path;
+    openWith.trigger = trigger || document.activeElement;
+    if ($('openWithPath')) $('openWithPath').textContent = path;
+    setOpenWithError('');
+    list.replaceChildren(create('p', 'open-with-note', text('ui.open_with.loading')));
+    modal.hidden = false;
+    const close = $('openWithClose');
+    if (close) close.focus({ preventScroll: true });
+    try {
+      const apps = await invoke('list_open_with_applications');
+      if (openWith.path !== path) return;
+      const items = Array.isArray(apps) ? apps : [];
+      list.replaceChildren();
+      if (!items.length) {
+        list.append(create('p', 'open-with-note', text('ui.open_with.empty')));
+        return;
+      }
+      items.forEach((app) => {
+        const item = create('button', 'open-with-item');
+        item.type = 'button';
+        item.append(
+          create('span', 'open-with-name', app.name || basenameOf(app.path || '')),
+          create('span', 'open-with-app-path', app.path || ''),
+        );
+        item.addEventListener('click', async () => {
+          item.disabled = true;
+          setOpenWithError('');
+          try {
+            await invoke('open_workspace_file_with', { path, application: app.path });
+            closeOpenWithDialog();
+          } catch (error) {
+            item.disabled = false;
+            setOpenWithError(workspaceErrorText(error));
+          }
+        });
+        list.append(item);
+      });
+    } catch (error) {
+      if (openWith.path !== path) return;
+      list.replaceChildren();
+      setOpenWithError(workspaceErrorText(error));
+    }
   }
 
   function basenameOf(path) {
@@ -2086,9 +2161,15 @@ const state = {
     $('previewModal').addEventListener('click', (event) => {
       if (event.target === $('previewModal')) closePreview();
     });
+    $('openWithClose').addEventListener('click', closeOpenWithDialog);
+    $('openWithModal').addEventListener('click', (event) => {
+      if (event.target === $('openWithModal')) closeOpenWithDialog();
+    });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
-      if (!$('previewModal').hidden) {
+      if (!$('openWithModal').hidden) {
+        closeOpenWithDialog();
+      } else if (!$('previewModal').hidden) {
         closePreview();
       } else {
         shell.handleEscape();

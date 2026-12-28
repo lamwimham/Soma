@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../ui/dock-model.js', import.meta.url), 'utf8');
 const model = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const workbenchSource = readFileSync(new URL('../ui/workbench.js', import.meta.url), 'utf8');
+const workbench = await import(`data:text/javascript;base64,${Buffer.from(workbenchSource).toString('base64')}`);
 
 const {
   AUTO_FULLSCREEN_BREAKPOINT,
@@ -367,6 +369,38 @@ check('hydrated state rejects garbage, repairs duplicates, and round-trips ids',
   const saved = JSON.parse(JSON.stringify(state));
   const restored = hydrateDockState(saved);
   assert.deepEqual(restored, state);
+});
+
+check('conversation maximize hides the rightdock without mutating Workbench state', () => {
+  let state = expandWorkbench(createDockState());
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  state = openPage(state, RESULTS_KIND, { paneId: state.panes[0].id });
+  state = openPreview(state, 'notes/todo.txt');
+  state = setSplitRatio(state, 0.4);
+  const snapshot = JSON.stringify(state);
+  const docked = computeWorkbenchGeometry(1100, null, state);
+  const maximized = computeWorkbenchGeometry(1100, null, state, { conversationMaximized: true });
+  assert.equal(maximized.trackWidth, 0);
+  assert.equal(maximized.centerWidth, 1100);
+  assert.equal(maximized.shown, false);
+  assert.equal(JSON.stringify(state), snapshot);
+  const restored = computeWorkbenchGeometry(1100, null, state, { conversationMaximized: false });
+  assert.deepEqual(restored, docked);
+  assert.equal(restored.trackWidth, 495);
+});
+
+check('file open mode keeps text/code in Preview and sends rich media to the native app', () => {
+  assert.equal(workbench.fileOpenMode('README.md'), 'preview');
+  assert.equal(workbench.fileOpenMode('src/main.rs'), 'preview');
+  assert.equal(workbench.fileOpenMode('Makefile'), 'preview');
+  assert.equal(workbench.fileOpenMode('notes/todo.txt'), 'preview');
+  assert.equal(workbench.fileOpenMode('image.PNG'), 'native');
+  assert.equal(workbench.fileOpenMode('photo.jpeg'), 'native');
+  assert.equal(workbench.fileOpenMode('report.pdf'), 'native');
+  assert.equal(workbench.fileOpenMode('deck.pptx'), 'native');
+  assert.equal(workbench.fileOpenMode('sheet.xlsx'), 'native');
+  assert.equal(workbench.fileOpenMode('clip.mp4'), 'native');
+  assert.equal(workbench.fileOpenMode('archive.zip'), 'native');
 });
 
 console.log(`\n${passed} workbench model checks passed`);

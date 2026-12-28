@@ -1,6 +1,9 @@
 //! Tauri IPC 命令：只做输入校验、用例调用与展示数据映射。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation};
@@ -22,7 +25,7 @@ use agent_infra::mcp::{
     McpResourceContent, McpResourceItem,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
@@ -174,10 +177,6 @@ const UI_KEYS: &[&str] = &[
     "ui.chat.empty_title",
     "ui.chat.empty_body",
     "ui.chat.placeholder",
-    "ui.chat.hint.read_only",
-    "ui.chat.hint.workspace_write",
-    "ui.chat.hint.full_access",
-    "ui.chat.send_hint",
     "ui.turn.stopped",
     "ui.turn.stopping",
     "ui.turn.stats",
@@ -288,6 +287,7 @@ const UI_KEYS: &[&str] = &[
     "error.workspace_not_found",
     "error.workspace_too_large",
     "error.workspace_unavailable",
+    "error.workspace_open_unavailable",
     "ui.control.filter",
     "ui.error.open_settings",
     "ui.workspace.label",
@@ -295,6 +295,15 @@ const UI_KEYS: &[&str] = &[
     "ui.workspace.change",
     "ui.workspace.changed",
     "ui.workbench.expand",
+    "ui.workbench.maximize_conversation",
+    "ui.workbench.restore_workbench",
+    "ui.workbench.open_native",
+    "ui.workbench.open_with",
+    "ui.open_with.eyebrow",
+    "ui.open_with.title",
+    "ui.open_with.empty",
+    "ui.open_with.loading",
+    "ui.open_with.close",
     "ui.workbench.collapse",
     "ui.workbench.fullscreen",
     "ui.workbench.exit_fullscreen",
@@ -313,6 +322,8 @@ const UI_KEYS: &[&str] = &[
     "ui.workbench.files_root",
     "ui.workbench.files_loading",
     "a11y.workbench_expand",
+    "a11y.workbench_maximize_conversation",
+    "a11y.workbench_restore",
     "a11y.workbench_collapse",
     "a11y.workbench_fullscreen",
     "a11y.workbench_add_tab",
@@ -320,6 +331,15 @@ const UI_KEYS: &[&str] = &[
     "a11y.workbench_resize",
     "a11y.workbench_drop",
 ];
+
+const MAX_OPEN_WITH_APPLICATIONS: usize = 200;
+
+/// Open With… 列表项；只暴露名称与规范化应用路径。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct OpenWithApplicationView {
+    pub name: String,
+    pub path: String,
+}
 
 #[derive(Serialize)]
 pub struct Bootstrap {
@@ -594,6 +614,162 @@ pub async fn set_workspace_root(
             },
         })?;
     Ok(bootstrap_view(&state))
+}
+
+fn open_unavailable_error(state: &AppState) -> UiError {
+    UiError {
+        code: "workspace_open_unavailable".to_owned(),
+        message: state
+            .translator
+            .translate("error.workspace_open_unavailable", &[]),
+    }
+}
+
+/// 校验 Open With… 选择的应用包：必须是已存在的绝对 `.app` 目录，并规范化路径。
+fn validate_application_bundle(path: &Path) -> Result<PathBuf, ()> {
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return Err(());
+    }
+    let is_app = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"));
+    if !is_app {
+        return Err(());
+    }
+    let metadata = std::fs::metadata(path).map_err(|_| ())?;
+    if !metadata.is_dir() {
+        return Err(());
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|_| ())?;
+    if canonical.is_dir() {
+        Ok(canonical)
+    } else {
+        Err(())
+    }
+}
+
+/// 构造系统 opener 的参数列表；路径作为独立参数传递，不经过 shell，也不接受任意参数。
+fn open_launch_args(target: &Path, application: Option<&Path>) -> Vec<OsString> {
+    match application {
+        Some(application) => vec![
+            OsString::from("-a"),
+            application.as_os_str().to_os_string(),
+            target.as_os_str().to_os_string(),
+        ],
+        None => vec![target.as_os_str().to_os_string()],
+    }
+}
+
+/// 使用 macOS LaunchServices 打开已校验的绝对路径。
+fn launch_open(target: &Path, application: Option<&Path>) -> Result<(), ()> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("/usr/bin/open")
+            .args(open_launch_args(target, application))
+            .status()
+            .map_err(|_| ())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (target, application);
+        Err(())
+    }
+}
+
+/// 扫描应用目录中的 `.app` 包，排序去重并限制数量；不跟随符号链接。
+fn collect_open_with_applications(directories: &[PathBuf]) -> Vec<OpenWithApplicationView> {
+    let mut apps = Vec::new();
+    let mut seen = HashSet::new();
+    for directory in directories {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !file_name.to_ascii_lowercase().ends_with(".app") {
+                continue;
+            }
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                continue;
+            }
+            let Ok(canonical) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(file_name)
+                .to_owned();
+            apps.push(OpenWithApplicationView {
+                name,
+                path: canonical.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    apps.sort_by(|left, right| {
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    apps.truncate(MAX_OPEN_WITH_APPLICATIONS);
+    apps
+}
+
+/// 返回 Open With… 可选的已安装应用；目录不可读时忽略该目录。
+#[tauri::command]
+pub fn list_open_with_applications(state: State<'_, AppState>) -> Vec<OpenWithApplicationView> {
+    let mut directories = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ];
+    if let Ok(home) = state.app_handle().path().home_dir() {
+        directories.push(home.join("Applications"));
+    }
+    collect_open_with_applications(&directories)
+}
+
+/// 以系统默认应用打开工作区内的文件；用户发起，不接受 shell 拼接或任意参数。
+#[tauri::command]
+pub async fn open_workspace_file(state: State<'_, AppState>, path: String) -> Result<(), UiError> {
+    let target = state
+        .host()
+        .workspace_resolve_file(path.trim())
+        .map_err(|error| ui_error(&state, &error))?;
+    launch_open(&target, None).map_err(|_| open_unavailable_error(&state))
+}
+
+/// 用 Open With… 选择的应用打开工作区内的文件；应用必须是已存在的 `.app` 目录。
+#[tauri::command]
+pub async fn open_workspace_file_with(
+    state: State<'_, AppState>,
+    path: String,
+    application: String,
+) -> Result<(), UiError> {
+    let target = state
+        .host()
+        .workspace_resolve_file(path.trim())
+        .map_err(|error| ui_error(&state, &error))?;
+    let application = validate_application_bundle(Path::new(application.trim()))
+        .map_err(|_| open_unavailable_error(&state))?;
+    launch_open(&target, Some(&application)).map_err(|_| open_unavailable_error(&state))
 }
 
 #[tauri::command]
@@ -1825,5 +2001,65 @@ mod dispatch_ipc_tests {
         });
         assert_eq!(file.skill, "notes");
         assert!(file.truncated);
+    }
+
+    fn temporary_open_directory(label: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("soma-open-{label}-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn validates_open_with_application_bundles_and_launch_arguments() {
+        let directory = temporary_open_directory("bundle");
+        let app = directory.join("Preview.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let fake_app = directory.join("Fake.app");
+        std::fs::write(&fake_app, b"not a bundle").unwrap();
+        let plain_directory = directory.join("Documents");
+        std::fs::create_dir_all(&plain_directory).unwrap();
+
+        assert_eq!(
+            validate_application_bundle(&app).unwrap(),
+            std::fs::canonicalize(&app).unwrap()
+        );
+        assert!(validate_application_bundle(&fake_app).is_err());
+        assert!(validate_application_bundle(&plain_directory).is_err());
+        assert!(validate_application_bundle(&directory.join("Missing.app")).is_err());
+        assert!(validate_application_bundle(Path::new("Preview.app")).is_err());
+        assert!(validate_application_bundle(Path::new("")).is_err());
+
+        let target = Path::new("/Users/example/workspace/a b.pdf");
+        assert_eq!(
+            open_launch_args(target, None),
+            vec![OsString::from("/Users/example/workspace/a b.pdf")]
+        );
+        assert_eq!(
+            open_launch_args(target, Some(&app)),
+            vec![
+                OsString::from("-a"),
+                app.as_os_str().to_os_string(),
+                target.as_os_str().to_os_string(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn lists_installed_applications_sorted_and_bounded() {
+        let directory = temporary_open_directory("apps");
+        std::fs::create_dir_all(directory.join("Beta.app")).unwrap();
+        std::fs::create_dir_all(directory.join("alpha.app")).unwrap();
+        std::fs::create_dir_all(directory.join("Containing/Inner.app")).unwrap();
+        std::fs::write(directory.join("Fake.app"), b"file").unwrap();
+        std::fs::write(directory.join("notes.txt"), b"text").unwrap();
+
+        let apps = collect_open_with_applications(&[directory.clone(), directory.clone()]);
+        assert_eq!(
+            apps.iter().map(|app| app.name.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "Beta"]
+        );
+        assert!(apps.iter().all(|app| app.path.ends_with(".app")));
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

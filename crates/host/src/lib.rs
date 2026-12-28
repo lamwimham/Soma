@@ -929,6 +929,17 @@ impl DesktopHost {
         Ok(workspace::list_entries(&root, relative)?)
     }
 
+    /// 解析工作区内的普通文件为规范化绝对路径，供桌面宿主以系统应用打开。
+    pub fn workspace_resolve_file(&self, relative: &str) -> Result<PathBuf, HostError> {
+        let root = self
+            .config
+            .workspace_root
+            .as_ref()
+            .ok_or(HostError::InvalidConfig)?;
+        let root = workspace::canonical_root(root)?;
+        Ok(workspace::resolve_file(&root, relative)?)
+    }
+
     /// 只读读取工作区内的文本文件（上限 128 KiB，二进制返回元数据）。
     pub fn workspace_read(&self, relative: &str) -> Result<WorkspaceFile, HostError> {
         let root = self

@@ -369,6 +369,9 @@ New or extended Tauri commands:
 | `set_workspace_root` | `path` | Validates an existing absolute folder, persists `workspace_root`, rebuilds the runtime with the current provider, and returns a fresh `Bootstrap`; rejected while a turn is active. |
 | `workspace_list` | `path?` | Lazy read-only listing of the workspace root or a relative directory; stable workspace errors; excludes symlinks and escapes. |
 | `workspace_read` | `path` | Bounded read-only UTF-8 text preview (128 KiB cap) or binary metadata for a workspace-relative file. |
+| `open_workspace_file` | `path` | Resolves a workspace file and opens it with the macOS default application through `/usr/bin/open`; stable workspace errors. |
+| `open_workspace_file_with` | `path`, `application` | Validates an absolute `.app` bundle and opens the workspace file with it; stable workspace errors. |
+| `list_open_with_applications` | — | Lists installed `.app` bundles (Applications/System Applications/~/Applications), sorted, deduped and bounded. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
 | `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode and returns `Ok(())`; rejected while a turn is active. |

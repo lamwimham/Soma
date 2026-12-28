@@ -1,5 +1,24 @@
 /* Workbench tab vocabulary and resource addresses for the Soma desktop Workspace. */
 
+const NATIVE_OPEN_EXTENSIONS = new Set([
+  'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'tif', 'tiff', 'heic', 'heif',
+  'avif', 'raw', 'psd',
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key',
+  'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma',
+  'mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', 'wmv', 'mpg', 'mpeg',
+  'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz', 'zipx', 'dmg', 'iso',
+  'exe', 'dll', 'so', 'dylib', 'bin', 'o', 'a', 'class', 'jar', 'wasm',
+]);
+
+/** 文本/代码默认应用内 Preview；图片、文档、音视频和压缩包交给系统默认应用。 */
+export function fileOpenMode(path) {
+  const name = String(path || '').split('/').pop() || '';
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return 'preview';
+  const extension = name.slice(dot + 1).toLowerCase();
+  return NATIVE_OPEN_EXTENSIONS.has(extension) ? 'native' : 'preview';
+}
+
 export const WORKBENCH_TABS = [
   { id: 'guide', kind: 'guide', titleKey: 'ui.workbench.guide', icon: 'guideSmall' },
   { id: 'files', kind: 'files', titleKey: 'ui.workbench.files', icon: 'folderClosed' },
