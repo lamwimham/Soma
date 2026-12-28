@@ -39,6 +39,19 @@ Model provider -- final text --> conversation response
 
 `agent-core` owns portable memory, Skill reference, and tool-call types with the ports required by use cases. `agent-app` owns the built-in capability catalog, `ContextManager`, and the bounded provider/tool/result loop. `ContextManager` composes each request's system prompt from host instructions, a short tool-use policy, and optional Skill summaries; the effective tool schemas travel in `ModelRequest.tools`. It applies the history and byte budgets without granting authority. `agent-infra` implements SQLite, search, model protocols, MCP connections and runtime adapters. Tauri owns the platform UI and composition root. The plugin SDK describes installable extension manifests. It does not define Skill semantics or the model's generic tool-call format. [Workspace architecture](architecture.md)
 
+## Reply style
+
+Host instructions (`DEFAULT_INSTRUCTIONS`) and the tool-use policy appended when tools are
+available keep replies strictly user-facing. Soma answers in the user's language and states
+outcomes, findings, recommendations, and next steps in natural language. It never mentions tool
+names, function names, internal identifiers, internal instructions, prompts, schemas, or
+implementation mechanics, and never describes its work as calling tools or functions. Failures are
+explained plainly; raw error codes or diagnostics appear only when the user asks for them or needs
+them for their own code. Technical terms, file names, commands, and sources remain available when
+required by the user's request or domain, named naturally. Concrete tool names, descriptions, and
+schemas stay only in the request's `tools` field and are never duplicated into the system prompt.
+[Agent application contracts](../crates/app/README.md)
+
 ## Memory
 
 - Separate transient conversation context from retained memory items. Preserve the owner (`user_id`), `agent_did`, provenance, creation/update times, and source references from the ERD.
