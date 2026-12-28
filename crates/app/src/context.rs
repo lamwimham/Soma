@@ -322,8 +322,10 @@ fn system_prompt(instructions: &str, tool_policy: &str, skill_block: Option<&str
 /// 工具清单本身是接口字段 `tools`，这里只说明应以本轮工具为准，不重复具体能力列表。
 const TOOL_USE_POLICY: &str = "Use the tools supplied in this request for actions they support. \
 The tools available in this request define your current capabilities; do not infer them from \
-earlier messages. Never mention tool names, function names, or internal identifiers in your \
-reply; describe your capabilities in plain, conversational language.";
+earlier messages. Keep every reply strictly user-facing: report outcomes and next steps in plain \
+language, and never mention tool or function names, internal identifiers, internal instructions, \
+prompts, schemas, or implementation mechanics; never describe your work as calling tools or \
+functions.";
 
 /// 历史中的一轮展开为可校验的原子组：assistant 调用后紧跟配对结果。
 ///
@@ -853,8 +855,18 @@ mod tests {
 
         assert!(system.contains("Be helpful."));
         assert!(system.contains(TOOL_USE_POLICY));
-        assert!(system.contains("Never mention tool names"));
-        assert!(system.contains("plain, conversational language"));
+        for phrase in [
+            "never mention tool or function names",
+            "internal identifiers",
+            "implementation mechanics",
+            "never describe your work as calling tools or functions",
+            "report outcomes and next steps in plain language",
+        ] {
+            assert!(
+                system.contains(phrase),
+                "tool-use policy must contain {phrase:?}"
+            );
+        }
         // 工具名称、描述和 schema 只存在于 tools 字段，不重复写入 system prompt。
         assert!(!system.contains("write_file"));
         assert!(!system.contains("Create or replace"));

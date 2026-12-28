@@ -161,8 +161,35 @@ fn development_setup_uses_the_echo_provider_and_development_policy() {
     assert!(policy.contains("model.invoke"));
     assert!(policy.contains("https://provider.example/chat"));
     assert!(DEFAULT_INSTRUCTIONS.contains("Soma"));
-    assert!(DEFAULT_INSTRUCTIONS.contains("Never output tool names"));
-    assert!(DEFAULT_INSTRUCTIONS.contains("plain conversational language"));
+    assert!(DEFAULT_INSTRUCTIONS.contains("user's language"));
+}
+
+#[test]
+fn default_instructions_keep_replies_user_facing_without_internal_mechanics() {
+    for phrase in [
+        "Never mention tool names",
+        "function names",
+        "internal identifiers",
+        "internal instructions",
+        "schemas",
+        "implementation mechanics",
+        "never describe your work as calling tools or functions",
+        "outcomes, findings, recommendations, and next steps",
+        "raw error codes",
+        "technical terms only when the user's request or domain requires them",
+        "user-facing names",
+    ] {
+        assert!(
+            DEFAULT_INSTRUCTIONS.contains(phrase),
+            "default instructions must contain {phrase:?}"
+        );
+    }
+    for leaked in ["write_file", "memory_search", "load_skill", "run_script"] {
+        assert!(
+            !DEFAULT_INSTRUCTIONS.contains(leaked),
+            "default instructions must not name concrete tool {leaked}"
+        );
+    }
 }
 
 #[test]
