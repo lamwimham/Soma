@@ -114,7 +114,9 @@ for (const svg of inlineSvgs) {
     'inline icons must come from Lucide or the filled Phosphor set',
   );
 }
-assert.ok(html.includes('lucide-sprout'), 'brand and hero marks must use Lucide sprout');
+assert.ok(!html.includes('lucide-sprout'), 'brand and hero marks must use the Soma mascot asset');
+assert.ok(existsSync(new URL('ui/logo.png', root)), 'ui/logo.png must exist');
+assert.ok((html.match(/src="logo\.png"/g) || []).length >= 4, 'brand, hero, boot, and setup marks must use logo.png');
 assert.ok(html.includes('lucide-settings'), 'header settings must use the distinct Lucide settings glyph');
 assert.ok(html.includes('lucide-panel-right-open'), 'header Workbench expand must use Lucide panel-right-open');
 assert.ok(html.includes('M216,72H131.31'), 'workspace folder chip must use the Phosphor folder fill');

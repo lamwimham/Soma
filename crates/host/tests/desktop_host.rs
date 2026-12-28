@@ -2537,11 +2537,25 @@ async fn terminal_runs_commands_resizes_and_closes_multiple_sessions() {
     )
     .await
     .unwrap();
-    let (output, _cursor, _) = read_terminal_until(&host, &first.terminal_id, 0, |output, _| {
+    let (output, cursor, _) = read_terminal_until(&host, &first.terminal_id, 0, |output, _| {
         output.contains("first-terminal")
     })
     .await;
     assert!(output.contains("first-terminal"));
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &first.terminal_id,
+        "printf '你好，Soma\\n'\r",
+    )
+    .await
+    .unwrap();
+    let (chinese, _cursor, _) =
+        read_terminal_until(&host, &first.terminal_id, cursor, |output, _| {
+            output.contains("你好，Soma")
+        })
+        .await;
+    assert!(chinese.contains("你好，Soma"));
     host.resize_terminal(&scope(), &first.terminal_id, 120, 40)
         .unwrap();
     let snapshot = host.read_terminal(&scope(), &first.terminal_id, 0).unwrap();
