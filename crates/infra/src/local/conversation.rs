@@ -77,6 +77,17 @@ impl ConversationStore for SqliteAgentStore {
         .await
     }
 
+    async fn latest_checkpoint(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Option<CompactionCheckpoint>, StoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            latest_checkpoint(connection, &Keys::from(&scope))
+        })
+        .await
+    }
+
     async fn active_history(
         &self,
         scope: &ConversationScope,

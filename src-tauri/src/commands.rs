@@ -10,8 +10,8 @@ use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
-    ConversationMessage, ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop,
-    MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
+    CompactionCheckpoint, ConversationMessage, ConversationStoreError, DispatchRecord,
+    ExecutionState, ExecutionStop, MessageBody, ToolCallRecord, ToolOutcome, TurnInput,
 };
 use agent_core::identity::ExecutionId;
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
@@ -145,6 +145,7 @@ const UI_KEYS: &[&str] = &[
     "error.execution_in_progress",
     "error.round_limit",
     "error.context_budget",
+    "error.context_not_found",
     "error.response_limit",
     "error.empty_reply",
     "error.invalid_input",
@@ -326,6 +327,28 @@ const UI_KEYS: &[&str] = &[
     "ui.workbench.drop_left",
     "ui.workbench.drop_right",
     "ui.workbench.dock_float",
+    "ui.context.eyebrow",
+    "ui.context.title",
+    "ui.context.subtitle",
+    "ui.context.summary",
+    "ui.context.model",
+    "ui.context.prompt_version",
+    "ui.context.prompt_version_value",
+    "ui.context.shadowed_range",
+    "ui.context.shadowed_range_value",
+    "ui.context.input_tokens",
+    "ui.context.output_tokens",
+    "ui.context.not_reported",
+    "ui.context.created_at",
+    "ui.context.checkpoint_id",
+    "ui.context.summary_truncated",
+    "ui.context.empty",
+    "ui.context.guide_title",
+    "ui.context.guide_body",
+    "ui.context.boundary",
+    "ui.context.boundary_show",
+    "ui.context.boundary_hide",
+    "ui.context.boundary_open",
     "ui.workbench.guide_files_title",
     "ui.workbench.guide_files_body",
     "ui.workbench.guide_results_title",
@@ -345,6 +368,7 @@ const UI_KEYS: &[&str] = &[
     "a11y.workbench_drop",
 ];
 
+const MAX_CONTEXT_SUMMARY_BYTES: usize = 16 * 1024;
 const MAX_OPEN_WITH_APPLICATIONS: usize = 200;
 
 /// Open With… 列表项；只暴露名称与规范化应用路径。
@@ -493,9 +517,25 @@ pub struct ToolView {
 
 #[derive(Serialize)]
 pub struct MessageView {
+    pub message_id: i64,
     pub role: String,
     pub text: String,
     pub tool_calls: Vec<ToolView>,
+    pub created_at: String,
+}
+
+/// 当前会话最新压缩 checkpoint 的有界只读视图；摘要按 UTF-8 边界截断。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ContextCheckpointView {
+    pub checkpoint_id: String,
+    pub shadowed_from_message_id: i64,
+    pub shadowed_to_message_id: i64,
+    pub summary: String,
+    pub summary_truncated: bool,
+    pub model: String,
+    pub prompt_version: u32,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
     pub created_at: String,
 }
 
@@ -933,6 +973,22 @@ async fn run_input(state: State<'_, AppState>, input: TurnInput) -> Result<TurnV
 pub async fn history(state: State<'_, AppState>) -> Result<Vec<MessageView>, UiError> {
     let host = state.host();
     Ok(history_views(&host, &state.scope(), &state.translator).await)
+}
+
+#[tauri::command]
+pub async fn context_checkpoint(
+    state: State<'_, AppState>,
+) -> Result<ContextCheckpointView, UiError> {
+    let checkpoint = state
+        .host()
+        .latest_checkpoint(&state.scope())
+        .await
+        .map_err(|error| ui_error(&state, &error))?
+        .ok_or_else(|| UiError {
+            code: "context_not_found".to_owned(),
+            message: state.translator.translate("error.context_not_found", &[]),
+        })?;
+    Ok(context_checkpoint_view(checkpoint))
 }
 
 /// 工作区目录项视图；仅暴露相对路径与大小元数据。
@@ -1518,15 +1574,48 @@ async fn history_views(
         .unwrap_or_default()
 }
 
+fn bounded_summary(summary: &str) -> (String, bool) {
+    if summary.len() <= MAX_CONTEXT_SUMMARY_BYTES {
+        return (summary.to_owned(), false);
+    }
+    let suffix = '…';
+    let mut end = MAX_CONTEXT_SUMMARY_BYTES - suffix.len_utf8();
+    while end > 0 && !summary.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut clipped = String::with_capacity(end + suffix.len_utf8());
+    clipped.push_str(&summary[..end]);
+    clipped.push(suffix);
+    (clipped, true)
+}
+
+fn context_checkpoint_view(checkpoint: CompactionCheckpoint) -> ContextCheckpointView {
+    let (summary, summary_truncated) = bounded_summary(&checkpoint.summary);
+    ContextCheckpointView {
+        checkpoint_id: checkpoint.checkpoint_id.to_string(),
+        shadowed_from_message_id: checkpoint.shadowed_from_message_id,
+        shadowed_to_message_id: checkpoint.shadowed_to_message_id,
+        summary,
+        summary_truncated,
+        model: checkpoint.model,
+        prompt_version: checkpoint.prompt_version,
+        input_tokens: checkpoint.input_tokens,
+        output_tokens: checkpoint.output_tokens,
+        created_at: checkpoint.created_at.to_rfc3339(),
+    }
+}
+
 fn message_view(message: &ConversationMessage, translator: &Translator) -> MessageView {
     match &message.body {
         MessageBody::User(text) => MessageView {
+            message_id: message.message_id,
             role: "user".to_owned(),
             text: text.clone(),
             tool_calls: Vec::new(),
             created_at: message.created_at.to_rfc3339(),
         },
         MessageBody::Assistant { text, tool_calls } => MessageView {
+            message_id: message.message_id,
             role: "assistant".to_owned(),
             text: text.clone().unwrap_or_default(),
             tool_calls: tool_calls
@@ -2056,6 +2145,45 @@ mod dispatch_ipc_tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn maps_context_checkpoint_with_bounded_summary() {
+        let created_at = chrono::Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let checkpoint = |summary: String| agent_core::conversation::CompactionCheckpoint {
+            checkpoint_id: Uuid::from_u128(7),
+            previous_checkpoint_id: None,
+            execution_id: None,
+            shadowed_from_message_id: 2,
+            shadowed_to_message_id: 9,
+            summary_bytes: summary.len() as u32,
+            summary,
+            model: "deepseek-chat".to_owned(),
+            prompt_version: 3,
+            input_tokens: Some(1200),
+            output_tokens: Some(180),
+            created_at,
+        };
+
+        let short = context_checkpoint_view(checkpoint("Summary text".to_owned()));
+        assert_eq!(short.checkpoint_id, Uuid::from_u128(7).to_string());
+        assert_eq!(short.shadowed_from_message_id, 2);
+        assert_eq!(short.shadowed_to_message_id, 9);
+        assert_eq!(short.summary, "Summary text");
+        assert!(!short.summary_truncated);
+        assert_eq!(short.model, "deepseek-chat");
+        assert_eq!(short.prompt_version, 3);
+        assert_eq!(short.input_tokens, Some(1200));
+        assert_eq!(short.output_tokens, Some(180));
+        assert_eq!(short.created_at, created_at.to_rfc3339());
+
+        let long = "é".repeat(MAX_CONTEXT_SUMMARY_BYTES);
+        let truncated = context_checkpoint_view(checkpoint(long));
+        assert!(truncated.summary_truncated);
+        assert!(truncated.summary.len() <= MAX_CONTEXT_SUMMARY_BYTES);
+        assert!(truncated.summary.ends_with('…'));
+        assert!(truncated.summary.chars().all(|ch| ch == 'é' || ch == '…'));
+        assert!(truncated.summary.is_char_boundary(truncated.summary.len()));
     }
 
     #[test]

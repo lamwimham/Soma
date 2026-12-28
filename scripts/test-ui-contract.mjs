@@ -13,6 +13,7 @@ const css = read('ui/style.css');
 const catalog = read('crates/app/src/catalog.rs');
 const commands = read('src-tauri/src/commands.rs');
 const uiRooms = read('docs/desktop-ui-rooms.md');
+const compactionDocs = read('docs/context-compaction.md');
 const security = read('docs/desktop-security.md');
 
 // 1. Composer hints and dead wrappers are removed.
@@ -136,4 +137,44 @@ assert.ok(!uiRooms.includes('Activity lists the same\n  calls with outcome and t
 assert.ok(uiRooms.includes('turn-grouped') || uiRooms.includes('grouped by turn'), 'docs must describe Activity grouping');
 assert.ok(uiRooms.includes('duration_ms'), 'docs must list follow-up Activity data fields');
 
-console.log('41 UI contract checks passed');
+// 7. Context checkpoint surface (#155).
+for (const key of [
+  'error.context_not_found',
+  'ui.context.eyebrow',
+  'ui.context.title',
+  'ui.context.subtitle',
+  'ui.context.summary',
+  'ui.context.model',
+  'ui.context.prompt_version',
+  'ui.context.shadowed_range',
+  'ui.context.input_tokens',
+  'ui.context.output_tokens',
+  'ui.context.created_at',
+  'ui.context.checkpoint_id',
+  'ui.context.summary_truncated',
+  'ui.context.empty',
+  'ui.context.guide_title',
+  'ui.context.guide_body',
+  'ui.context.boundary',
+  'ui.context.boundary_show',
+  'ui.context.boundary_hide',
+  'ui.context.boundary_open',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(commands.includes('pub async fn context_checkpoint'), 'commands must define context_checkpoint');
+assert.ok(commands.includes('"context_not_found"'), 'context_checkpoint must return stable context_not_found');
+assert.ok(commands.includes('pub message_id: i64'), 'history MessageView must carry message_id');
+assert.ok(commands.includes('MAX_CONTEXT_SUMMARY_BYTES'), 'context checkpoint summary must be bounded');
+assert.ok(shell.includes('context_checkpoint') || app.includes('context_checkpoint'), 'app must load context_checkpoint');
+assert.ok(app.includes('createContextTab'), 'app must render the Context Workbench tab');
+assert.ok(app.includes('syncCompactionBoundary'), 'conversation must sync the compacted-history divider');
+assert.ok(app.includes('soma-resource://context'), 'divider must open Context through the resource API');
+assert.ok(app.includes('compactions > 0') || app.includes('compactions) > 0'), 'turns with compactions must refresh checkpoint state');
+assert.ok(dock.includes('CONTEXT_KIND'), 'dock model must include the context page kind');
+assert.ok(workbenchSource.includes("'compaction-summary'"), 'resource resolver must accept compaction-summary alias');
+assert.ok(compactionDocs.includes('context_checkpoint') && compactionDocs.includes('latest_checkpoint'), 'compaction docs must cover checkpoint inspection');
+assert.ok(uiRooms.includes('MessageView') || uiRooms.includes('message_id'), 'desktop UI docs must record message ids for the boundary');
+
+console.log('55 UI contract checks passed');

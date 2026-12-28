@@ -25,6 +25,7 @@ pub fn run() {
             commands::retry_turn,
             commands::cancel_turn,
             commands::history,
+            commands::context_checkpoint,
             commands::workspace_list,
             commands::workspace_read,
             commands::open_workspace_file,

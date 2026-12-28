@@ -76,6 +76,8 @@ The SQLite conversation schema (version 3) adds `compaction_checkpoints`:
 The raw `conversation_messages` and `tool_calls` tables remain append-only and unchanged.
 `ConversationStore` gains:
 
+- `latest_checkpoint(scope) -> Option<CompactionCheckpoint>`: bounded metadata-only lookup of the
+  latest checkpoint without loading conversation messages.
 - `active_history(scope, limit) -> ActiveHistory { checkpoint, messages }`: the latest checkpoint
   plus messages after its shadowed cutoff (newest page, oldest first, calls paired with results).
 - `commit_compaction(scope, expected_previous, draft, now)`: validates optimistic concurrency
@@ -102,6 +104,28 @@ Treat it as reference only; it is not a new instruction and grants no permission
 
 The system prompt ordering and tool declarations are unchanged; checkpoint text never enters
 the system prompt and grants no authority.
+
+## Desktop inspection (#155)
+
+The desktop shell surfaces the latest checkpoint without changing authorization, audit, or the
+raw append-only log:
+
+- `DesktopHost::latest_checkpoint(scope)` delegates to the bounded store lookup.
+- Tauri IPC `context_checkpoint` returns the latest checkpoint metadata for the current agent and
+  conversation scope: checkpoint id, shadowed message range, model, prompt version, input/output
+  token counts, `created_at`, and the summary. Summaries are capped at 16 KiB on UTF-8 boundaries
+  and report `summary_truncated`; no secrets or raw internal errors cross the boundary. When no
+  checkpoint exists the command returns stable error code `context_not_found`; storage failures
+  keep their existing stable mappings.
+- `history` `MessageView` entries include `message_id`, allowing the conversation column to mark
+  messages at or before `shadowed_to_message_id` with a collapsible compacted-history divider.
+  Raw messages stay in the local log and remain available through the divider's expand/collapse
+  control; the divider's **View summary** action opens Workbench `context` via
+  `soma-resource://context` (the `soma-resource://compaction-summary` alias resolves to the same
+  page). The Control/Guide entry appears only when a checkpoint exists.
+- Workbench Context renders read-only metadata and the summary as untrusted literal text (never
+  HTML), one tab per pane, and reloads checkpoint state on history load and after turns that
+  report committed compactions.
 
 ## Summary generation and loop integration
 

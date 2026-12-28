@@ -194,6 +194,12 @@ pub trait ConversationStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<ConversationMessage>, ConversationStoreError>;
 
+    /// 读取当前最新 checkpoint 元数据（若有），不加载历史消息。
+    async fn latest_checkpoint(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Option<CompactionCheckpoint>, ConversationStoreError>;
+
     /// 读取当前模型可见的活动历史：最新 checkpoint（若有）与未被遮蔽的最近消息尾部。
     async fn active_history(
         &self,

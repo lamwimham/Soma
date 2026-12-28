@@ -110,6 +110,8 @@ async fn commits_checkpoints_with_optimistic_concurrency_and_serves_active_histo
     complete(&store, &scope, &second, "second reply").await;
     let running = started(&store, &scope, "current question").await;
 
+    assert_eq!(store.latest_checkpoint(&scope).await.unwrap(), None);
+
     let raw = store.history(&scope, None, 10).await.unwrap();
     assert_eq!(raw.len(), 5);
     let first_active_message = raw[0].message_id;
@@ -154,6 +156,10 @@ async fn commits_checkpoints_with_optimistic_concurrency_and_serves_active_histo
     assert_eq!(
         first_checkpoint.summary_bytes,
         first_checkpoint.summary.len() as u32
+    );
+    assert_eq!(
+        store.latest_checkpoint(&scope).await.unwrap(),
+        Some(first_checkpoint.clone())
     );
 
     let active = store.active_history(&scope, 10).await.unwrap();
@@ -217,6 +223,10 @@ async fn commits_checkpoints_with_optimistic_concurrency_and_serves_active_histo
     assert_eq!(
         second_checkpoint.previous_checkpoint_id,
         Some(first_checkpoint.checkpoint_id)
+    );
+    assert_eq!(
+        store.latest_checkpoint(&scope).await.unwrap(),
+        Some(second_checkpoint.clone())
     );
 
     let active = store.active_history(&scope, 10).await.unwrap();
