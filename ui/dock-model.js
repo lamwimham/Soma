@@ -402,18 +402,35 @@ export function closeTab(state, tabId) {
   return settleDock(draft);
 }
 
+export function canSplitPane(state, paneId) {
+  if (!state || state.panes.length >= MAX_PANES) return false;
+  const target =
+    (paneId && findPane(state, paneId)) ||
+    findPane(state, state.activePaneId) ||
+    state.panes[0];
+  return !!target && target.tabs.length >= 2;
+}
+
 export function splitPane(state, paneId) {
   const draft = cloneDock(state);
-  if (draft.panes.length >= MAX_PANES) return draft;
+  if (!canSplitPane(draft, paneId)) return draft;
   const target =
     (paneId && findPane(draft, paneId)) ||
     findPane(draft, draft.activePaneId) ||
     draft.panes[0];
+  const activeId =
+    target.activeTabId && target.tabs.includes(target.activeTabId)
+      ? target.activeTabId
+      : target.tabs[target.tabs.length - 1];
+  const sourceIndex = target.tabs.indexOf(activeId);
   const index = draft.panes.indexOf(target);
+  target.tabs.splice(sourceIndex, 1);
+  if (target.activeTabId === activeId) {
+    const nextIndex = Math.min(sourceIndex, target.tabs.length - 1);
+    target.activeTabId = nextIndex >= 0 ? target.tabs[nextIndex] : null;
+  }
   const paneIdValue = mint(draft, 'pane');
-  const guide = createTabRecord(draft, GUIDE_KIND);
-  draft.tabs[guide.id] = guide;
-  const newPane = { id: paneIdValue, tabs: [guide.id], activeTabId: guide.id };
+  const newPane = { id: paneIdValue, tabs: [activeId], activeTabId: activeId };
   draft.panes.splice(index + 1, 0, newPane);
   draft.activePaneId = newPane.id;
   draft.expanded = true;
@@ -481,14 +498,13 @@ export function dropTab(state, tabId, paneId, zone) {
     if (source.pane.id === target.id) return draft;
     return moveTab(draft, tabId, target.id);
   }
+  // 边缘拆分必须给源 pane 留下标签，避免为空 pane 重新播种 Guide 而产生重复页。
+  if (source.pane.tabs.length < 2) return draft;
 
   source.pane.tabs.splice(source.index, 1);
   if (source.pane.activeTabId === tabId) {
     const nextIndex = Math.min(source.index, source.pane.tabs.length - 1);
     source.pane.activeTabId = nextIndex >= 0 ? source.pane.tabs[nextIndex] : null;
-  }
-  if (source.pane.tabs.length === 0) {
-    seedGuide(draft, source.pane);
   }
   const newPaneId = mint(draft, 'pane');
   const newPane = { id: newPaneId, tabs: [tabId], activeTabId: tabId };

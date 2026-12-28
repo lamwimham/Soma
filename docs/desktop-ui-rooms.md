@@ -32,12 +32,14 @@ content model and the Control Center remain.
 - **Conversation column:** centered hero (leaf mark and `What's on your mind?` headline),
   workspace folder chip above the composer, right-aligned light-blue user bubbles, full-width
   assistant replies, compact tool rows, and a DSH-style rounded composer card (28px radius, soft
-  elevation, 32px blue send button, permission hint on the left, Enter hint on the right).
+  elevation, 32px blue send button). The composer carries no permission or keyboard hints.
   Messages scroll under a sticky composer with a 36px top fade.
 - **Right Workbench:** an edge-anchored panel that slides and pushes the conversation. Its first
   open is 45% of the frame; dragging its 8px seam clamps within 300px and 70% of the frame while
-  the center keeps 400px; the dock concedes space before the center. Width preference persists in
-  `soma.layout.v2` (`{ "rightbar": number | null }`). The panel presents fullscreen below 768px
+  the center keeps 400px; the dock concedes space before the center. Width and conversation
+  maximize presentation persist in
+  `soma.layout.v2` (`{ "rightbar": number | null, "conversationMaximized": boolean }`). The panel
+  presents fullscreen below 768px
   and in manual fullscreen mode. Steady resizes and drags do not ease geometry; discrete
   open/collapse uses the DSH 0.3s curve and respects reduced motion.
 - **Control Center:** the sections (Memory, Skills, Connections, Model, Permissions & data,
@@ -57,15 +59,18 @@ content model and the Control Center remain.
   resources (`soma-resource://file/<path>`) deduped by content id per path and titled with the
   basename. Pages are unique per pane. Guide is a compass hero with capsule entries (Workspace
   files, Results, Activity); picking an entry replaces the Guide tab in place and closes it.
-- **Panes and docks:** splitting creates a second horizontal pane seeded with Guide; at most two
-  panes; an empty non-root pane merges away; an emptied root pane reseeds Guide while expanded.
-  The divider drags within 20–80%. Split is disabled when the Workbench is narrower than 360px or
-  two panes exist.
+- **Panes and docks:** Split right moves the active tab to a new right pane while the source pane
+  keeps its remaining tabs; splitting a pane with fewer than two tabs is disabled. Edge drops
+  follow the same two-tab rule and never seed a duplicate Guide; a lone tab can still float
+  outside the panel. At most two panes; an empty non-root pane merges away; an emptied root pane
+  reseeds Guide while expanded. The divider drags within 20–80%. Split is disabled when the
+  Workbench is narrower than 360px, two panes exist, or the pane has fewer than two tabs.
 - **Tab gestures:** the active-tab context menu offers Close, Split, or Move to other pane;
   middle-click closes closable chips; arrow/Home/End keys move focus across chips and Enter/Space
-  select. Dragging a chip reorders within its strip, moves it across panes, drops on a pane half
-  to split, or releases outside the panel to float. Drop feedback shows half/center dashed hints
-  and insertion carets. Floating panels hold one tab, drag by the header, resize from the corner,
+  select. Dragging a chip reorders within its strip, moves it across panes, splits on a pane half
+  when the source pane has at least two tabs, or releases outside the panel to float. Drop
+  feedback shows half/center dashed hints and insertion carets. Floating panels hold one tab,
+  drag by the header, resize from the corner,
   draw above the docked surface, and offer dock-back and close controls; floats remain visible
   while the dock is collapsed.
 - **State and migration:** per-session state persists in `soma.dock.v2.<sessionId>` (`version: 2`,
@@ -83,7 +88,8 @@ content model and the Control Center remain.
   lines open or focus Results; the result preview modal is unchanged; Activity lists the same
   calls with outcome and time.
 - **Keyboard:** `Cmd/Ctrl+Alt+B` toggles the Workbench; `Cmd/Ctrl+P` opens or focuses Files;
-  `Cmd/Ctrl+\` splits the active pane; `Cmd/Ctrl+Alt+Enter` toggles Workbench fullscreen;
+  `Cmd/Ctrl+\` splits the active pane when it has at least two tabs; `Cmd/Ctrl+Alt+Enter` toggles
+  Workbench fullscreen;
   `Cmd/Ctrl+,` toggles Control Center; Escape closes an open menu, then Control Center, then an
   auto-fullscreen Workbench.
 
@@ -130,7 +136,8 @@ Shortcuts:
   split.
 - `Cmd/Ctrl+Alt+M` — maximize/restore the conversation while Workbench is docked.
 - `Cmd/Ctrl+Alt+Enter` — toggle Workbench fullscreen.
-- `Cmd/Ctrl+\` — split the active pane (#178 semantics).
+- `Cmd/Ctrl+\` — split the active pane when it has at least two tabs, moving its active tab to the
+  new right pane.
 - `Cmd/Ctrl+P` — open/focus Files.
 - Escape priority: close menu/popover -> exit Workbench fullscreen or narrow overlay -> leave
   Control Center; normal docked panels are not collapsed by Escape.
@@ -168,14 +175,14 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 
 ### Pane, split and dedupe rules
 
-The split rule is being refined in #178 to eliminate duplicate Guide panes: Split right will
-move the active tab to a new right pane, leave remaining tabs in the source pane, and be disabled
-for panes with fewer than two tabs. Edge-drop splits require two tabs in the source pane and never
-seed a duplicate Guide; a lone tab can still float outside the panel. At most two horizontal panes
-remain; closing a non-root pane's last tab merges it back. Page tabs (Guide, Files, Results,
-Activity, Context) are unique per pane; resource tabs (Preview by file path, Terminal, Browser)
-allow multiple instances and dedupe by content id. The existing seed-Guide split behavior persists
-until #178 lands.
+Split right moves the active tab to a new right pane and leaves the remaining tabs in the source
+pane; it is disabled for panes with fewer than two tabs with the catalog explanation from
+`ui.workbench.split_requires_tabs`. Edge-drop splits require at least two tabs in the source pane,
+move the dragged tab into the new pane, and never seed a duplicate Guide; a lone tab can still
+float outside the panel. At most two horizontal panes remain; closing a non-root pane's last tab
+merges it back. Page tabs (Guide, Files, Results, Activity, Context) are unique per pane; the `+`
+Open Guide control stays hidden when the pane already has Guide. Resource tabs (Preview by file
+path, Terminal, Browser) allow multiple instances and dedupe by content id.
 
 ### Type-aware file opening (#175)
 
