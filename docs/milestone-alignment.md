@@ -1,8 +1,8 @@
 # Milestone and business-requirement alignment
 
 - Aligned: 2026-12-28 after the local macOS MVP, Desktop IA core delivery, Context Compaction,
-  Results/Activity split, user-facing prompt style (#195), and Conversation Rendering Slice 1
-  (#197).
+  Results/Activity split, user-facing prompt style (#195), and Conversation Rendering Slices 1–2
+  (#197/#198).
 - Scope decision (2026-12-27): the desktop MVP is the **local macOS 14+ Apple silicon** app. It
   does not require notarization, Windows x64, or MCP configuration-editing UI. Windows x64
   remains the lowest-priority post-MVP platform work.
@@ -29,7 +29,7 @@ product decision.
 | M3 Controlled tools | MCP/Wasm tool-calling, sources, recovery, and authorization through the shared gateway | Complete for the local macOS MVP. Host tests cover Wasm/MCP, recovery, limits, and policy; the real provider invoked a configured MCP tool, and the MCP drawer read resources, prompts, remote Skills, and listed Skill files with automatic signed evidence | #40 and #41 closed; [M3 acceptance](m3-acceptance.md) records evidence. #112 closed for the delivered status/catalog/connect/read/manage UI; remaining connection editing and credential references are split to #149 in Post-MVP | M3 complete for the local macOS MVP. Third-party MCP validation, desktop Wasm configuration, and Windows are post-MVP |
 | Context Compaction (#10) | Token budgeting, deterministic retention, model-assisted summaries, checkpoint inspection | Complete | #153–#156 closed; Context Workbench tab and conversation divider shipped (#155); milestone closed | Complete |
 | Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Results/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Results artifact split, Activity trace, and user-facing prompt style landed | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (P1), #160 Workers (P2), #164 extension tabs (P3); remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; Browser needs an isolation/origin design, Workers follows structured process data, extension tabs are deferred/split |
-| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Active. Slice 1 (#197) ships safe GFM DOM rendering, streaming block reuse, code/link copy affordances, and image placeholders. Slices 2–4 remain | #187 tracking issue; #197 implemented; #198 structured turns/process rows, #199 persisted blocks/live events, #200 tool cards/actions open; design in [conversation rendering](conversation-rendering.md) | Proceed with #198–#200 in order; remaining slices are not deferred |
+| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Active. Slice 1 (#197) ships safe GFM DOM rendering/streaming; Slice 2 (#198) ships structured turn/reasoning/tool rows and foldable process disclosures with legacy/optional-field compatibility. Slices 3–4 remain | #187 tracking issue; #197/#198 implemented; #199 persisted blocks/live events, #200 tool cards/actions open; design in [conversation rendering](conversation-rendering.md) | Proceed with #199–#200 in order; remaining slices are not deferred |
 | M4 Identity & sync | Device pairing and E2E CRDT sync | Not started | #50 | Not scheduled; start only after an explicit next-increment decision |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI deferred | #51, #114 | Not scheduled |
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit later |
@@ -54,9 +54,9 @@ product decision.
 
 The local macOS MVP (M0–M3) is complete. Active local product work proceeds in this order:
 
-1. **Conversation Rendering (#12):** #197 Markdown foundation is implemented; next are #198
-   structured turn projection with reasoning/tool/turn-process rows, #199 persisted ordered blocks
-   and live process events, and #200 specialized tool cards/actions. This is the current focus.
+1. **Conversation Rendering (#12):** #197 Markdown foundation and #198 structured turn/reasoning/
+   tool process rows are implemented; next are #199 persisted ordered blocks and live process
+   events, then #200 specialized tool cards/actions. This is the current focus.
 2. **Desktop IA (#11):** #163 Browser requires a Tauri 2 embedding and origin/isolation decision
    before implementation; #160 Workers should build on structured process data and follows the
    Conversation Rendering model; #164 extension tabs remain deferred and should be split when
@@ -120,7 +120,9 @@ deferred.
   `cargo +1.89.0 check --workspace --locked`; Tauri: fmt check, check, clippy, tests, and
   `python3 scripts/check-release-version.py`.
 - JS gates: `node scripts/test-workbench.mjs`, `node scripts/test-ui-icons.mjs`,
-  `node scripts/test-ui-contract.mjs`, `node scripts/test-markdown.mjs`, plus JS syntax checks.
+  `node scripts/test-ui-contract.mjs`, `node scripts/test-markdown.mjs`,
+  `node scripts/test-conversation-model.mjs`, `node scripts/test-conversation.mjs`, plus JS
+  syntax checks.
 - CI required checks: Rust stable, Rust minimum, Tauri desktop (macOS). A Windows job is tracked
   in post-MVP #113.
 - Evidence docs: [M1 acceptance](m1-acceptance.md), [M3 acceptance](m3-acceptance.md),

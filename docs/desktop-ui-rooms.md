@@ -90,10 +90,10 @@ content model and the Control Center remain.
   while keeping the Files tab. Preview loads bounded text or binary metadata; errors stay inline.
 - **Results and Activity:** Results is the artifact shelf for successful output-producing tool calls;
   Activity is the complete turn-grouped execution trace of every committed tool call, including
-  failures and process-only steps. Conversation tool lines open or focus Results; file artifacts
-  open Preview or their default app, script/output artifacts open the result preview, while
-  Activity steps expand inline trace details and can locate/highlight their conversation tool line.
-  See [Results and Activity](#results-and-activity-179-193).
+  failures and process-only steps. Conversation tool rows toggle their own bounded inline details;
+  file artifacts open Preview or their default app, script/output artifacts open the result preview,
+  while Activity steps expand inline trace details and can locate/highlight their conversation tool
+  row. See [Results and Activity](#results-and-activity-179-193).
 - **Keyboard:** `Cmd/Ctrl+Alt+B` toggles the Workbench; `Cmd/Ctrl+P` opens or focuses Files;
   `Cmd/Ctrl+\` splits the active pane when it has at least two tabs; `Cmd/Ctrl+Alt+Enter` toggles
   Workbench fullscreen;
@@ -156,10 +156,10 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 
 - First Workbench open seeds Guide. Later opens restore the last active tab, panes and width.
 - Contextual opens expand the Workbench and reveal the matching resource without replacing the
-  conversation: a conversation tool line opens/focuses Results; a text/code file opens Preview in
-  the originating pane; a compaction boundary opens Context (#155); a worker conversation opens
-  an embedded conversation tab (#160). Model/MCP error deep links open Control Center rather than
-  Workbench.
+  conversation: conversation tool rows expand their inline details in place; tool file-open
+  actions open Preview/native apps; a text/code file opens Preview in the originating pane; a
+  compaction boundary opens Context (#155); a worker conversation opens an embedded conversation
+  tab (#160). Model/MCP error deep links open Control Center rather than Workbench.
 - Guide is a launcher: Workspace files, Results, Activity, Terminal (disabled with a Read Only
   explanation; #162), conditional Context (#155) when a checkpoint exists, Browser (#163) only
   when its capability and security gates ship, and extension entries (Plan, Deliverables,
@@ -173,8 +173,8 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 | --- | --- | --- |
 | Files | Workspace path header (click to change folder), Reload, Change folder; lazily expanded directory tree with loading/empty/error states | Text/code opens Preview in the originating pane; images, PDF, Office, audio/video and archives launch the default associated app (#175); directories expand; current file can be marked |
 | Preview | File name, relative path and bytes header; bounded literal text body; binary/oversize metadata states | Preview header offers **Open** (default app) and **Open With…** (installed application chooser); errors inline/toast with stable codes; deduped per file path |
-| Results | Artifact shelf: page intro, counted deduped successful artifact cards (kind pill File/Script output/Output, path or summary, tool name); errors and process-only context tools excluded | Conversation tool lines open/focus Results; file cards open Preview or the default app by `fileOpenMode`; script/output cards open the bounded result preview modal; empty state shown when none; read-only and literal-text |
-| Activity | Complete execution timeline: page intro, all turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; includes failures and process-only calls; later background/worker activity (#160) | Selecting a step toggles inline trace details (never the Results preview); **Show in conversation** expands compacted history if needed, scrolls to and highlights the matching conversation tool line; distinct from Results (#179/#193); read-only and literal-text |
+| Results | Artifact shelf: page intro, counted deduped successful artifact cards (kind pill File/Script output/Output, path or summary, tool name); errors and process-only context tools excluded | Opened from Guide/Workbench; file cards open Preview or the default app by `fileOpenMode`; script/output cards open the bounded result preview modal; empty state shown when none; read-only and literal-text |
+| Activity | Complete execution timeline: page intro, all turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; includes failures and process-only calls; later background/worker activity (#160) | Selecting a step toggles inline trace details (never the Results preview); **Show in conversation** expands compacted history and folded turn process if needed, scrolls to and highlights the matching conversation tool row; distinct from Results (#179/#193); read-only and literal-text |
 | Context (#155) | Latest compaction summary as untrusted literal text, shadowed message range, model/prompt version, input/output token metadata, checkpoint id and timestamp | Opens/focuses from the conversation compacted-history divider (`View summary`) or `soma-resource://context` (`compaction-summary` alias); one per pane; read-only; Guide entry appears only when a checkpoint exists |
 | Terminal (#162) | Scoped PTY session with workspace-root cwd, numbered title, running/exited/closed status, bounded literal output, labeled input and interrupt control | Multiple instances per session (deduped by terminal id); Guide card disabled in Read Only; Workspace Write runs under the shared Seatbelt boundary; closing the tab kills the process group; stale tabs show closed state; no reconnect after restart |
 | Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
@@ -203,8 +203,9 @@ path, keeping the latest call and presenting artifacts in latest-updated order. 
 `ui.results.eyebrow/title/subtitle`, followed by a counted section of artifact cards with a kind
 pill, path or summary, tool name and deep-link target. File artifacts open Preview for text/code or
 the default application for rich media through `fileOpenMode`; script/output artifacts open the
-bounded result preview modal. Conversation tool lines keep deep-linking to `/results` and focus the
-Results page; empty state copy describes retained outputs.
+bounded result preview modal. Conversation tool rows expand their own bounded details and keep
+`.tool-line[data-call-id]` anchors for Activity locate; Results remains the Workbench artifact shelf;
+empty state copy describes retained outputs.
 
 Activity is process/timeline-oriented: its page intro uses `ui.activity.*`, and the page groups
 every committed tool call (including errors and process-only calls) by assistant message in
@@ -294,6 +295,30 @@ growing tail, settling with a full comparison pass. User messages remain literal
 #198–#200 cover structured turns, reasoning/tool rows, live events, and specialized cards; see
 [conversation rendering](conversation-rendering.md).
 
+### Structured conversation turns (#198)
+
+The conversation column renders committed history as `.conversation-turn` sections projected by
+`ui/conversation-model.js` and rendered incrementally by `ui/conversation.js`. A user message opens
+a turn; consecutive assistant messages become steps with ordered blocks. Optional additive
+`blocks` (`reasoning`/`text`/`tool_call`), tool `state`/`duration_ms`/`elapsed_ms`, and live turn
+`status`/`durationMs` metadata are consumed when present; legacy `text` + `tool_calls` history
+projects identically, malformed/empty records are skipped, and unreferenced tool calls stay
+visible. Turn status for the current live result comes from the `TurnView`; historical durations
+are computed from message timestamps.
+
+Completed successful turns fold process rows (reasoning, intermediate narration, tool rows) behind
+a keyboard-accessible **Show/Hide work details** disclosure labelled with duration and tool count,
+while the final answer remains visible. Failed/stopped/running turns and process-only turns expand
+by default. Reasoning rows hide empty blocks, show a shimmering preview while running, and lazily
+render compact Markdown when expanded. Tool rows render localized titles, summaries, lifecycle
+states (`preparing`/`running`/`ok`/`error`/`stopped`), optional durations, a lazily mounted bounded
+literal result body, and an **Open file** action for successful file artifacts; `.tool-line`
+keeps `data-call-id` so Activity **Show in conversation** expands folded turns, expands compacted
+history when needed, scrolls, focuses, and highlights the row. Disclosure state is preserved across
+turn updates and reset per session. Backend persistence and live reasoning/tool events remain #199;
+specialized tool cards/message actions remain #200. Catalog keys `ui.conversation.*` and
+`a11y.reasoning_details` cover labels.
+
 ### Issue map
 
 - #175: conversation Maximize/Restore, type-aware file opening (Open / Open With…), remove
@@ -301,8 +326,8 @@ growing tail, settling with a full comparison pass. User messages remain literal
 - #178: Split semantics move the active tab, single-tab split disabled, no duplicate Guide.
 - #179/#193: Results vs Activity differentiation and artifact/timeline split.
 - #187/#197–#200: Conversation Rendering milestone (#12): Markdown foundation (#197, shipped),
-  structured turns/process rows (#198), persisted blocks/live events (#199), specialized tool
-  cards/actions (#200).
+  structured turns/process rows (#198, shipped), persisted blocks/live events (#199), specialized
+  tool cards/actions (#200).
 - #155 Context/compaction summary; #162 Terminal (shipped); #163 Browser; #164 extension tabs; #160
   Workers column and embedded worker conversations.
 
@@ -554,6 +579,12 @@ no shell, filesystem, or network plugin is installed for the webview.
   URL sanitization, link/image restrictions, event/style-attribute avoidance, CJK/entities,
   malformed input and nesting bounds, and settled-block reuse during streaming; a browser mock
   verifies rendered Markdown, copy feedback, and no unsafe markup in the real page.
+- `node scripts/test-conversation-model.mjs` covers legacy/optional block projection, malformed
+  records, tool states/durations/paths, final-answer selection, and turn metadata overrides.
+  `node scripts/test-conversation.mjs` covers fold/expand behavior, failed turns, reasoning
+  disclosures/lazy Markdown, tool details/file links, state reuse across updates, and Activity
+  locate expansion; browser mock probes verify the same structure, keyboard clicks, and copy/open
+  actions in the real page.
 - The DOM-free Workbench model and geometry are covered by `node scripts/test-workbench.mjs`
   (12 checks: width clamping, center protection, fullscreen thresholds, guide seeding/replacement,
   split/close/move/drop/floating, preview dedupe, legacy P1/P2 migration, and malformed-state

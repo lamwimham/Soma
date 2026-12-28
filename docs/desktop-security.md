@@ -25,7 +25,10 @@ created. Images render as non-loading placeholders with no `<img>` and no outbou
 uses the browser clipboard API with a local fallback. Tests in `scripts/test-markdown.mjs` cover
 raw HTML, unsafe protocols, event/style attributes, images, malformed input, nesting depth,
 CJK/entities, and streaming reuse; a future external-link bridge must be UI-initiated, allow only
-`http`/`https`, and use separate OS opener argv rather than WebView navigation.
+`http`/`https`, and use separate OS opener argv rather than WebView navigation. Structured turn,
+reasoning, and tool rows keep model text, reasoning, and tool result bodies as literal text via
+DOM APIs; tool file-open actions only pass validated result-relative paths to the existing
+workspace Preview/native-open boundary.
 
 ## Initial action catalog
 
