@@ -2,6 +2,58 @@
 
 All notable changes are recorded here. Tags follow [versioning](docs/versioning.md).
 
+## v0.3.0 - 2026-12-28
+
+### Added
+
+- Workbench conversation controls: adaptive Maximize/Restore conversation control with
+  `Cmd/Ctrl+Alt+M`, persisted `conversationMaximized` layout state, and type-aware workspace file
+  opening (text/code in Preview; images, PDF, Office, media, archives and binaries in the macOS
+  default application or `Open With…`) with validated native open commands (#175/#180).
+- Context inspection: `latest_checkpoint` host lookup and `context_checkpoint` IPC with bounded
+  16 KiB summaries and stable `context_not_found`; `message_id` history entries, collapsible
+  compacted-history divider with **View summary**, conditional Guide Context entry, and the
+  read-only Context Workbench tab showing summary metadata as literal untrusted text (#155/#183).
+- Interactive Terminal Workbench tab: macOS PTY sessions with workspace-root cwd, bounded
+  64 KiB output ring and UTF-8-safe cursor reads, policy/audit for `terminal.open/input/close`,
+  Read Only denial, Workspace Write Seatbelt sandbox, process-group cleanup on close, multiple
+  persisted terminal tabs, inline xterm.js input, ANSI/UTF-8 rendering, resize and stale/closed
+  state (#162/#184, #185/#186/#188).
+- Soma mascot logo branding: `assets/logo.png` now backs the macOS app icon and in-app brand
+  marks via `ui/logo.png` (#185/#188).
+- Cloud macOS release workflow `.github/workflows/release-macos.yml`: validates release tag,
+  manifests, lockfiles and CHANGELOG, builds the arm64 app/DMG on GitHub's macOS arm64 runner
+  (ad-hoc signed by default, Developer ID/notarization when Apple secrets are configured), verifies
+  bundle version and checksum, and publishes GitHub Release assets (#189).
+
+### Changed
+
+- Workbench split semantics now move the active tab to a new right pane, disable Split for
+  single-tab panes with a catalog explanation, and never seed duplicate Guide panes on split or
+  edge drops (#178/#181).
+- Results and Activity now have distinct information architecture: Results renders outcome/artifact
+  cards with outcome badges and result previews; Activity renders a turn-grouped execution timeline
+  with call counts, step markers, optional durations and call references (#179/#182).
+- Composer permission and Enter hints were removed; the DSH-aligned shell keeps the compact
+  send control and accessible labels (#175/#180).
+- Release validation now checks workspace/Tauri manifests, both lockfiles, the CHANGELOG heading
+  and optional release tag via `scripts/check-release-version.py`.
+
+### Documentation
+
+- Recorded the Workbench interaction model, PTY terminal contract and security boundaries in
+  `docs/desktop-ui-rooms.md`, `docs/terminal.md`, `docs/desktop-security.md` and
+  `docs/desktop-acceptance.md`.
+- Added `docs/conversation-rendering.md` with the researched Markdown, reasoning, tool-call and
+  turn-progress rendering model derived from DSH, OpenCode and Codex (#187).
+
+### Verification
+
+- Full Rust workspace checks (`fmt`, `check --locked`, `clippy -D warnings`, `test --locked`,
+  `+1.89.0 check --locked`), Tauri host checks/tests, and UI model/icon/contract tests pass.
+- Host integration tests cover real PTY, Seatbelt sandbox, audit denial, UTF-8 output and
+  process-group cleanup; cloud macOS build validates the packaged bundle and DMG.
+
 ## v0.2.0 - 2026-12-28
 
 ### Added

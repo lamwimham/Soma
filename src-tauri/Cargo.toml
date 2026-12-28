@@ -1,7 +1,7 @@
 # Standalone desktop host crate. It is intentionally outside the root workspace.
 [package]
 name = "soma-desktop"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.89"
 
