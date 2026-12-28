@@ -292,6 +292,9 @@ no shell, filesystem, or network plugin is installed for the webview.
   resources, and digests are structured values, not catalog text.
 - Model output, tool bodies, user text, and structured facts are inserted with `textContent`
   (or DOM text nodes); only fixed icon markup is assigned as HTML. No inline script is used.
+- Interface icons are vendor-selected **Lucide** 1.96.0 (ISC) line SVGs with **Phosphor** 2.1.1 (MIT)
+  filled folder/file glyphs, stored in `ui/icons.js` and static header/setup markup; see
+  [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The app/Dock icon is unchanged.
 - Accessibility: labelled composer, send, Stop, Results toggle/drawer, Memory/Skills/MCP drawers,
   preview dialog, and setup dialog; focus returns to the preview trigger when it closes;
   `Escape` closes preview then the active
@@ -321,6 +324,8 @@ no shell, filesystem, or network plugin is installed for the webview.
   of further deltas, the stopped note with `Rounds`/`Tool calls`/`Time`, and composer re-enable.
   The agent-loop tests also cancel a blocking streaming provider and assert its future is dropped
   and its stats recorded.
+- `node scripts/test-ui-icons.mjs` checks the required icon keys, Lucide/Phosphor source
+  viewBoxes, inline index icon markup, referenced icon names, and license notices.
 - The DOM-free Workbench model and geometry are covered by `node scripts/test-workbench.mjs`
   (12 checks: width clamping, center protection, fullscreen thresholds, guide seeding/replacement,
   split/close/move/drop/floating, preview dedupe, legacy P1/P2 migration, and malformed-state

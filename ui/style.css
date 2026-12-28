@@ -568,7 +568,7 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 }
 .guide-page::after { content: ""; flex: 0 1 10%; }
 .guide-hero { display: flex; color: rgb(225, 229, 238); margin-bottom: 16px; }
-.guide-hero svg { width: 56px; height: 56px; }
+.guide-hero svg { width: 56px; height: 56px; stroke-width: 0.85; }
 .guide-entries { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; }
 .guide-entry {
   display: flex;
