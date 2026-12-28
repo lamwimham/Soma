@@ -50,6 +50,7 @@ export const WORKBENCH_TABS = [
   { id: 'files', kind: 'files', titleKey: 'ui.workbench.files', icon: 'folderClosed' },
   { id: 'results', kind: 'results', titleKey: 'ui.results.title', icon: 'check' },
   { id: 'activity', kind: 'activity', titleKey: 'ui.workbench.activity', icon: 'clock' },
+  { id: 'context', kind: 'context', titleKey: 'ui.context.title', icon: 'file' },
   { id: 'preview', kind: 'preview', titleKey: 'ui.workbench.preview', icon: 'fileFilled' },
 ];
 
@@ -62,7 +63,8 @@ export const TAB_ICONS = Object.fromEntries(
 );
 
 const FILE_ADDRESS = 'soma-resource://file/';
-const PAGE_KINDS = new Set(['guide', 'files', 'results', 'activity']);
+const PAGE_KINDS = new Set(['guide', 'files', 'results', 'activity', 'context']);
+const PAGE_ALIASES = Object.freeze({ 'compaction-summary': 'context' });
 
 export function fileResourceAddress(path) {
   return `${FILE_ADDRESS}${String(path)
@@ -95,7 +97,8 @@ export function resolveResource(address) {
     }
   }
   if (address.startsWith('soma-resource://')) {
-    const kind = address.slice('soma-resource://'.length);
+    const raw = address.slice('soma-resource://'.length);
+    const kind = PAGE_ALIASES[raw] || raw;
     if (PAGE_KINDS.has(kind)) return { type: 'page', page: kind };
   }
   return null;

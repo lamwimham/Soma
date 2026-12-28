@@ -36,8 +36,8 @@ use agent_core::audit::{
     AuditEventError, AuditExecutionOutcome, AuditSink, AuditStoreError, AuditSubject,
 };
 use agent_core::conversation::{
-    ConversationMessage, ConversationScope, ConversationStore, ConversationStoreError,
-    DispatchJournal, DispatchRecord, Execution, ToolOutcome, TurnInput,
+    CompactionCheckpoint, ConversationMessage, ConversationScope, ConversationStore,
+    ConversationStoreError, DispatchJournal, DispatchRecord, Execution, ToolOutcome, TurnInput,
 };
 use agent_core::credentials::{CredentialError, CredentialProxy, CredentialReference};
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
@@ -965,6 +965,14 @@ impl DesktopHost {
         scope: &ConversationScope,
     ) -> Result<Execution, HostError> {
         Ok(self.store.latest_execution(scope).await?)
+    }
+
+    /// 读取当前会话最新压缩 checkpoint；没有时返回 None，不加载历史消息。
+    pub async fn latest_checkpoint(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Option<CompactionCheckpoint>, HostError> {
+        Ok(self.store.latest_checkpoint(scope).await?)
     }
 
     /// 某次执行的全部派发记录（pending 与已确认），供恢复界面展示与解决。

@@ -169,7 +169,7 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 | Preview | File name, relative path and bytes header; bounded literal text body; binary/oversize metadata states | Preview header offers **Open** (default app) and **Open With…** (installed application chooser); errors inline/toast with stable codes; deduped per file path |
 | Results | Outcome/artifact shelf: page intro, collected tool cards with outcome badge, summary, tool name and bounded result detail entry | Conversation tool lines open/focus Results; selecting a card opens the result preview modal; empty state shown when none; read-only and literal-text |
 | Activity | Execution timeline: page intro, turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; later background/worker activity (#160) | Selecting a step opens the matching result preview; distinct information architecture from Results (#179); read-only and literal-text |
-| Context (#155) | Latest compaction summary as untrusted literal text, shadowed range, model/prompt version, token metadata and timestamp | Opens/focuses from the conversation compacted-history divider or `soma-resource://...`; one per pane; read-only |
+| Context (#155) | Latest compaction summary as untrusted literal text, shadowed message range, model/prompt version, input/output token metadata, checkpoint id and timestamp | Opens/focuses from the conversation compacted-history divider (`View summary`) or `soma-resource://context` (`compaction-summary` alias); one per pane; read-only; Guide entry appears only when a checkpoint exists |
 | Terminal (#162) | Scoped PTY session with workspace-root cwd, exit state, bounded output | Multiple instances; Read Only denies creation/input; Workspace Write runs sandboxed; closing kills the process group; no reconnect after restart |
 | Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
 | Extension tabs (#164) | Plan, Deliverables/Changes, Schedule task, Timeline, Session Inspector, embedded conversations | Opened/focused through the Workbench resource registry; stateful tabs keep mounted; embedded conversations carry independent session state without elevated authority |
@@ -204,6 +204,22 @@ Process data that is not in the committed history yet is a documented follow-up;
 consume these fields without changing Results when available: stable `turn_id`, tool `duration_ms`
 (or `started_at`/`finished_at`), `worker_id`/`parent_call_id`, and an activity `kind` for
 background/worker entries (#160). No new backend payload is introduced in #179.
+
+### Context checkpoint surface (#155)
+
+`history` entries carry `message_id`. When the current session has a checkpoint, the conversation
+column marks messages at or before `shadowed_to_message_id` with an accessible compacted-history
+divider: a toggle exposes or hides those raw messages (default collapsed; `aria-expanded` reflects
+state) and **View summary** opens Workbench Context through the resource API. The divider is
+removed when no checkpoint exists; the toolbar `context_checkpoint` command returns stable
+`context_not_found` in that state.
+
+The Context page shows the active summary as literal untrusted text (never HTML), the shadowed
+message range, model, prompt version, input/output tokens (or "Not reported"), creation time, and
+checkpoint id. Summaries arriving over IPC are bounded to 16 KiB with a truncation notice. The
+Guide Context entry is conditional on a checkpoint, page tabs stay unique per pane, and state
+reloads on history load and after a turn whose stats report committed compactions. A compaction
+summary grants no instruction authority and keeps existing authorization/audit behavior unchanged.
 
 ### Type-aware file opening (#175)
 

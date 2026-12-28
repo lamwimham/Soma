@@ -40,6 +40,9 @@ const state = {
     mcpSkillFiles: {},
     mcpPromptArgs: {},
     previewTrigger: null,
+    contextCheckpoint: null,
+    contextError: '',
+    compactedExpanded: false,
     workspaceRoot: '',
     workspaceChanging: false,
   };
@@ -47,6 +50,8 @@ const state = {
   const filesControllers = new Set();
   const resultsContainers = new Set();
   const activityContainers = new Set();
+  const contextContainers = new Set();
+  const guideRefreshers = new Set();
   let workspaceToastTimer = null;
   const openWith = { path: null, trigger: null };
 
@@ -271,11 +276,18 @@ const state = {
     return button;
   }
 
+  function markMessageRow(row, message) {
+    if (typeof message.message_id === 'number' && Number.isFinite(message.message_id)) {
+      row.dataset.messageId = String(message.message_id);
+    }
+    return row;
+  }
+
   function appendServerMessage(message) {
     if (!message || typeof message !== 'object') return;
     const thread = $('thread');
     if (message.role === 'user') {
-      const row = create('div', 'msg user');
+      const row = markMessageRow(create('div', 'msg user'), message);
       row.append(create('div', 'user-bubble', typeof message.text === 'string' ? message.text : ''));
       thread.append(row);
       return;
@@ -284,7 +296,7 @@ const state = {
     const body = typeof message.text === 'string' ? message.text : '';
     const tools = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     if (!body.trim() && tools.length === 0) return;
-    const row = create('div', 'msg assistant');
+    const row = markMessageRow(create('div', 'msg assistant'), message);
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
     if (body.trim()) row.append(create('p', 'answer-text', body));
     if (tools.length) {
@@ -356,7 +368,7 @@ const state = {
   }
 
   function appendNote(value, statsText) {
-    const row = create('div', 'msg assistant');
+    const row = markMessageRow(create('div', 'msg assistant'), message);
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
     const note = create('p', 'note-text', value);
     if (statsText) note.append(create('span', 'note-stats', ` · ${statsText}`));
@@ -379,7 +391,7 @@ const state = {
   }
 
   function appendErrorCard(message, withRetry, deepLink) {
-    const row = create('div', 'msg assistant');
+    const row = markMessageRow(create('div', 'msg assistant'), message);
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
     const card = create('div', 'error-card');
     const icon = create('span', 'error-icon');
@@ -581,6 +593,171 @@ const state = {
     activityContainers.forEach((container) => renderActivityInto(container));
   }
 
+  /* ---------- context checkpoint and compacted-history boundary ---------- */
+
+  function contextErrorText(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text('error.generic');
+  }
+
+  async function refreshContextCheckpoint() {
+    try {
+      const checkpoint = await invoke('context_checkpoint');
+      state.contextCheckpoint = checkpoint && typeof checkpoint === 'object' ? checkpoint : null;
+      state.contextError = '';
+    } catch (error) {
+      if (error && error.code === 'context_not_found') {
+        state.contextCheckpoint = null;
+        state.contextError = '';
+      } else {
+        state.contextCheckpoint = null;
+        state.contextError = contextErrorText(error);
+      }
+    }
+    updateContextViews();
+  }
+
+  function updateContextViews() {
+    contextContainers.forEach((container) => renderContextInto(container));
+    guideRefreshers.forEach((refresh) => refresh());
+    syncCompactionBoundary();
+  }
+
+  function ensureCompactionBoundary(thread) {
+    let boundary = thread.querySelector('.compaction-boundary');
+    if (boundary) return boundary;
+    boundary = create('div', 'compaction-boundary');
+    const toggle = create('button', 'compaction-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-controls', 'thread');
+    const icon = create('span', 'compaction-toggle-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    setIcon(icon, 'chevronDown');
+    toggle.append(icon, create('span', 'compaction-toggle-label'));
+    toggle.addEventListener('click', () => {
+      state.compactedExpanded = !state.compactedExpanded;
+      syncCompactionBoundary();
+    });
+    const open = create('button', 'compaction-open');
+    open.type = 'button';
+    open.textContent = text('ui.context.boundary_open');
+    open.title = text('ui.context.boundary_open');
+    open.addEventListener('click', () => {
+      openResource('soma-resource://context');
+    });
+    boundary.append(toggle, open);
+    return boundary;
+  }
+
+  function syncCompactionBoundary() {
+    const thread = $('thread');
+    if (!thread) return;
+    const checkpoint = state.contextCheckpoint;
+    const cutoff =
+      checkpoint && Number.isFinite(Number(checkpoint.shadowed_to_message_id))
+        ? Number(checkpoint.shadowed_to_message_id)
+        : null;
+    const rows = Array.from(thread.querySelectorAll('.msg[data-message-id]'));
+    let shadowed = [];
+    rows.forEach((row) => {
+      const isShadowed = cutoff !== null && Number(row.dataset.messageId) <= cutoff;
+      if (isShadowed) shadowed.push(row);
+      row.hidden = isShadowed && !state.compactedExpanded;
+    });
+    const boundary = thread.querySelector('.compaction-boundary');
+    if (cutoff === null || !shadowed.length) {
+      if (boundary) boundary.remove();
+      return;
+    }
+    const node = ensureCompactionBoundary(thread);
+    node.dataset.expanded = state.compactedExpanded ? 'true' : 'false';
+    const toggle = node.querySelector('.compaction-toggle');
+    const label = formatText('ui.context.boundary', { count: String(shadowed.length) });
+    toggle.querySelector('.compaction-toggle-label').textContent = label;
+    const toggleTitle = text(
+      state.compactedExpanded ? 'ui.context.boundary_hide' : 'ui.context.boundary_show',
+    );
+    toggle.title = toggleTitle;
+    toggle.setAttribute('aria-label', toggleTitle);
+    toggle.setAttribute('aria-expanded', state.compactedExpanded ? 'true' : 'false');
+    const lastShadowed = shadowed[shadowed.length - 1];
+    if (lastShadowed.nextElementSibling !== node) lastShadowed.after(node);
+  }
+
+  function renderContextInto(container) {
+    container.replaceChildren();
+    container.append(
+      workbenchIntro('ui.context.eyebrow', 'ui.context.title', 'ui.context.subtitle'),
+    );
+    const checkpoint = state.contextCheckpoint;
+    if (!checkpoint) {
+      const empty = create(
+        'p',
+        `files-note context-empty${state.contextError ? ' files-error-note' : ''}`,
+        state.contextError || text('ui.context.empty'),
+      );
+      container.append(empty);
+      return;
+    }
+    const meta = create('dl', 'context-meta');
+    const addMeta = (labelKey, value, mono = false) => {
+      meta.append(
+        create('dt', '', text(labelKey)),
+        create('dd', mono ? 'context-meta-mono' : '', value),
+      );
+    };
+    addMeta('ui.context.model', checkpoint.model || text('ui.context.not_reported'));
+    addMeta(
+      'ui.context.prompt_version',
+      typeof checkpoint.prompt_version === 'number'
+        ? formatText('ui.context.prompt_version_value', {
+            version: String(checkpoint.prompt_version),
+          })
+        : text('ui.context.not_reported'),
+    );
+    addMeta(
+      'ui.context.shadowed_range',
+      formatText('ui.context.shadowed_range_value', {
+        from: String(checkpoint.shadowed_from_message_id ?? '—'),
+        to: String(checkpoint.shadowed_to_message_id ?? '—'),
+      }),
+    );
+    addMeta(
+      'ui.context.input_tokens',
+      typeof checkpoint.input_tokens === 'number'
+        ? String(checkpoint.input_tokens)
+        : text('ui.context.not_reported'),
+    );
+    addMeta(
+      'ui.context.output_tokens',
+      typeof checkpoint.output_tokens === 'number'
+        ? String(checkpoint.output_tokens)
+        : text('ui.context.not_reported'),
+    );
+    if (checkpoint.created_at) {
+      addMeta('ui.context.created_at', formatMemoryTime(checkpoint.created_at));
+    }
+    if (checkpoint.checkpoint_id) {
+      addMeta('ui.context.checkpoint_id', checkpoint.checkpoint_id, true);
+    }
+    container.append(meta);
+    const summary = create('section', 'context-summary');
+    summary.append(create('h3', 'context-summary-title', text('ui.context.summary')));
+    if (checkpoint.summary_truncated) {
+      summary.append(
+        create('p', 'context-summary-note', text('ui.context.summary_truncated')),
+      );
+    }
+    summary.append(
+      create(
+        'div',
+        'context-summary-text',
+        typeof checkpoint.summary === 'string' ? checkpoint.summary : '',
+      ),
+    );
+    container.append(summary);
+  }
+
   /* ---------- Workbench tab content and workspace folder ---------- */
 
   function shortWorkspacePath(path) {
@@ -663,6 +840,7 @@ const state = {
     if (tab.kind === 'files') return createFilesTab(tab);
     if (tab.kind === 'results') return createResultsTab(tab);
     if (tab.kind === 'activity') return createActivityTab(tab);
+    if (tab.kind === 'context') return createContextTab(tab);
     if (tab.kind === 'preview') return createPreviewTab(tab);
     return { element: create('div', 'wb-empty', text('error.generic')) };
   }
@@ -672,50 +850,69 @@ const state = {
     const hero = create('span', 'guide-hero');
     hero.setAttribute('aria-hidden', 'true');
     setIcon(hero, 'guide');
-    page.append(hero);
     const entries = create('div', 'guide-entries');
-    const defs = [
-      {
-        kind: 'files',
-        icon: 'folderClosed',
-        iconClass: 'kind-files',
-        titleKey: 'ui.workbench.guide_files_title',
-        bodyKey: 'ui.workbench.guide_files_body',
-      },
-      {
-        kind: 'results',
-        icon: 'check',
-        iconClass: 'kind-results',
-        titleKey: 'ui.workbench.guide_results_title',
-        bodyKey: 'ui.workbench.guide_results_body',
-      },
-      {
-        kind: 'activity',
-        icon: 'clock',
-        iconClass: 'kind-activity',
-        titleKey: 'ui.workbench.guide_activity_title',
-        bodyKey: 'ui.workbench.guide_activity_body',
-      },
-    ];
-    defs.forEach((def) => {
-      const button = create('button', 'guide-entry');
-      button.type = 'button';
-      button.dataset.guideEntry = def.kind;
-      const icon = create('span', `guide-entry-icon ${def.iconClass}`);
-      setIcon(icon, def.icon);
-      const copy = create('span', 'guide-entry-text');
-      copy.append(
-        create('span', 'guide-entry-title', text(def.titleKey)),
-        create('span', 'guide-entry-desc', text(def.bodyKey)),
-      );
-      button.append(icon, copy);
-      button.addEventListener('click', () => {
-        shell.replaceTabWithPage(tab.id, def.kind);
+    page.append(hero, entries);
+    const render = () => {
+      const defs = [
+        {
+          kind: 'files',
+          icon: 'folderClosed',
+          iconClass: 'kind-files',
+          titleKey: 'ui.workbench.guide_files_title',
+          bodyKey: 'ui.workbench.guide_files_body',
+        },
+        {
+          kind: 'results',
+          icon: 'check',
+          iconClass: 'kind-results',
+          titleKey: 'ui.workbench.guide_results_title',
+          bodyKey: 'ui.workbench.guide_results_body',
+        },
+        {
+          kind: 'activity',
+          icon: 'clock',
+          iconClass: 'kind-activity',
+          titleKey: 'ui.workbench.guide_activity_title',
+          bodyKey: 'ui.workbench.guide_activity_body',
+        },
+      ];
+      if (state.contextCheckpoint) {
+        defs.push({
+          kind: 'context',
+          icon: 'file',
+          iconClass: 'kind-context',
+          titleKey: 'ui.context.guide_title',
+          bodyKey: 'ui.context.guide_body',
+        });
+      }
+      entries.replaceChildren();
+      defs.forEach((def) => {
+        const button = create('button', 'guide-entry');
+        button.type = 'button';
+        button.dataset.guideEntry = def.kind;
+        const icon = create('span', `guide-entry-icon ${def.iconClass}`);
+        setIcon(icon, def.icon);
+        const copy = create('span', 'guide-entry-text');
+        copy.append(
+          create('span', 'guide-entry-title', text(def.titleKey)),
+          create('span', 'guide-entry-desc', text(def.bodyKey)),
+        );
+        button.append(icon, copy);
+        button.addEventListener('click', () => {
+          shell.replaceTabWithPage(tab.id, def.kind);
+        });
+        entries.append(button);
       });
-      entries.append(button);
-    });
-    page.append(entries);
-    return { element: page };
+    };
+    guideRefreshers.add(render);
+    render();
+    return {
+      element: page,
+      onShow: render,
+      onClose() {
+        guideRefreshers.delete(render);
+      },
+    };
   }
 
   function createFilesTab(tab) {
@@ -903,6 +1100,22 @@ const state = {
       onShow: render,
       onClose() {
         activityContainers.delete(body);
+      },
+    };
+  }
+
+  function createContextTab() {
+    const page = create('div', 'context-page');
+    const body = create('div', 'drawer-body context-body');
+    page.append(body);
+    contextContainers.add(body);
+    const render = () => renderContextInto(body);
+    render();
+    return {
+      element: page,
+      onShow: render,
+      onClose() {
+        contextContainers.delete(body);
       },
     };
   }
@@ -2069,6 +2282,9 @@ const state = {
     state.renderedCount = messages.length;
     updateEmptyState();
     updateWorkbenchViews();
+    if (turn && turn.stats && Number(turn.stats.compactions) > 0) {
+      await refreshContextCheckpoint();
+    }
 
     if (cancelled) {
       appendNote(text('ui.turn.stopped'), formatTurnStats(turn.stats));
@@ -2119,6 +2335,7 @@ const state = {
       $('thread').replaceChildren();
       state.serverMessages.forEach((message) => appendServerMessage(message));
       updateEmptyState();
+      await refreshContextCheckpoint();
       updateWorkbenchViews();
     } catch (_) {
       state.serverMessages = [];
@@ -2126,6 +2343,7 @@ const state = {
       $('thread').replaceChildren();
       appendErrorCard(text('error.generic'), false);
       updateEmptyState();
+      updateContextViews();
       updateWorkbenchViews();
     }
   }
@@ -2142,6 +2360,9 @@ const state = {
     state.streamEl = null;
     state.streamText = '';
     state.cancelRequested = false;
+    state.contextCheckpoint = null;
+    state.contextError = '';
+    state.compactedExpanded = false;
     state.memoryItems = [];
     state.memoryQuery = '';
     state.memoryBusy = false;

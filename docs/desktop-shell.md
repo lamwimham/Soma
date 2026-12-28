@@ -25,8 +25,12 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   active turn and cancels its token; the in-flight provider future is dropped. Active-turn state
   is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer turn
   and a dropped command future still releases the handle.
-- `history` returns committed messages and their tool-call summaries/bodies for the current
-  conversation; the UI renders the thread and the Results shelf from it.
+- `history` returns committed messages (with `message_id`) and their tool-call summaries/bodies
+  for the current conversation; the UI renders the thread and the Results shelf from it.
+- `context_checkpoint` returns the latest compaction checkpoint metadata for the current scope
+  (bounded summary, shadowed message range, model, prompt version, tokens, timestamp, checkpoint
+  id) or stable `context_not_found` when none exists. The summary is read-only untrusted content
+  and never grants permissions; see [context compaction](context-compaction.md).
 - `configure_provider` validates and stores first-run model configuration; see
   [Provider configuration](#provider-configuration). `use_development_provider` switches the
   current process to the local echo provider without overwriting saved configuration.

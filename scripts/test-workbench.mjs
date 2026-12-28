@@ -10,6 +10,7 @@ const workbench = await import(`data:text/javascript;base64,${Buffer.from(workbe
 const {
   AUTO_FULLSCREEN_BREAKPOINT,
   ACTIVITY_KIND,
+  CONTEXT_KIND,
   FILES_KIND,
   GUIDE_KIND,
   MAX_PANES,
@@ -509,6 +510,32 @@ check('activity groups tool calls by turn in chronological order and reads optio
   assert.equal(workbench.toolDurationMs({ duration_ms: 'fast' }), null);
   assert.equal(workbench.toolDurationMs({}), null);
   assert.equal(workbench.toolDurationMs(null), null);
+});
+
+check('context page is unique per pane, persists, and resolves resource aliases', () => {
+  assert.equal(CONTEXT_KIND, 'context');
+  let state = expandWorkbench(createDockState());
+  state = openPage(state, CONTEXT_KIND, { paneId: state.panes[0].id });
+  const contextId = state.panes[0].activeTabId;
+  assert.equal(state.tabs[contextId].kind, CONTEXT_KIND);
+  state = openPage(state, FILES_KIND, { paneId: state.panes[0].id });
+  state = openPage(state, CONTEXT_KIND, { paneId: state.panes[0].id });
+  assert.equal(
+    state.panes[0].tabs.filter((id) => state.tabs[id].kind === CONTEXT_KIND).length,
+    1,
+  );
+  assert.equal(state.panes[0].activeTabId, contextId);
+  const restored = hydrateDockState(JSON.parse(JSON.stringify(state)));
+  assert.equal(restored.tabs[restored.panes[0].activeTabId].kind, CONTEXT_KIND);
+  assert.deepEqual(workbench.resolveResource('soma-resource://context'), {
+    type: 'page',
+    page: 'context',
+  });
+  assert.deepEqual(workbench.resolveResource('soma-resource://compaction-summary'), {
+    type: 'page',
+    page: 'context',
+  });
+  assert.ok(workbench.WORKBENCH_TABS.some((entry) => entry.kind === 'context'));
 });
 
 check('file open mode keeps text/code in Preview and sends rich media to the native app', () => {

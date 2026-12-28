@@ -497,6 +497,7 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .dock-tab-icon svg { width: 14px; height: 14px; }
 .dock-tab-icon.kind-files { color: #e0a526; }
 .dock-tab-icon.kind-preview { color: var(--blue); }
+.dock-tab-icon.kind-context { color: var(--ink-2); }
 .dock-tab-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dock-tab-close {
   position: absolute;
@@ -585,6 +586,7 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .guide-entry-icon { display: flex; flex: none; align-items: center; justify-content: center; width: 26px; height: 26px; color: var(--ink-2); }
 .guide-entry-icon svg { width: 24px; height: 24px; }
 .guide-entry-icon.kind-files { color: #e0a526; }
+.guide-entry-icon.kind-context { color: var(--ink-2); }
 .guide-entry-text { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
 .guide-entry-title { font-size: 14px; line-height: 1.4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .guide-entry-desc { font-size: 11px; line-height: 1.4; color: var(--ink-3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -661,6 +663,25 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .activity-item-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; line-height: 18px; color: var(--ink); }
 .activity-item-meta { font-family: var(--font-mono); font-size: 10px; line-height: 16px; color: var(--ink-3); }
 .activity-empty { padding: 16px 8px; max-width: 320px; }
+.context-body { display: flex; flex-direction: column; gap: 14px; padding: 12px 16px 24px; }
+.context-empty { padding: 12px 8px; max-width: 360px; }
+.context-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; padding: 10px 12px; border: 0.5px solid var(--border-l3); border-radius: var(--radius-md); background: rgb(249, 250, 251); }
+.context-meta dt { font-size: 11px; line-height: 16px; color: var(--ink-3); }
+.context-meta dd { margin: 0; min-width: 0; font-size: 12px; line-height: 16px; color: var(--ink); overflow-wrap: anywhere; }
+.context-meta dd.context-meta-mono { font-family: var(--font-mono); font-size: 11px; }
+.context-summary { display: flex; flex-direction: column; gap: 6px; }
+.context-summary-title { margin: 0; font-size: 12px; line-height: 18px; font-weight: 600; color: var(--ink); }
+.context-summary-note { margin: 0; font-size: 11px; line-height: 16px; color: var(--ink-3); }
+.context-summary-text { padding: 12px 14px; border: 0.5px solid var(--border-l3); border-radius: var(--radius-md); background: #fff; color: var(--ink); font-size: 13px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.compaction-boundary { display: flex; align-items: center; gap: 8px; margin: 14px 0 10px; padding: 0 2px; }
+.compaction-boundary::before, .compaction-boundary::after { content: ""; flex: 1; height: 1px; background: var(--border-l3); }
+.compaction-toggle { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 1px solid var(--border-l3); border-radius: 999px; background: var(--bg-base); color: var(--ink-2); font-size: 11px; line-height: 18px; white-space: nowrap; cursor: pointer; }
+.compaction-toggle:hover, .compaction-open:hover { background: var(--interactive); color: var(--ink); }
+.compaction-toggle-icon { display: inline-flex; width: 12px; height: 12px; transform: rotate(-90deg); transition: transform 0.15s ease; }
+.compaction-toggle-icon svg { width: 12px; height: 12px; }
+.compaction-boundary[data-expanded="true"] .compaction-toggle-icon { transform: none; }
+.compaction-open { flex: none; height: 24px; padding: 0 7px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--blue); font-size: 11px; line-height: 16px; white-space: nowrap; cursor: pointer; }
 .wb-empty { margin: 12px; color: var(--ink-3); font-size: 12px; line-height: 1.6; }
 
 .preview-page { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; }

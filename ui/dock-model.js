@@ -6,12 +6,14 @@ export const GUIDE_KIND = 'guide';
 export const FILES_KIND = 'files';
 export const RESULTS_KIND = 'results';
 export const ACTIVITY_KIND = 'activity';
+export const CONTEXT_KIND = 'context';
 export const PREVIEW_KIND = 'preview';
 export const PAGE_KINDS = Object.freeze([
   GUIDE_KIND,
   FILES_KIND,
   RESULTS_KIND,
   ACTIVITY_KIND,
+  CONTEXT_KIND,
 ]);
 export const MAX_PANES = 2;
 export const CENTER_MIN = 400;
