@@ -2884,7 +2884,7 @@ const state = {
     if (mode === 'send' && !outgoing) return;
     setCancelRequested(false);
     setActiveStreamId(null);
-    sessionStore.setDraft('', target);
+    if (mode === 'send') sessionStore.setDraft('', target);
     removeStreamingDraft();
     removeLiveProcess();
     removeOptimisticUser();
