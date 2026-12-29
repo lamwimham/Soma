@@ -35,6 +35,8 @@ const DEFAULT_PROVIDER_ID: &str = "deepseek";
 const DEFAULT_MODEL_NAME: &str = "deepseek-chat";
 const DEFAULT_CONTEXT_WINDOW_TOKENS: usize = 64 * 1024;
 const DEFAULT_MAX_OUTPUT_TOKENS: usize = 4 * 1024;
+/// 重复工具调用由执行层防呆拦截；桌面端把模型轮次放宽到有界的 100 轮。
+const DESKTOP_MAX_MODEL_ROUNDS: u32 = 100;
 const DEFAULT_SAFETY_MARGIN_TOKENS: usize = 2 * 1024;
 const MAX_PROVIDER_ID: usize = 64;
 const MAX_MODEL_NAME: usize = 128;
@@ -561,6 +563,7 @@ fn build_runtime(
         Arc::new(AutoApprover::new(signer, Arc::clone(&seed.clock)));
     let loop_config = agent_app::agent::AgentLoopConfig {
         model_name: provider.model_name.clone(),
+        max_model_rounds: DESKTOP_MAX_MODEL_ROUNDS,
         context_window_tokens: assembly
             .context_window_tokens
             .or(Some(DEFAULT_CONTEXT_WINDOW_TOKENS)),

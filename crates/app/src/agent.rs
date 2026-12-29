@@ -41,6 +41,8 @@ use crate::tools::{self, Invocation, ToolContext, ToolEffect, ToolRegistry};
 pub struct AgentLoopConfig {
     pub max_model_rounds: u32,
     pub max_tool_calls: u32,
+    /// 同一工具+参数失败后允许的重试次数；成功后不再允许同一调用。
+    pub max_duplicate_tool_retries: u32,
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
     pub max_tool_output_bytes: usize,
@@ -66,6 +68,7 @@ impl Default for AgentLoopConfig {
         Self {
             max_model_rounds: 4,
             max_tool_calls: 8,
+            max_duplicate_tool_retries: 3,
             max_request_bytes: 64 * 1024,
             max_response_bytes: 32 * 1024,
             max_tool_output_bytes: 16 * 1024,
@@ -1061,6 +1064,32 @@ impl<'a> AgentLoop<'a> {
                 break;
             }
             state.used_call_ids.insert(call.call_id.clone());
+            let fingerprint = tool_call_fingerprint(&call.name, &call.arguments);
+            let consecutive = state
+                .tool_call_guard
+                .as_ref()
+                .is_some_and(|guard| guard.fingerprint == fingerprint);
+            if consecutive
+                && !state.tool_call_guard.as_ref().is_some_and(|guard| {
+                    guard.history.allows(self.config.max_duplicate_tool_retries)
+                })
+            {
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(tools::DUPLICATE_TOOL_CALL),
+                    None,
+                    &mut calls,
+                    state,
+                    None,
+                );
+                continue;
+            }
+            if !consecutive {
+                state.tool_call_guard = Some(ToolCallGuard {
+                    fingerprint: fingerprint.clone(),
+                    history: ToolCallHistory::default(),
+                });
+            }
             if let Some(observer) = self.model_stream {
                 observer.on_tool_started(&call.call_id, &call.name);
             }
@@ -1070,6 +1099,8 @@ impl<'a> AgentLoop<'a> {
                     crate::tools::error(tools::NOT_EXECUTED),
                     None,
                     &mut calls,
+                    state,
+                    Some(&fingerprint),
                 );
                 continue;
             }
@@ -1079,6 +1110,8 @@ impl<'a> AgentLoop<'a> {
                     crate::tools::error(tools::CANCELLED),
                     None,
                     &mut calls,
+                    state,
+                    Some(&fingerprint),
                 );
                 stop = Some(ExecutionStop::Cancelled);
                 continue;
@@ -1089,6 +1122,8 @@ impl<'a> AgentLoop<'a> {
                     crate::tools::error(tools::UNKNOWN_TOOL),
                     None,
                     &mut calls,
+                    state,
+                    Some(&fingerprint),
                 );
                 continue;
             };
@@ -1098,13 +1133,22 @@ impl<'a> AgentLoop<'a> {
                     crate::tools::error(tools::TOOL_CALL_LIMIT),
                     None,
                     &mut calls,
+                    state,
+                    Some(&fingerprint),
                 );
                 continue;
             }
             let invocation = match tool.prepare(&call.arguments, &self.config) {
                 Ok(invocation) => invocation,
                 Err(code) => {
-                    self.finish_tool_call(call, crate::tools::error(code), None, &mut calls);
+                    self.finish_tool_call(
+                        call,
+                        crate::tools::error(code),
+                        None,
+                        &mut calls,
+                        state,
+                        Some(&fingerprint),
+                    );
                     continue;
                 }
             };
@@ -1121,6 +1165,8 @@ impl<'a> AgentLoop<'a> {
                                 crate::tools::error(tools::SKILL_NOT_FOUND),
                                 None,
                                 &mut calls,
+                                state,
+                                Some(&fingerprint),
                             );
                             continue;
                         }
@@ -1130,6 +1176,8 @@ impl<'a> AgentLoop<'a> {
                                 crate::tools::error(tools::SKILL_AMBIGUOUS),
                                 None,
                                 &mut calls,
+                                state,
+                                Some(&fingerprint),
                             );
                             continue;
                         }
@@ -1160,6 +1208,8 @@ impl<'a> AgentLoop<'a> {
                     crate::tools::error(authorization_code(error)),
                     None,
                     &mut calls,
+                    state,
+                    Some(&fingerprint),
                 );
                 continue;
             }
@@ -1187,6 +1237,8 @@ impl<'a> AgentLoop<'a> {
                             crate::tools::error(crate::tools::JOURNAL_UNAVAILABLE),
                             None,
                             &mut calls,
+                            state,
+                            Some(&fingerprint),
                         );
                         continue;
                     }
@@ -1244,7 +1296,14 @@ impl<'a> AgentLoop<'a> {
             if cancelled_during_tool {
                 stop = Some(ExecutionStop::Cancelled);
             }
-            self.finish_tool_call(call, outcome, duration_ms, &mut calls);
+            self.finish_tool_call(
+                call,
+                outcome,
+                duration_ms,
+                &mut calls,
+                state,
+                Some(&fingerprint),
+            );
         }
 
         Ok(BatchOutcome {
@@ -1264,7 +1323,12 @@ impl<'a> AgentLoop<'a> {
         outcome: ToolOutcome,
         duration_ms: Option<u64>,
         calls: &mut Vec<ToolCallRecord>,
+        state: &mut LoopState,
+        fingerprint: Option<&str>,
     ) {
+        if let Some(fingerprint) = fingerprint {
+            state.record_tool_call_outcome(fingerprint, &outcome);
+        }
         if let Some(observer) = self.model_stream {
             observer.on_tool_finished(&call.call_id, &call.name, &outcome, duration_ms);
         }
@@ -1279,9 +1343,113 @@ struct TurnFacts<'a> {
     instructions: &'a str,
 }
 
+fn tool_call_fingerprint(name: &str, arguments: &serde_json::Value) -> String {
+    let mut canonical = String::new();
+    canonical_json(arguments, &mut canonical);
+    format!("{name}\u{0}{canonical}")
+}
+
+fn canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        serde_json::Value::Number(value) => out.push_str(&value.to_string()),
+        serde_json::Value::String(value) => {
+            if let Ok(encoded) = serde_json::to_string(value) {
+                out.push_str(&encoded);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            out.push('[');
+            for (index, item) in values.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(values) => {
+            out.push('{');
+            let mut keys = values.keys().collect::<Vec<_>>();
+            keys.sort_unstable();
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                if let Ok(encoded) = serde_json::to_string(key) {
+                    out.push_str(&encoded);
+                }
+                out.push(':');
+                if let Some(item) = values.get(key) {
+                    canonical_json(item, out);
+                }
+            }
+            out.push('}');
+        }
+    }
+}
+
+#[derive(Default)]
+struct ToolCallHistory {
+    succeeded: bool,
+    terminal_failure: bool,
+    retryable_failures: u32,
+}
+
+impl ToolCallHistory {
+    fn allows(&self, max_retries: u32) -> bool {
+        !self.succeeded && !self.terminal_failure && self.retryable_failures <= max_retries
+    }
+
+    fn record(&mut self, outcome: &ToolOutcome) {
+        match classify_tool_outcome(outcome) {
+            ToolCallDisposition::Success => self.succeeded = true,
+            ToolCallDisposition::RetryableFailure => {
+                self.retryable_failures = self.retryable_failures.saturating_add(1);
+            }
+            ToolCallDisposition::TerminalFailure => self.terminal_failure = true,
+        }
+    }
+}
+
+enum ToolCallDisposition {
+    Success,
+    RetryableFailure,
+    TerminalFailure,
+}
+
+fn classify_tool_outcome(outcome: &ToolOutcome) -> ToolCallDisposition {
+    match outcome {
+        ToolOutcome::Result { value } => {
+            let explicit_error =
+                value.get("isError").and_then(serde_json::Value::as_bool) == Some(true);
+            let script_error = value
+                .get("exit_code")
+                .is_some_and(|code| code.as_i64() != Some(0));
+            if explicit_error || script_error {
+                ToolCallDisposition::RetryableFailure
+            } else {
+                ToolCallDisposition::Success
+            }
+        }
+        ToolOutcome::Error { code } if code == tools::UNKNOWN_OUTCOME => {
+            ToolCallDisposition::TerminalFailure
+        }
+        ToolOutcome::Error { .. } => ToolCallDisposition::RetryableFailure,
+    }
+}
+
+struct ToolCallGuard {
+    fingerprint: String,
+    history: ToolCallHistory,
+}
+
 #[derive(Default)]
 struct LoopState {
     used_call_ids: HashSet<String>,
+    /// 仅记录最近连续的工具调用；其他工具介入会重置防呆计数，因为状态可能已改变。
+    tool_call_guard: Option<ToolCallGuard>,
     dispatched_calls: u32,
     accumulated: Vec<ToolCallRecord>,
     dropped_segments: u32,
@@ -1290,6 +1458,16 @@ struct LoopState {
     compacted_messages: u32,
     summary_tokens: u32,
     overflow_recovery_attempted: bool,
+}
+
+impl LoopState {
+    fn record_tool_call_outcome(&mut self, fingerprint: &str, outcome: &ToolOutcome) {
+        if let Some(guard) = self.tool_call_guard.as_mut() {
+            if guard.fingerprint == fingerprint {
+                guard.history.record(outcome);
+            }
+        }
+    }
 }
 
 struct CompactionApplied {
@@ -1375,6 +1553,51 @@ fn authorization_code(error: AuthorizationError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_history_classifies_retryable_and_terminal_outcomes() {
+        let error = ToolOutcome::Error {
+            code: tools::TOOL_FAILED.to_owned(),
+        };
+        let mut history = ToolCallHistory::default();
+        history.record(&error);
+        assert!(history.allows(2));
+        history.record(&error);
+        assert!(history.allows(2));
+        history.record(&error);
+        assert!(!history.allows(2));
+
+        let mut success = ToolCallHistory::default();
+        success.record(&ToolOutcome::Result {
+            value: serde_json::json!({"ok": true}),
+        });
+        assert!(!success.allows(3));
+
+        let mut script_failure = ToolCallHistory::default();
+        script_failure.record(&ToolOutcome::Result {
+            value: serde_json::json!({"exit_code": 1}),
+        });
+        assert!(script_failure.allows(3));
+
+        let mut unknown = ToolCallHistory::default();
+        unknown.record(&ToolOutcome::Error {
+            code: tools::UNKNOWN_OUTCOME.to_owned(),
+        });
+        assert!(!unknown.allows(3));
+
+        assert!(matches!(
+            classify_tool_outcome(&ToolOutcome::Result {
+                value: serde_json::json!({"isError": true}),
+            }),
+            ToolCallDisposition::RetryableFailure
+        ));
+        assert!(matches!(
+            classify_tool_outcome(&ToolOutcome::Result {
+                value: serde_json::json!({"exit_code": 0}),
+            }),
+            ToolCallDisposition::Success
+        ));
+    }
 
     #[test]
     fn config_rejects_zero_limits_and_out_of_range_history() {
