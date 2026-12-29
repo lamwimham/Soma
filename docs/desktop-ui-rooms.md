@@ -511,6 +511,9 @@ New or extended Tauri commands:
 | `workspace_read` | `path`, `sessionId?`, `projectId?` | Bounded read-only UTF-8 text preview (128 KiB cap) or binary metadata for a workspace-relative file in the target Session/Project workspace. |
 | `open_workspace_file` | `path`, `sessionId?`, `projectId?` | Resolves a workspace file in the target Session/Project workspace and opens it with the macOS default application through `/usr/bin/open`; stable workspace errors. |
 | `open_workspace_file_with` | `path`, `application`, `sessionId?`, `projectId?` | Validates an absolute `.app` bundle and opens the target workspace file with it; stable workspace errors. |
+| `questions` | `sessionId?`, `projectId?`, `includeResolved?` | Lists session-scoped AskQuestion cards (prompt, options, flags, status, answer, timestamps); pending/resolved questions survive reload/restart. |
+| `answer_question` | `questionId`, `optionId?`, `text?`, `sessionId?`, `projectId?` | Validates option/free-text answer and atomically transitions a pending question to `answered`; rejects expired/resolved questions with stable `question_*` errors. |
+| `decline_question` | `questionId`, `sessionId?`, `projectId?` | Marks a pending question `declined` (UI Skip); stale questions return `question_not_pending`. |
 | `list_open_with_applications` | — | Lists installed `.app` bundles (Applications/System Applications/~/Applications), sorted, deduped and bounded. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
@@ -567,6 +570,7 @@ no shell, filesystem, or network plugin is installed for the webview.
 - Interface icons are vendor-selected **Lucide** 1.96.0 (ISC) line SVGs with **Phosphor** 2.1.1 (MIT)
   filled folder/file glyphs, stored in `ui/icons.js` and static header/setup markup; see
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The app/Dock icon is unchanged.
+- AskQuestion inline cards: the conversation column shows pending and resolved question cards in a labelled region (`a11y.question_panel`); pending cards expose option buttons with `aria-pressed`, an optionally labelled free-text input, Answer/Skip/Later actions, and literal-text prompts/answers. Skip persists `declined`; Later hides only the local card; answers persist and are rendered as resolved cards after reload/restart. All copy and labels come from the catalog.
 - Accessibility: labelled composer, send, Stop, Results toggle/drawer, Memory/Skills/MCP drawers,
   preview dialog, and setup dialog; focus returns to the preview trigger when it closes;
   `Escape` closes preview then the active

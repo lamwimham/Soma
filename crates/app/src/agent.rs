@@ -1169,6 +1169,7 @@ impl<'a> AgentLoop<'a> {
                 skills: self.skills,
                 agent_did: &facts.scope.agent_did,
                 scope: facts.scope,
+                task_id: execution.task_id,
                 max_skill_bytes: self.config.max_skill_bytes,
             };
             let effect = tool.effect();

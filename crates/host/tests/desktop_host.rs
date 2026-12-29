@@ -21,6 +21,7 @@ use agent_core::model::{
     ModelStopReason, ModelToolCall,
 };
 use agent_core::project::{Project, ProjectStatus, SessionRole};
+use agent_core::question::{QuestionAnswer, QuestionStatus};
 use agent_core::security::approval::{
     ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
 };
@@ -56,6 +57,7 @@ const POLICY: &str = r#"{
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
+    {"action_id": "question.ask", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
     {"action_id": "terminal.input", "max_data_scope": "agent_private"},
@@ -236,6 +238,23 @@ fn load_skill(call_id: &str, id: &str) -> ModelToolCall {
         call_id: call_id.to_owned(),
         name: "load_skill".to_owned(),
         arguments: json!({"id": id}),
+    }
+}
+
+fn ask_question_call(call_id: &str, prompt: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "ask_question".to_owned(),
+        arguments: json!({
+            "prompt": prompt,
+            "kind": "choice",
+            "options": [
+                {"id": "tokyo", "label": "Tokyo"},
+                {"id": "kyoto", "label": "Kyoto"}
+            ],
+            "allow_free_text": true,
+            "blocking": true
+        }),
     }
 }
 
@@ -3424,4 +3443,266 @@ async fn startup_recovery_marks_running_executions_interrupted_once() {
         latest.state,
         ExecutionState::Stopped(ExecutionStop::Interrupted)
     );
+}
+
+#[tokio::test]
+async fn ask_question_persists_project_question_and_delivers_answer_once() {
+    let directory = TempDirectory::new("ask-question");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_workspace = directory.path().join("trip");
+    std::fs::create_dir_all(&default_workspace).unwrap();
+    std::fs::create_dir_all(&project_workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "call_question",
+            "Where in Japan?",
+        ))),
+        Ok(text_response("Please choose a city.")),
+        Ok(text_response("Kyoto works.")),
+        Ok(text_response("Next turn.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let project = create_project(&host, "Japan Trip", Some(project_workspace)).await;
+    let scope = scope_with(401);
+    host.assign_session(&scope, Some(project.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    let outcome = run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Plan Japan.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_question")
+        .expect("ask_question tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected question result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["status"], "pending");
+    assert_eq!(value["blocking"], true);
+    let question_id = uuid::Uuid::parse_str(value["question_id"].as_str().unwrap()).unwrap();
+    let question_id = agent_core::identity::QuestionId::from(question_id);
+    let questions = host.questions(&scope, true).await.unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question_id, question_id);
+    assert_eq!(questions[0].project_id, Some(project.project_id));
+    assert_eq!(questions[0].prompt, "Where in Japan?");
+    assert_eq!(questions[0].status, QuestionStatus::Pending);
+    assert_eq!(questions[0].options.len(), 2);
+    assert!(questions[0].turn_id.is_some());
+
+    let answered = host
+        .answer_question(
+            &scope,
+            question_id,
+            QuestionAnswer {
+                option_id: Some("kyoto".to_owned()),
+                text: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(answered.status, QuestionStatus::Answered);
+    assert!(answered.answer.is_some());
+
+    run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Continue.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let second_turn = requests.requests();
+    assert_eq!(second_turn.len(), 3);
+    let delivered = &second_turn[2].messages[0].text;
+    assert!(delivered.contains("Where in Japan?"));
+    assert!(delivered.contains("Kyoto"));
+    assert!(!second_turn[1].messages[0].text.contains("Where in Japan?"));
+
+    run_turn_for(&host, &scope, TurnInput::UserMessage("Again.".to_owned()))
+        .await
+        .unwrap();
+    let third_turn = requests.requests();
+    assert_eq!(third_turn.len(), 4);
+    assert!(!third_turn[3].messages[0].text.contains("Where in Japan?"));
+    assert!(!third_turn[3].messages[0].text.contains("Kyoto"));
+    let consumed = host.questions(&scope, true).await.unwrap();
+    assert!(consumed[0].consumed_at.is_some());
+}
+
+#[tokio::test]
+async fn question_answers_stay_in_origin_session_and_survive_restart() {
+    let directory = TempDirectory::new("question-restart");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let scope_a = scope_with(411);
+    let scope_b = scope_with(412);
+    let question_id;
+    {
+        let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+        config.workspace_root = Some(workspace.clone());
+        let provider = ScriptedProvider::scripted(vec![
+            Ok(tool_response(ask_question_call("call_q1", "Pick a city?"))),
+            Ok(text_response("Choose.")),
+            Ok(tool_response(ask_question_call(
+                "call_q2",
+                "Pending after restart?",
+            ))),
+            Ok(text_response("Still choose.")),
+        ]);
+        let host = open_host(config, provider, &clock);
+        run_turn_for(&host, &scope_a, TurnInput::UserMessage("Plan.".to_owned()))
+            .await
+            .unwrap();
+        // 第二个问题保持 pending，用于验证重启后仍可见。
+        run_turn_for(
+            &host,
+            &scope_a,
+            TurnInput::UserMessage("Another question.".to_owned()),
+        )
+        .await
+        .unwrap();
+        let question = host
+            .questions(&scope_a, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|question| question.prompt == "Pick a city?")
+            .unwrap();
+        question_id = question.question_id;
+        host.answer_question(
+            &scope_a,
+            question_id,
+            QuestionAnswer {
+                option_id: Some("tokyo".to_owned()),
+                text: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(text_response("B response.")),
+        Ok(text_response("A response.")),
+        Ok(text_response("A again.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let persisted = host.questions(&scope_a, true).await.unwrap();
+    assert_eq!(persisted.len(), 2);
+    assert!(persisted
+        .iter()
+        .any(|question| question.status == QuestionStatus::Answered));
+    assert!(persisted
+        .iter()
+        .any(|question| question.status == QuestionStatus::Pending));
+
+    run_turn_for(&host, &scope_b, TurnInput::UserMessage("Other.".to_owned()))
+        .await
+        .unwrap();
+    assert!(!requests.requests()[0].messages[0]
+        .text
+        .contains("Pick a city?"));
+
+    run_turn_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("Continue.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(requests.requests()[1].messages[0]
+        .text
+        .contains("Pick a city?"));
+    assert!(requests.requests()[1].messages[0].text.contains("Tokyo"));
+
+    run_turn_for(&host, &scope_a, TurnInput::UserMessage("Again.".to_owned()))
+        .await
+        .unwrap();
+    assert!(!requests.requests()[2].messages[0]
+        .text
+        .contains("Pick a city?"));
+    assert!(host
+        .questions(&scope_a, true)
+        .await
+        .unwrap()
+        .iter()
+        .any(|question| question.prompt == "Pending after restart?"
+            && question.status == QuestionStatus::Pending));
+}
+
+#[tokio::test]
+async fn archiving_a_project_cancels_pending_questions() {
+    let directory = TempDirectory::new("question-archive");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let project_workspace = directory.path().join("trip");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&project_workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "call_archive_q",
+            "Archived question?",
+        ))),
+        Ok(text_response("Asked.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let project = create_project(&host, "Archive Trip", Some(project_workspace)).await;
+    let scope = scope_with(421);
+    host.assign_session(&scope, Some(project.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    run_turn_for(&host, &scope, TurnInput::UserMessage("Plan.".to_owned()))
+        .await
+        .unwrap();
+    let question = host.questions(&scope, true).await.unwrap().remove(0);
+
+    host.update_project(
+        project.project_id,
+        ProjectDraft {
+            name: project.name.clone(),
+            summary: project.summary.clone(),
+            aliases: project.aliases.clone(),
+            workspace_root: project.workspace_root.as_ref().map(PathBuf::from),
+            status: ProjectStatus::Archived,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        host.questions(&scope, true).await.unwrap()[0].status,
+        QuestionStatus::Cancelled
+    );
+    assert!(matches!(
+        host.answer_question(
+            &scope,
+            question.question_id,
+            QuestionAnswer {
+                option_id: Some("tokyo".to_owned()),
+                text: None,
+            }
+        )
+        .await,
+        Err(HostError::Question(
+            agent_core::question::QuestionStoreError::NotPending
+        ))
+    ));
 }

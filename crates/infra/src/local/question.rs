@@ -1,0 +1,506 @@
+use agent_core::conversation::ConversationScope;
+use agent_core::identity::{AgentDid, ConversationId, ProjectId, QuestionId, TaskId};
+use agent_core::question::{
+    QuestionAnswer, QuestionKind, QuestionOption, QuestionSource, QuestionStatus, QuestionStore,
+    QuestionStoreError, UserQuestion,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use uuid::Uuid;
+
+use super::SqliteAgentStore;
+
+const QUESTION_COLUMNS: &str = "agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at";
+
+#[async_trait]
+impl QuestionStore for SqliteAgentStore {
+    async fn create_question(
+        &self,
+        question: UserQuestion,
+    ) -> Result<UserQuestion, QuestionStoreError> {
+        question.validate()?;
+        let question = question.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            insert_question(&tx, &question)?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(question)
+        })
+        .await
+    }
+
+    async fn get_question(
+        &self,
+        agent_did: &AgentDid,
+        question_id: QuestionId,
+    ) -> Result<UserQuestion, QuestionStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            get_question_in(connection, &agent_did, question_id)
+        })
+        .await
+    }
+
+    async fn list_questions(
+        &self,
+        scope: &ConversationScope,
+        include_resolved: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<UserQuestion>, QuestionStoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            expire_questions_in(&tx, &scope.agent_did, now)?;
+            let sql = if include_resolved {
+                "SELECT agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at
+                 FROM user_questions
+                 WHERE agent_did = ?1 AND conversation_id = ?2
+                 ORDER BY created_at, seq
+                 LIMIT 100"
+            } else {
+                "SELECT agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at
+                 FROM user_questions
+                 WHERE agent_did = ?1 AND conversation_id = ?2 AND status = 'pending'
+                 ORDER BY created_at, seq
+                 LIMIT 100"
+            };
+            let mut statement = tx.prepare(sql).map_err(|_| unavailable())?;
+            let rows = statement
+                .query_map(
+                    params![
+                        scope.agent_did.as_str(),
+                        Uuid::from(scope.conversation_id).to_string()
+                    ],
+                    read_question,
+                )
+                .map_err(|_| unavailable())?;
+            let questions = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| unavailable())?;
+            drop(statement);
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(questions)
+        })
+        .await
+    }
+
+    async fn answer_question(
+        &self,
+        agent_did: &AgentDid,
+        question_id: QuestionId,
+        answer: QuestionAnswer,
+        now: DateTime<Utc>,
+    ) -> Result<UserQuestion, QuestionStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            let question = get_question_in(&tx, &agent_did, question_id)?;
+            if question.status != QuestionStatus::Pending {
+                return Err(QuestionStoreError::NotPending);
+            }
+            if question.is_expired(now) {
+                let mut expired = question;
+                expired.status = QuestionStatus::Expired;
+                expired.updated_at = now;
+                update_question(&tx, &expired)?;
+                tx.commit().map_err(|_| unavailable())?;
+                return Err(QuestionStoreError::Expired);
+            }
+            let answer = normalize_answer(answer);
+            question.validate_answer(&answer)?;
+            let mut answered = question;
+            answered.status = QuestionStatus::Answered;
+            answered.answer = Some(answer);
+            answered.updated_at = now;
+            answered.answered_at = Some(now);
+            update_question(&tx, &answered)?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(answered)
+        })
+        .await
+    }
+
+    async fn decline_question(
+        &self,
+        agent_did: &AgentDid,
+        question_id: QuestionId,
+        now: DateTime<Utc>,
+    ) -> Result<UserQuestion, QuestionStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            let mut question = get_question_in(&tx, &agent_did, question_id)?;
+            if question.status != QuestionStatus::Pending {
+                return Err(QuestionStoreError::NotPending);
+            }
+            if question.is_expired(now) {
+                question.status = QuestionStatus::Expired;
+                question.updated_at = now;
+                update_question(&tx, &question)?;
+                tx.commit().map_err(|_| unavailable())?;
+                return Err(QuestionStoreError::Expired);
+            }
+            question.status = QuestionStatus::Declined;
+            question.updated_at = now;
+            update_question(&tx, &question)?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(question)
+        })
+        .await
+    }
+
+    async fn cancel_question(
+        &self,
+        agent_did: &AgentDid,
+        question_id: QuestionId,
+        now: DateTime<Utc>,
+    ) -> Result<UserQuestion, QuestionStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            let mut question = get_question_in(&tx, &agent_did, question_id)?;
+            let cancellable = question.status == QuestionStatus::Pending
+                || (question.status == QuestionStatus::Answered && question.consumed_at.is_none());
+            if !cancellable {
+                return Err(QuestionStoreError::NotPending);
+            }
+            question.status = QuestionStatus::Cancelled;
+            question.updated_at = now;
+            update_question(&tx, &question)?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(question)
+        })
+        .await
+    }
+
+    async fn expire_questions(
+        &self,
+        agent_did: &AgentDid,
+        now: DateTime<Utc>,
+    ) -> Result<usize, QuestionStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            let count = expire_questions_in(&tx, &agent_did, now)?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(count)
+        })
+        .await
+    }
+
+    async fn cancel_questions_for_scope(
+        &self,
+        scope: &ConversationScope,
+        now: DateTime<Utc>,
+    ) -> Result<usize, QuestionStoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            let changed = tx
+                .execute(
+                    "UPDATE user_questions
+                     SET status = 'cancelled', updated_at = ?1
+                     WHERE agent_did = ?2 AND conversation_id = ?3
+                       AND status IN ('pending', 'answered') AND consumed_at IS NULL",
+                    params![
+                        now.to_rfc3339(),
+                        scope.agent_did.as_str(),
+                        Uuid::from(scope.conversation_id).to_string()
+                    ],
+                )
+                .map_err(|_| unavailable())?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(changed)
+        })
+        .await
+    }
+
+    async fn cancel_questions_for_project(
+        &self,
+        agent_did: &AgentDid,
+        project_id: ProjectId,
+        now: DateTime<Utc>,
+    ) -> Result<usize, QuestionStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            let project = Uuid::from(project_id).to_string();
+            let changed = tx
+                .execute(
+                    "UPDATE user_questions
+                     SET status = 'cancelled', updated_at = ?1
+                     WHERE agent_did = ?2
+                       AND status IN ('pending', 'answered') AND consumed_at IS NULL
+                       AND (
+                           project_id = ?3 OR conversation_id IN (
+                               SELECT conversation_id FROM conversations
+                               WHERE agent_did = ?2 AND project_id = ?3
+                           )
+                       )",
+                    params![now.to_rfc3339(), agent_did.as_str(), project],
+                )
+                .map_err(|_| unavailable())?;
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(changed)
+        })
+        .await
+    }
+
+    async fn consume_answered_questions(
+        &self,
+        scope: &ConversationScope,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<UserQuestion>, QuestionStoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| unavailable())?;
+            expire_questions_in(&tx, &scope.agent_did, now)?;
+            let mut statement = tx
+                .prepare(
+                    "SELECT agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at
+                     FROM user_questions
+                     WHERE agent_did = ?1 AND conversation_id = ?2
+                       AND status = 'answered' AND consumed_at IS NULL
+                     ORDER BY created_at, seq",
+                )
+                .map_err(|_| unavailable())?;
+            let rows = statement
+                .query_map(
+                    params![
+                        scope.agent_did.as_str(),
+                        Uuid::from(scope.conversation_id).to_string()
+                    ],
+                    read_question,
+                )
+                .map_err(|_| unavailable())?;
+            let mut questions = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| unavailable())?;
+            drop(statement);
+            for question in &mut questions {
+                question.consumed_at = Some(now);
+                question.updated_at = now;
+                update_question(&tx, question)?;
+            }
+            tx.commit().map_err(|_| unavailable())?;
+            Ok(questions)
+        })
+        .await
+    }
+}
+
+fn normalize_answer(mut answer: QuestionAnswer) -> QuestionAnswer {
+    answer.option_id = answer
+        .option_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    answer.text = answer
+        .text
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    answer
+}
+
+fn insert_question(
+    connection: &Connection,
+    question: &UserQuestion,
+) -> Result<(), QuestionStoreError> {
+    let options =
+        serde_json::to_string(&question.options).map_err(|_| QuestionStoreError::InvalidInput)?;
+    let answer = question
+        .answer
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| QuestionStoreError::InvalidInput)?;
+    connection
+        .execute(
+            "INSERT INTO user_questions
+                 (agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                question.agent_did.as_str(),
+                Uuid::from(question.question_id).to_string(),
+                question.project_id.map(|id| Uuid::from(id).to_string()),
+                Uuid::from(question.conversation_id).to_string(),
+                question.turn_id.map(|id| Uuid::from(id).to_string()),
+                question.source.as_str(),
+                question.kind.as_str(),
+                question.prompt,
+                options,
+                i64::from(question.allow_free_text),
+                i64::from(question.blocking),
+                question.status.as_str(),
+                answer,
+                question.created_at.to_rfc3339(),
+                question.updated_at.to_rfc3339(),
+                question.answered_at.map(|time| time.to_rfc3339()),
+                question.expires_at.map(|time| time.to_rfc3339()),
+                question.consumed_at.map(|time| time.to_rfc3339()),
+            ],
+        )
+        .map_err(|_| QuestionStoreError::Unavailable)?;
+    Ok(())
+}
+
+fn update_question(
+    connection: &Connection,
+    question: &UserQuestion,
+) -> Result<(), QuestionStoreError> {
+    let answer = question
+        .answer
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| QuestionStoreError::InvalidInput)?;
+    let changed = connection
+        .execute(
+            "UPDATE user_questions
+             SET status = ?3, answer = ?4, updated_at = ?5, answered_at = ?6, consumed_at = ?7
+             WHERE agent_did = ?1 AND question_id = ?2",
+            params![
+                question.agent_did.as_str(),
+                Uuid::from(question.question_id).to_string(),
+                question.status.as_str(),
+                answer,
+                question.updated_at.to_rfc3339(),
+                question.answered_at.map(|time| time.to_rfc3339()),
+                question.consumed_at.map(|time| time.to_rfc3339()),
+            ],
+        )
+        .map_err(|_| QuestionStoreError::Unavailable)?;
+    if changed == 0 {
+        return Err(QuestionStoreError::NotFound);
+    }
+    Ok(())
+}
+
+fn expire_questions_in(
+    connection: &Connection,
+    agent_did: &AgentDid,
+    now: DateTime<Utc>,
+) -> Result<usize, QuestionStoreError> {
+    connection
+        .execute(
+            "UPDATE user_questions
+             SET status = 'expired', updated_at = ?1
+             WHERE agent_did = ?2 AND status = 'pending'
+               AND expires_at IS NOT NULL AND expires_at <= ?1",
+            params![now.to_rfc3339(), agent_did.as_str()],
+        )
+        .map_err(|_| QuestionStoreError::Unavailable)
+}
+
+fn get_question_in(
+    connection: &Connection,
+    agent_did: &AgentDid,
+    question_id: QuestionId,
+) -> Result<UserQuestion, QuestionStoreError> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {QUESTION_COLUMNS} FROM user_questions WHERE agent_did = ?1 AND question_id = ?2"
+            ),
+            params![agent_did.as_str(), Uuid::from(question_id).to_string()],
+            read_question,
+        )
+        .optional()
+        .map_err(|_| QuestionStoreError::Unavailable)?
+        .ok_or(QuestionStoreError::NotFound)
+}
+
+fn read_question(row: &Row<'_>) -> rusqlite::Result<UserQuestion> {
+    let agent: String = row.get(0)?;
+    let question_id: String = row.get(1)?;
+    let project_id: Option<String> = row.get(2)?;
+    let conversation_id: String = row.get(3)?;
+    let turn_id: Option<String> = row.get(4)?;
+    let source: String = row.get(5)?;
+    let kind: String = row.get(6)?;
+    let options: String = row.get(8)?;
+    let status: String = row.get(11)?;
+    let answer: Option<String> = row.get(12)?;
+    let created_at: String = row.get(13)?;
+    let updated_at: String = row.get(14)?;
+    let answered_at: Option<String> = row.get(15)?;
+    let expires_at: Option<String> = row.get(16)?;
+    let consumed_at: Option<String> = row.get(17)?;
+    Ok(UserQuestion {
+        agent_did: AgentDid::try_from(agent).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        question_id: parse_uuid::<QuestionId>(&question_id)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        project_id: project_id
+            .map(|value| parse_uuid::<ProjectId>(&value))
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        conversation_id: parse_uuid::<ConversationId>(&conversation_id)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        turn_id: turn_id
+            .map(|value| parse_uuid::<TaskId>(&value))
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        source: QuestionSource::parse(&source).ok_or(rusqlite::Error::InvalidQuery)?,
+        kind: QuestionKind::parse(&kind).ok_or(rusqlite::Error::InvalidQuery)?,
+        prompt: row.get(7)?,
+        options: serde_json::from_str::<Vec<QuestionOption>>(&options)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        allow_free_text: row.get::<_, i64>(9)? != 0,
+        blocking: row.get::<_, i64>(10)? != 0,
+        status: QuestionStatus::parse(&status).ok_or(rusqlite::Error::InvalidQuery)?,
+        answer: answer
+            .map(|value| {
+                serde_json::from_str::<QuestionAnswer>(&value)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)
+            })
+            .transpose()?,
+        created_at: parse_time(&created_at).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        updated_at: parse_time(&updated_at).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        answered_at: answered_at
+            .map(|value| parse_time(&value))
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        expires_at: expires_at
+            .map(|value| parse_time(&value))
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        consumed_at: consumed_at
+            .map(|value| parse_time(&value))
+            .transpose()
+            .map_err(|_| rusqlite::Error::InvalidQuery)?,
+    })
+}
+
+fn parse_time(value: &str) -> Result<DateTime<Utc>, QuestionStoreError> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|_| QuestionStoreError::Unavailable)
+}
+
+fn parse_uuid<T: From<Uuid>>(value: &str) -> Result<T, QuestionStoreError> {
+    Uuid::parse_str(value)
+        .map(T::from)
+        .map_err(|_| QuestionStoreError::Unavailable)
+}
+
+fn unavailable() -> QuestionStoreError {
+    QuestionStoreError::Unavailable
+}

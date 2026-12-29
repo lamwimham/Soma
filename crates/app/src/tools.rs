@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use agent_core::conversation::{ConversationScope, ToolOutcome};
-use agent_core::identity::AgentDid;
+use agent_core::identity::{AgentDid, TaskId};
 use agent_core::memory::{MemoryMatch, MemoryQuery, MemoryStore};
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
@@ -402,6 +402,7 @@ pub struct ToolContext<'a> {
     pub skills: &'a dyn SkillSource,
     pub agent_did: &'a AgentDid,
     pub scope: &'a ConversationScope,
+    pub task_id: TaskId,
     pub max_skill_bytes: usize,
 }
 
