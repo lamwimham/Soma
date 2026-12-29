@@ -25,9 +25,12 @@
   the host builds the action from those facts instead of matching tool names. Tools without a
   declared identity fail closed.
 - Built-in `memory_search` and `load_skill` are registered through the same API as external
-  executors, so the loop has one dispatch path. When `HostConfig.workspace_root` is set, the
-  macOS desktop host registers `write_file` with action `workspace.write` and `run_script` with
-  action `workspace.script`; both are side-effecting and confined to the workspace root.
+  executors, so the loop has one dispatch path. `ToolContext` carries the target
+  `ConversationScope`; when `HostConfig.workspace_root` is set, the desktop host registers
+  `write_file` with action `workspace.write` and macOS `run_script` with action
+  `workspace.script`. Both are side-effecting and resolve the Session/Project workspace at
+  execution: Project Sessions use their validated Project root and Inbox Sessions use the
+  configured default root. Missing Project roots fail with `workspace_unavailable`.
 
 ## Current integration
 
@@ -56,10 +59,11 @@ denied-no-dispatch case.
 When `HostConfig.workspace_root` is set on macOS, `agent-host` registers `run_script` as a
 side-effecting tool with the L2 action `workspace.script` and resource `workspace/script`.
 `Read Only` rejects it; `Workspace Write` invokes the interpreter through the macOS Seatbelt
-profile; `Full Access` invokes it directly. The tool rejects absolute paths, traversal, symlinks,
-unknown extensions, and unbounded arguments. It returns the exit code and bounded stdout/stderr,
-and has a scrubbed environment plus process-group cleanup. See
-[script execution](script-execution.md).
+profile anchored at the target Session/Project root; `Full Access` invokes it directly except
+for Worker Sessions, which still force **Workspace Write** confinement. The tool rejects
+absolute paths, traversal, symlinks, unknown extensions, and unbounded arguments. It returns the
+exit code and bounded stdout/stderr, and has a scrubbed environment plus process-group cleanup.
+See [script execution](script-execution.md).
 
 ## Remaining #37 work
 

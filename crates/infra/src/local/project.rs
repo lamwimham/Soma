@@ -19,20 +19,7 @@ impl ProjectStore for SqliteAgentStore {
     async fn list_projects(&self, agent_did: &AgentDid) -> Result<Vec<Project>, ProjectStoreError> {
         let agent_did = agent_did.clone();
         self.run(unavailable, move |connection| {
-            let mut statement = connection
-                .prepare_cached(
-                    "SELECT agent_did, project_id, name, aliases, summary, workspace_root, status,
-                            created_at, updated_at
-                     FROM projects
-                     WHERE agent_did = ?1
-                     ORDER BY updated_at DESC, project_id",
-                )
-                .map_err(|_| unavailable())?;
-            let rows = statement
-                .query_map(params![agent_did.as_str()], read_project)
-                .map_err(|_| unavailable())?;
-            rows.collect::<Result<Vec<_>, _>>()
-                .map_err(|_| unavailable())
+            list_projects_in(connection, &agent_did)
         })
         .await
     }
@@ -253,6 +240,24 @@ impl ProjectStore for SqliteAgentStore {
 }
 
 impl SqliteAgentStore {
+    /// 同步读取项目列表：宿主启动阶段在异步运行时之外校验工作区根。
+    pub fn list_projects_blocking(
+        &self,
+        agent_did: &AgentDid,
+    ) -> Result<Vec<Project>, ProjectStoreError> {
+        let connection = self.connection.lock().map_err(|_| unavailable())?;
+        list_projects_in(&connection, agent_did)
+    }
+
+    /// 同步读取默认项目：宿主启动阶段用于排除当前默认项目的重叠校验。
+    pub fn default_project_blocking(
+        &self,
+        agent_did: &AgentDid,
+    ) -> Result<Option<Project>, ProjectStoreError> {
+        let connection = self.connection.lock().map_err(|_| unavailable())?;
+        default_project(&connection, agent_did)
+    }
+
     /// 同步版本：宿主启动时在异步运行时之外确保默认项目存在并绑定工作区。
     pub fn ensure_default_project_blocking(
         &self,
@@ -263,6 +268,26 @@ impl SqliteAgentStore {
         let mut connection = self.connection.lock().map_err(|_| unavailable())?;
         ensure_default_project_in(&mut connection, agent_did, workspace_root, now)
     }
+}
+
+fn list_projects_in(
+    connection: &Connection,
+    agent_did: &AgentDid,
+) -> Result<Vec<Project>, ProjectStoreError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT agent_did, project_id, name, aliases, summary, workspace_root, status,
+                    created_at, updated_at
+             FROM projects
+             WHERE agent_did = ?1
+             ORDER BY updated_at DESC, project_id",
+        )
+        .map_err(|_| unavailable())?;
+    let rows = statement
+        .query_map(params![agent_did.as_str()], read_project)
+        .map_err(|_| unavailable())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|_| unavailable())
 }
 
 fn ensure_default_project_in(

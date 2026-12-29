@@ -363,6 +363,7 @@ const UI_KEYS: &[&str] = &[
     "a11y.workbench_split",
     "a11y.workbench_panes",
     "error.workspace_invalid_path",
+    "error.workspace_overlap",
     "error.workspace_not_found",
     "error.workspace_too_large",
     "error.workspace_unavailable",
@@ -755,6 +756,10 @@ pub async fn set_workspace_root(
                 message: state
                     .translator
                     .translate("error.workspace_invalid_path", &[]),
+            },
+            HostError::Workspace(agent_host::WorkspaceError::Overlap) => UiError {
+                code: "workspace_overlap".to_owned(),
+                message: state.translator.translate("error.workspace_overlap", &[]),
             },
             HostError::Workspace(agent_host::WorkspaceError::NotFound) => UiError {
                 code: "workspace_not_found".to_owned(),
@@ -2099,6 +2104,9 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         HostError::Mcp(_) => ("mcp_error", "ui.mcp.error"),
         HostError::Workspace(agent_host::WorkspaceError::InvalidPath) => {
             ("workspace_invalid_path", "error.workspace_invalid_path")
+        }
+        HostError::Workspace(agent_host::WorkspaceError::Overlap) => {
+            ("workspace_overlap", "error.workspace_overlap")
         }
         HostError::Workspace(agent_host::WorkspaceError::NotFound) => {
             ("workspace_not_found", "error.workspace_not_found")

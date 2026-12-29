@@ -44,12 +44,17 @@ use agent_core::conversation::{
     ConversationStoreError, DispatchJournal, DispatchRecord, Execution, ToolOutcome, TurnInput,
 };
 use agent_core::credentials::{CredentialError, CredentialProxy, CredentialReference};
-use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
+use agent_core::identity::{
+    AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, TaskId, UserId,
+};
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
 };
 use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
-use agent_core::project::ProjectStoreError;
+use agent_core::project::{
+    Project, ProjectStatus, ProjectStore, ProjectStoreError, SessionAssignment, SessionFilter,
+    SessionRole, SessionSummary,
+};
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
 use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
@@ -142,6 +147,16 @@ pub struct McpSetup {
 }
 
 /// 宿主的本地配置。每个数据库使用独立文件；技能根由宿主显式给出。
+/// 创建或更新 Project 时的宿主输入；工作区目录省略时分配宿主管理的唯一子目录。
+#[derive(Debug, Clone)]
+pub struct ProjectDraft {
+    pub name: String,
+    pub summary: String,
+    pub aliases: Vec<String>,
+    pub workspace_root: Option<PathBuf>,
+    pub status: ProjectStatus,
+}
+
 pub struct HostConfig {
     pub agent_did: AgentDid,
     pub owner: UserId,
@@ -255,6 +270,7 @@ pub struct DesktopHost {
     clock: Clock,
     approver: Arc<dyn ActionApprover>,
     tools: Mutex<ToolRegistry>,
+    workspace: workspace::WorkspaceResolver,
     wasm_plugins: HashMap<String, WasmPluginPolicy>,
     mcp: Arc<McpManager>,
     /// 已注册 MCP 工具名到策略 destination 的映射；目录同步时整体替换。
@@ -278,15 +294,30 @@ impl DesktopHost {
         if policy.revision().is_none() {
             return Err(HostError::PolicyUnavailable);
         }
+        let default_root = match &config.workspace_root {
+            Some(root) => Some(workspace::canonical_root(root)?),
+            None => None,
+        };
         let store = SqliteAgentStore::open(&config.conversation_database)?;
         // 单进程桌面宿主：启动时回收上一进程遗留的 running 执行，避免永久阻塞重试。
         let recovery_clock = clock();
         let now = recovery_clock.ok_or(HostError::InvalidConfig)?;
         store.recover_interrupted_blocking(now)?;
-        let default_workspace = config
-            .workspace_root
+        if let Some(root) = &default_root {
+            let projects = store.list_projects_blocking(&config.agent_did)?;
+            let default_id = store
+                .default_project_blocking(&config.agent_did)?
+                .map(|project| project.project_id);
+            workspace::validate_no_overlap(root, &projects, default_id)?;
+        }
+        let default_workspace = default_root
             .as_ref()
-            .map(|path| path.to_string_lossy().into_owned());
+            .map(|root| {
+                root.to_str()
+                    .map(str::to_owned)
+                    .ok_or(WorkspaceError::InvalidPath)
+            })
+            .transpose()?;
         store.ensure_default_project_blocking(
             &config.agent_did,
             default_workspace.as_deref(),
@@ -339,13 +370,12 @@ impl DesktopHost {
                 ))
             }
         };
+        let workspace_resolver =
+            workspace::WorkspaceResolver::new(store.clone(), default_root.clone());
         let mut tools = ToolRegistry::builtin(&config.loop_config);
-        if let Some(root) = &config.workspace_root {
-            let root = workspace::canonical_root(root)?;
-            #[cfg(target_os = "macos")]
-            let script_root = root.clone();
+        if default_root.is_some() {
             let executor: Arc<dyn ToolExecutor> = Arc::new(workspace::WorkspaceFileExecutor::new(
-                root,
+                workspace_resolver.clone(),
                 config.permission_mode.clone(),
             ));
             let action = ActionId::try_from(workspace::WRITE_FILE_ACTION.to_owned())
@@ -370,7 +400,7 @@ impl DesktopHost {
                         scripts::RUN_SCRIPT_RESOURCE.to_owned(),
                         ToolEffect::SideEffecting,
                         Arc::new(scripts::ScriptExecutor::new(
-                            script_root,
+                            workspace_resolver.clone(),
                             config.permission_mode.clone(),
                             config.loop_config.max_tool_output_bytes,
                         )),
@@ -431,6 +461,7 @@ impl DesktopHost {
             clock,
             approver,
             tools: Mutex::new(tools),
+            workspace: workspace_resolver,
             wasm_plugins,
             mcp,
             mcp_tools: Mutex::new(HashMap::new()),
@@ -971,6 +1002,164 @@ impl DesktopHost {
         Ok(workspace::read_file(&root, relative)?)
     }
 
+    /// 按 Session 的 Project 归属只读列出工作区目录。
+    pub async fn workspace_list_for(
+        &self,
+        scope: &ConversationScope,
+        relative: Option<&str>,
+    ) -> Result<Vec<WorkspaceEntry>, HostError> {
+        let root = self.scoped_workspace_root(scope).await?;
+        Ok(workspace::list_entries(&root, relative)?)
+    }
+
+    /// 按 Session 的 Project 归属解析工作区内的普通文件。
+    pub async fn workspace_resolve_file_for(
+        &self,
+        scope: &ConversationScope,
+        relative: &str,
+    ) -> Result<PathBuf, HostError> {
+        let root = self.scoped_workspace_root(scope).await?;
+        Ok(workspace::resolve_file(&root, relative)?)
+    }
+
+    /// 按 Session 的 Project 归属只读读取工作区内的文本文件。
+    pub async fn workspace_read_for(
+        &self,
+        scope: &ConversationScope,
+        relative: &str,
+    ) -> Result<WorkspaceFile, HostError> {
+        let root = self.scoped_workspace_root(scope).await?;
+        Ok(workspace::read_file(&root, relative)?)
+    }
+
+    async fn scoped_workspace_root(&self, scope: &ConversationScope) -> Result<PathBuf, HostError> {
+        self.ensure_agent(scope)?;
+        Ok(self.workspace.resolve_root(scope).await?)
+    }
+
+    fn ensure_agent(&self, scope: &ConversationScope) -> Result<(), HostError> {
+        if scope.agent_did != self.config.agent_did {
+            return Err(HostError::Denied);
+        }
+        Ok(())
+    }
+
+    pub async fn projects(&self) -> Result<Vec<Project>, HostError> {
+        Ok(self.store.list_projects(&self.config.agent_did).await?)
+    }
+
+    pub async fn project(&self, project_id: ProjectId) -> Result<Project, HostError> {
+        Ok(self
+            .store
+            .get_project(&self.config.agent_did, project_id)
+            .await?)
+    }
+
+    pub async fn create_project(&self, draft: ProjectDraft) -> Result<Project, HostError> {
+        let now = self.now()?;
+        let mut project = Project::new(
+            self.config.agent_did.clone(),
+            draft.name,
+            Some(draft.summary.as_str()),
+            draft.aliases,
+            None,
+            draft.status,
+            now,
+        )?;
+        let root = match draft.workspace_root.as_deref() {
+            Some(path) => workspace::validate_existing_root(path)?,
+            None => workspace::managed_project_root(
+                &self.config.conversation_database,
+                project.project_id,
+            )?,
+        };
+        let projects = self.store.list_projects(&self.config.agent_did).await?;
+        workspace::validate_no_overlap(&root, &projects, None)?;
+        project.workspace_root = Some(root.to_str().ok_or(WorkspaceError::InvalidPath)?.to_owned());
+        project.validate()?;
+        Ok(self.store.create_project(project).await?)
+    }
+
+    pub async fn update_project(
+        &self,
+        project_id: ProjectId,
+        draft: ProjectDraft,
+    ) -> Result<Project, HostError> {
+        let now = self.now()?;
+        let existing = self
+            .store
+            .get_project(&self.config.agent_did, project_id)
+            .await?;
+        let mut project = Project {
+            project_id: existing.project_id,
+            agent_did: existing.agent_did,
+            name: draft.name.trim().to_owned(),
+            aliases: draft
+                .aliases
+                .into_iter()
+                .map(|alias| alias.trim().to_owned())
+                .collect(),
+            summary: draft.summary.trim().to_owned(),
+            workspace_root: existing.workspace_root.clone(),
+            status: draft.status,
+            created_at: existing.created_at,
+            updated_at: now,
+        };
+        let root = match draft.workspace_root.as_deref() {
+            Some(path) => Some(workspace::validate_existing_root(path)?),
+            None if project.workspace_root.is_none() => Some(workspace::managed_project_root(
+                &self.config.conversation_database,
+                project_id,
+            )?),
+            None => None,
+        };
+        if let Some(root) = root {
+            let projects = self.store.list_projects(&self.config.agent_did).await?;
+            workspace::validate_no_overlap(&root, &projects, Some(project_id))?;
+            project.workspace_root =
+                Some(root.to_str().ok_or(WorkspaceError::InvalidPath)?.to_owned());
+        }
+        project.validate()?;
+        Ok(self.store.update_project(project).await?)
+    }
+
+    /// 删除项目记录并将其 Session 解绑到 Inbox；保留磁盘上的工作区文件。
+    pub async fn delete_project(&self, project_id: ProjectId) -> Result<(), HostError> {
+        Ok(self
+            .store
+            .delete_project(&self.config.agent_did, project_id)
+            .await?)
+    }
+
+    pub async fn assign_session(
+        &self,
+        scope: &ConversationScope,
+        project_id: Option<ProjectId>,
+        role: SessionRole,
+    ) -> Result<(), HostError> {
+        self.ensure_agent(scope)?;
+        let now = self.now()?;
+        Ok(self
+            .store
+            .assign_session(scope, project_id, role, now)
+            .await?)
+    }
+
+    pub async fn session_assignment(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Option<SessionAssignment>, HostError> {
+        self.ensure_agent(scope)?;
+        Ok(self.store.session_assignment(scope).await?)
+    }
+
+    pub async fn sessions(&self, filter: SessionFilter) -> Result<Vec<SessionSummary>, HostError> {
+        Ok(self
+            .store
+            .list_sessions(&self.config.agent_did, filter)
+            .await?)
+    }
+
     pub async fn history(
         &self,
         scope: &ConversationScope,
@@ -1102,16 +1291,25 @@ impl DesktopHost {
             return Err(TerminalError::PermissionDenied.into());
         }
         self.authorize_terminal_action(&action).await?;
-        let root = self
-            .config
-            .workspace_root
-            .clone()
-            .ok_or(TerminalError::Unavailable)?;
+        let workspace = self
+            .workspace
+            .resolve(scope)
+            .await
+            .map_err(|_| TerminalError::Unavailable)?;
+        let requested_mode = self.config.permission_mode.get();
+        // Worker 在 Full Access 下仍按 Workspace Write 沙箱启动终端。
+        let mode = if workspace.role == SessionRole::Worker
+            && requested_mode == agent_core::security::PermissionMode::FullAccess
+        {
+            agent_core::security::PermissionMode::WorkspaceWrite
+        } else {
+            requested_mode
+        };
         let result = self
             .terminals
             .lock()
             .map_err(|_| TerminalError::Unavailable)?
-            .open(scope, &root, self.config.permission_mode.get(), cols, rows);
+            .open(scope, &workspace.root, mode, cols, rows);
         match result {
             Ok(opened) => {
                 self.append_terminal_outcome(&action, "completed")?;

@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use agent_core::conversation::ToolOutcome;
+use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::AgentDid;
 use agent_core::memory::{MemoryMatch, MemoryQuery, MemoryStore};
 use agent_core::model::ModelToolDefinition;
@@ -37,6 +37,7 @@ pub const JOURNAL_UNAVAILABLE: &str = "journal_unavailable";
 pub const CANCELLED: &str = "cancelled";
 pub const NOT_EXECUTED: &str = "not_executed";
 pub const OUTPUT_TOO_LARGE: &str = "output_too_large";
+pub const WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
 pub const TOOL_FAILED: &str = "tool_failed";
 pub const SKILL_NOT_FOUND: &str = "skill_not_found";
 pub const SKILL_AMBIGUOUS: &str = "skill_ambiguous";
@@ -400,6 +401,7 @@ pub struct ToolContext<'a> {
     pub memory: &'a dyn MemoryStore,
     pub skills: &'a dyn SkillSource,
     pub agent_did: &'a AgentDid,
+    pub scope: &'a ConversationScope,
     pub max_skill_bytes: usize,
 }
 
