@@ -8,9 +8,10 @@ use agent_core::conversation::ConversationStoreError;
 mod attempts;
 mod conversation;
 mod memory;
+mod project;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 
 #[derive(Clone)]
 pub struct SqliteAgentStore {
@@ -50,7 +51,7 @@ impl SqliteAgentStore {
                     .map_err(conversation_unavailable)?;
             }
             (APPLICATION_ID, SCHEMA_VERSION) => (),
-            // v1 -> v4: additive dispatch journal, compaction checkpoints, and message blocks/timing.
+            // v1 -> v5: additive dispatch journal, compaction checkpoints, message blocks/timing, and projects.
             (APPLICATION_ID, 1) => {
                 tx.execute_batch(include_str!("schema.v2.sql"))
                     .map_err(conversation_unavailable)?;
@@ -58,21 +59,34 @@ impl SqliteAgentStore {
                     .map_err(conversation_unavailable)?;
                 tx.execute_batch(include_str!("schema.v4.sql"))
                     .map_err(conversation_unavailable)?;
+                tx.execute_batch(include_str!("schema.v5.sql"))
+                    .map_err(conversation_unavailable)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(conversation_unavailable)?;
             }
-            // v2 -> v4: additive compaction checkpoints, message blocks, and timing.
+            // v2 -> v5: additive compaction checkpoints, message blocks, timing, and projects.
             (APPLICATION_ID, 2) => {
                 tx.execute_batch(include_str!("schema.v3.sql"))
                     .map_err(conversation_unavailable)?;
                 tx.execute_batch(include_str!("schema.v4.sql"))
                     .map_err(conversation_unavailable)?;
+                tx.execute_batch(include_str!("schema.v5.sql"))
+                    .map_err(conversation_unavailable)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(conversation_unavailable)?;
             }
-            // v3 -> v4: additive ordered message blocks and tool durations.
+            // v3 -> v5: additive ordered message blocks, tool durations, and projects.
             (APPLICATION_ID, 3) => {
                 tx.execute_batch(include_str!("schema.v4.sql"))
+                    .map_err(conversation_unavailable)?;
+                tx.execute_batch(include_str!("schema.v5.sql"))
+                    .map_err(conversation_unavailable)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                    .map_err(conversation_unavailable)?;
+            }
+            // v4 -> v5: additive projects and Session assignment with legacy default project migration.
+            (APPLICATION_ID, 4) => {
+                tx.execute_batch(include_str!("schema.v5.sql"))
                     .map_err(conversation_unavailable)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(conversation_unavailable)?;

@@ -286,6 +286,10 @@ async fn migrates_a_v2_database_to_checkpoint_schema() {
         connection
             .execute_batch(
                 "DROP TABLE compaction_checkpoints;
+                 DROP TABLE projects;
+                 DROP INDEX conversations_by_project;
+                 ALTER TABLE conversations DROP COLUMN role;
+                 ALTER TABLE conversations DROP COLUMN project_id;
                  ALTER TABLE conversation_messages DROP COLUMN blocks;
                  ALTER TABLE tool_calls DROP COLUMN duration_ms;",
             )
@@ -308,7 +312,7 @@ async fn migrates_a_v2_database_to_checkpoint_schema() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let exists: i64 = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'compaction_checkpoints')",

@@ -153,6 +153,10 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
             .execute_batch(
                 "DROP TABLE tool_attempts;
                  DROP TABLE compaction_checkpoints;
+                 DROP TABLE projects;
+                 DROP INDEX conversations_by_project;
+                 ALTER TABLE conversations DROP COLUMN role;
+                 ALTER TABLE conversations DROP COLUMN project_id;
                  ALTER TABLE conversation_messages DROP COLUMN blocks;
                  ALTER TABLE tool_calls DROP COLUMN duration_ms;",
             )
@@ -166,5 +170,5 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }

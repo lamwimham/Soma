@@ -5,6 +5,7 @@ pub mod identity;
 pub mod mcp;
 pub mod memory;
 pub mod model;
+pub mod project;
 pub mod security;
 pub mod skill;
 pub mod task;
