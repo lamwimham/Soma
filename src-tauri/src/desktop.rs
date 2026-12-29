@@ -4,6 +4,7 @@
 //! 非秘密字段写入 `provider.json`；模型可用后才允许发送消息。开发回显 provider
 //! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -322,14 +323,11 @@ pub struct AppState {
     runtime: RwLock<DesktopRuntime>,
     pub translator: Translator,
     pub conversation: ConversationScope,
-    pub active: Mutex<Option<ActiveTurn>>,
+    /// 每个 Session 至多一个运行中的回合；不同 Session 可并发执行。
+    pub active: Mutex<HashMap<ConversationId, ActiveTurn>>,
 }
 
 impl AppState {
-    pub fn scope(&self) -> ConversationScope {
-        self.conversation.clone()
-    }
-
     pub fn host(&self) -> Arc<DesktopHost> {
         self.runtime
             .read()
@@ -455,7 +453,7 @@ impl AppState {
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if active.is_some() {
+        if !active.is_empty() {
             return Err(HostError::InvalidConfig);
         }
         Ok(())
@@ -788,7 +786,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 0x5f3a_0000_0000_0000_0000_0000_0000_0001,
             )),
         },
-        active: Mutex::new(None),
+        active: Mutex::new(HashMap::new()),
     });
     eprintln!("Soma desktop is ready (provider mode: {}).", provider.mode);
     Ok(())
