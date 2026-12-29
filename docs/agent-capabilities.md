@@ -50,7 +50,19 @@ explained plainly; raw error codes or diagnostics appear only when the user asks
 them for their own code. Technical terms, file names, commands, and sources remain available when
 required by the user's request or domain, named naturally. Concrete tool names, descriptions, and
 schemas stay only in the request's `tools` field and are never duplicated into the system prompt.
-[Agent application contracts](../crates/app/README.md)
+
+When tools are available, the tool-use policy also constrains the model's loop behavior: it
+follows a Reason → Act → Observe cycle using only structured tool calls (never text-encoded calls,
+JSON, or XML-like tags in message content), emits each tool-call batch atomically with valid JSON
+arguments limited to minimal control parameters, avoids repeating an identical successful call,
+and ends the turn with a non-empty natural-language final answer once no tool call is needed. When
+a critical user preference, missing fact, or option choice is required and a clarification/choice
+question tool is available, the model calls that tool before proceeding instead of guessing or
+only asking in plain text, waits for the answer, and keeps questions concise with bounded options
+and optional free text. If no such tool is available, it states what is missing rather than
+guessing. If a gap cannot be resolved with further tool calls, the model answers with the best
+response the available information supports and states what could not be confirmed. [Agent
+application contracts](../crates/app/README.md)
 
 ## Memory
 

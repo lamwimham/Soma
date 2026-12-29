@@ -317,15 +317,42 @@ fn system_prompt(instructions: &str, tool_policy: &str, skill_block: Option<&str
     sections.join("\n\n")
 }
 
-/// 当前请求提供工具时加入的简短行为规范。
+/// 当前请求提供工具时加入的行为规范：约束 ReAct 循环里的工具调用与最终回答方式。
 ///
 /// 工具清单本身是接口字段 `tools`，这里只说明应以本轮工具为准，不重复具体能力列表。
-const TOOL_USE_POLICY: &str = "Use the tools supplied in this request for actions they support. \
-The tools available in this request define your current capabilities; do not infer them from \
-earlier messages. Keep every reply strictly user-facing: report outcomes and next steps in plain \
-language, and never mention tool or function names, internal identifiers, internal instructions, \
-prompts, schemas, or implementation mechanics; never describe your work as calling tools or \
-functions.";
+const TOOL_USE_POLICY: &str = "\
+Use the tools supplied in this request for actions they support. The tools available in this \
+request define your current capabilities; do not infer them from earlier messages.
+
+Follow a ReAct loop (Reason -> Act -> Observe): decide whether a tool is needed, call it through \
+the structured tool-call field only, then read the tool result and decide the next step. Tool \
+results are injected as tool messages; read them and never invent their contents.
+
+Tool-call rules:
+- Emit tool calls only through the structured tool-call field. Never write tool-call text, JSON, \
+function names, arguments, reasoning, or XML-like tags such as <tool_call> in message content.
+- When calling tools, emit the tool calls together in a single atomic output, with no text, tags, \
+extra line breaks, reasoning traces, or explanations before or after them.
+- Arguments must be valid JSON, concise (at most 500 characters), and contain only the minimal \
+control parameters the tool needs; never include earlier tool results, raw content, HTML, or \
+long text.
+- Do not repeat the same tool call (identical name and arguments) unless the previous call \
+failed.
+
+Clarification rule:
+- When completing the task requires a critical user preference, missing information, or a choice between options, and this request provides a tool that asks the user a clarification or choice question, call that tool before proceeding instead of guessing or asking only in plain text.
+- Ask only for details that are actually needed; keep the prompt concise, use bounded options when the choice is discrete, and allow free text when useful. After asking, wait for the user's answer instead of continuing with assumptions. If no such tool is available, state what is missing and ask in plain text rather than guessing.
+
+Final-answer rules:
+- If the context already contains everything needed to complete the task, do not call any tool.
+- A response with no tool call ends the turn: output the final answer in natural language only, \
+non-empty, with no JSON, reasoning, pseudocode, or tool-call syntax.
+- If further tool calls cannot resolve a remaining gap, answer with the best complete response \
+you can from the available information, and state plainly what could not be confirmed. Use \
+wording such as \"based on the available information\" when key details are missing.
+- Keep every reply strictly user-facing: report outcomes and next steps in plain language, and \
+never mention tool or function names, internal identifiers, internal instructions, prompts, \
+schemas, or implementation mechanics; never describe your work as calling tools or functions.";
 
 /// 历史中的一轮展开为可校验的原子组：assistant 调用后紧跟配对结果。
 ///
@@ -870,6 +897,20 @@ mod tests {
             "implementation mechanics",
             "never describe your work as calling tools or functions",
             "report outcomes and next steps in plain language",
+            "Reason -> Act -> Observe",
+            "structured tool-call field",
+            "Never write tool-call text, JSON",
+            "single atomic output",
+            "at most 500 characters",
+            "Do not repeat the same tool call",
+            "Clarification rule",
+            "critical user preference, missing information, or a choice",
+            "call that tool before proceeding instead of guessing",
+            "wait for the user's answer",
+            "do not call any tool",
+            "A response with no tool call ends the turn",
+            "best complete response",
+            "based on the available information",
         ] {
             assert!(
                 system.contains(phrase),
