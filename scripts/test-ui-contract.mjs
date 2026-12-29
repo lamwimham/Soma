@@ -483,4 +483,14 @@ for (const marker of ["$('sendBtn').addEventListener('click'", "classList.toggle
 }
 assert.ok(read('crates/app/src/catalog.rs').includes('ui.conversation.status.thinking') && read('crates/app/src/catalog.rs').includes('ui.conversation.status.tool') && read('crates/app/src/catalog.rs').includes('ui.conversation.status.answering'), 'live phase labels must live in the catalog');
 
+// 17. Permission mode quick switch at the bottom-left of the composer.
+assert.ok(indexHtml.includes('id="composerPermissionMode"') && indexHtml.includes('class="composer-permission"'), 'composer must include the permission mode switch at its bottom-left');
+for (const marker of ['value="read_only"', 'value="workspace_write"', 'value="full_access"']) {
+  assert.ok(indexHtml.includes(marker), `composer permission switch must expose ${marker}`);
+}
+for (const marker of ["$('permissionMode').addEventListener('change', changePermissionMode)", "$('composerPermissionMode').addEventListener('change', changePermissionMode)", "for (const id of ['permissionMode', 'composerPermissionMode'])"]) {
+  assert.ok(app.includes(marker), `permission switches must stay synchronized: ${marker}`);
+}
+assert.ok(styleCss.includes('.composer-permission {') && styleCss.includes('margin-right: auto;'), 'composer permission switch must sit bottom-left with page-consistent styling');
+
 console.log('UI contract checks passed');

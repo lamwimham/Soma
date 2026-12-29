@@ -93,6 +93,14 @@
                   <input id="composerInput" type="text" placeholder="Message Soma…" data-i18n-placeholder="ui.chat.placeholder" aria-label="Message input" data-i18n-aria-label="a11y.message_input" disabled>
                 </div>
                 <div class="composer-row">
+                  <label class="composer-permission" title="Permissions" data-i18n-title="ui.permissions.label">
+                    <select id="composerPermissionMode" aria-label="Permission mode" data-i18n-aria-label="a11y.permission_mode">
+                      <option value="read_only" data-i18n="ui.permissions.read_only">Read Only</option>
+                      <option value="workspace_write" data-i18n="ui.permissions.workspace_write">Workspace Write</option>
+                      <option value="full_access" data-i18n="ui.permissions.full_access">Full Access</option>
+                    </select>
+                    <svg class="lucide lucide-chevron-down" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg>
+                  </label>
                   <button class="send-btn" id="sendBtn" type="button" aria-label="Send message" data-i18n-aria-label="a11y.send" disabled>
                     <svg class="lucide lucide-arrow-up send-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12 7-7 7 7" /> <path d="M12 19V5" /></svg>
                     <svg class="lucide lucide-square stop-icon" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>

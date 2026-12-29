@@ -385,7 +385,9 @@ Workbench Results tab described above.
   the draft is display-only and the committed turn replaces it. A new model round clears the
   previous round's draft, while tool results still appear only in the committed turn.
 - Sending is explicit: Enter/submit sends, the composer is disabled while a turn or MCP read is
-  active, and only one turn can be started from the UI at a time.
+  active, and only one turn can be started from the UI at a time. A compact permission-mode
+  switcher sits at the bottom-left of the composer and stays synchronized with Control Center →
+  Permissions & data.
 - While a turn runs, the composer send button switches to a stop control and the working row
   displays the live phase (`Thinking…`, `Running a tool…`, `Writing reply…`). Clicking stop changes
   it to "Stopping…", suppresses further `model-stream` deltas, and cancels the active turn; if the

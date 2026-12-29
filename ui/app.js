@@ -257,8 +257,10 @@ const state = {
   });
 
   function renderPermissionMode() {
-    const select = $('permissionMode');
-    if (select) select.value = state.permissionMode;
+    for (const id of ['permissionMode', 'composerPermissionMode']) {
+      const select = $(id);
+      if (select) select.value = state.permissionMode;
+    }
     guideRefreshers.forEach((refresh) => refresh());
   }
 
@@ -353,8 +355,10 @@ const state = {
       send.setAttribute('aria-label', aria);
       send.title = title;
     }
-    const permissions = $('permissionMode');
-    if (permissions) permissions.disabled = state.busy;
+    for (const id of ['permissionMode', 'composerPermissionMode']) {
+      const permissions = $(id);
+      if (permissions) permissions.disabled = state.busy;
+    }
     const modelSubmit = $('modelSubmit');
     if (modelSubmit) modelSubmit.disabled = state.busy;
     if ($('workspaceChip')) $('workspaceChip').disabled = state.busy;
@@ -4075,7 +4079,7 @@ const state = {
       });
     });
     $('modelForm').addEventListener('submit', updateModel);
-    $('permissionMode').addEventListener('change', async (event) => {
+    const changePermissionMode = async (event) => {
       const mode = event.target.value;
       if (mode === state.permissionMode) return;
       event.target.disabled = true;
@@ -4088,7 +4092,9 @@ const state = {
         renderPermissionMode();
         updateComposer();
       }
-    });
+    };
+    $('permissionMode').addEventListener('change', changePermissionMode);
+    $('composerPermissionMode').addEventListener('change', changePermissionMode);
     $('previewClose').addEventListener('click', closePreview);
     $('previewModal').addEventListener('click', (event) => {
       if (event.target === $('previewModal')) closePreview();
