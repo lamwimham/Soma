@@ -1,12 +1,14 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_app::agent::{Cancellation, TurnOutcome};
+use agent_app::agent::{AgentLoopError, Cancellation, TurnOutcome};
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
-use agent_core::conversation::{ConversationScope, ExecutionState, ExecutionStop, TurnInput};
+use agent_core::conversation::{
+    Admission, ConversationScope, ConversationStore, ExecutionState, ExecutionStop, TurnInput,
+};
 use agent_core::credentials::{
     CredentialError, CredentialProviderId, CredentialProxy, CredentialReference,
     CredentialResponse, CredentialScope,
@@ -33,6 +35,7 @@ use agent_host::{
     ProjectDraft, TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
 };
 use agent_infra::audit::SqliteAuditLog;
+use agent_infra::local::SqliteAgentStore;
 use agent_infra::mcp::{
     McpCatalogEvent, McpConnectionState, McpServerConfig, McpServerId, McpTransport,
     McpTransportConfig, McpTransportError, McpTransportFactory,
@@ -43,6 +46,7 @@ use chrono::TimeDelta;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 const POLICY: &str = r#"{
@@ -3203,4 +3207,221 @@ print(json.dumps(report))
     assert_eq!(report["read_secret"], false);
     assert_eq!(report["write_escape"], false);
     assert!(!escape.exists());
+}
+
+struct GateProvider {
+    started: mpsc::UnboundedSender<String>,
+    gates: Mutex<HashMap<String, Arc<Notify>>>,
+}
+
+impl GateProvider {
+    fn new(labels: &[&str]) -> (Arc<Self>, mpsc::UnboundedReceiver<String>) {
+        let (started, receiver) = mpsc::unbounded_channel();
+        let gates = labels
+            .iter()
+            .map(|label| ((*label).to_owned(), Arc::new(Notify::new())))
+            .collect();
+        (
+            Arc::new(Self {
+                started,
+                gates: Mutex::new(gates),
+            }),
+            receiver,
+        )
+    }
+
+    fn release(&self, label: &str) {
+        if let Some(gate) = self.gates.lock().unwrap().get(label) {
+            gate.notify_one();
+        }
+    }
+}
+
+#[async_trait]
+impl ModelProvider for GateProvider {
+    async fn generate(
+        &self,
+        _context: &ModelContext,
+        request: &ModelRequest,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        let label = request
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == ModelRole::User)
+            .map(|message| message.text.clone())
+            .unwrap_or_default();
+        let gate = self.gates.lock().unwrap().get(&label).cloned();
+        let Some(gate) = gate else {
+            return Ok(text_response(&format!("unexpected {label}")));
+        };
+        let _ = self.started.send(label.clone());
+        gate.notified().await;
+        Ok(text_response(&format!("done {label}")))
+    }
+
+    fn supports_tool_calls(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn sessions_run_concurrently_with_targeted_cancellation_and_single_active_guard() {
+    let directory = TempDirectory::new("session-runtime");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    let (provider, mut started) = GateProvider::new(&["slow A", "slow B"]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let beta = create_project(&host, "Beta", Some(project_b)).await;
+    let scope_a = scope_with(201);
+    let scope_b = scope_with(202);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    host.assign_session(&scope_b, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    let cancel_a = Cancellation::new();
+    let cancel_b = Cancellation::new();
+    let task_a = {
+        let host = Arc::clone(&host);
+        let scope = scope_a.clone();
+        let cancellation = cancel_a.clone();
+        tokio::spawn(async move {
+            host.run_turn(
+                &scope,
+                Uuid::now_v7(),
+                TurnInput::UserMessage("slow A".to_owned()),
+                &cancellation,
+            )
+            .await
+        })
+    };
+    let task_b = {
+        let host = Arc::clone(&host);
+        let scope = scope_b.clone();
+        let cancellation = cancel_b.clone();
+        tokio::spawn(async move {
+            host.run_turn(
+                &scope,
+                Uuid::now_v7(),
+                TurnInput::UserMessage("slow B".to_owned()),
+                &cancellation,
+            )
+            .await
+        })
+    };
+
+    let mut seen = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while seen.len() < 2 {
+            if let Some(label) = started.recv().await {
+                seen.push(label);
+            }
+        }
+    })
+    .await
+    .expect("both sessions should reach the model concurrently");
+    assert!(seen.iter().any(|label| label == "slow A"));
+    assert!(seen.iter().any(|label| label == "slow B"));
+
+    let duplicate = host
+        .run_turn(
+            &scope_a,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("duplicate".to_owned()),
+            &Cancellation::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        duplicate,
+        HostError::Loop(AgentLoopError::Store(
+            agent_core::conversation::ConversationStoreError::ActiveExecution
+        ))
+    ));
+
+    cancel_a.cancel();
+    let outcome_a = task_a.await.unwrap().unwrap();
+    assert_eq!(
+        outcome_a.execution.state,
+        ExecutionState::Stopped(ExecutionStop::Cancelled)
+    );
+
+    provider.release("slow B");
+    let outcome_b = task_b.await.unwrap().unwrap();
+    assert_eq!(outcome_b.execution.state, ExecutionState::Completed);
+    assert_eq!(outcome_b.reply.as_deref(), Some("done slow B"));
+
+    let history_a = host.history(&scope_a, None, 20).await.unwrap();
+    let history_b = host.history(&scope_b, None, 20).await.unwrap();
+    assert!(!format!("{history_a:?}").contains("done slow B"));
+    assert!(!format!("{history_b:?}").contains("slow A"));
+    assert!(format!("{history_b:?}").contains("done slow B"));
+}
+
+#[tokio::test]
+async fn startup_recovery_marks_running_executions_interrupted_once() {
+    let directory = TempDirectory::new("session-recovery");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let scope = scope_with(301);
+    let execution_id;
+    {
+        let store = SqliteAgentStore::open(&directory.path().join("conversation.sqlite")).unwrap();
+        let Admission::Started(execution) = store
+            .admit(
+                &scope,
+                Uuid::now_v7(),
+                TurnInput::UserMessage("pending".to_owned()),
+                clock.now().unwrap(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected started execution");
+        };
+        execution_id = execution.execution_id;
+    }
+    {
+        let host = open_host(
+            host_config(&directory, &agent, Vec::new(), &clock),
+            ScriptedProvider::scripted(Vec::new()),
+            &clock,
+        );
+        let latest = host.latest_execution(&scope).await.unwrap();
+        assert_eq!(latest.execution_id, execution_id);
+        assert_eq!(
+            latest.state,
+            ExecutionState::Stopped(ExecutionStop::Interrupted)
+        );
+    }
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        ScriptedProvider::scripted(Vec::new()),
+        &clock,
+    );
+    let latest = host.latest_execution(&scope).await.unwrap();
+    assert_eq!(
+        latest.state,
+        ExecutionState::Stopped(ExecutionStop::Interrupted)
+    );
 }

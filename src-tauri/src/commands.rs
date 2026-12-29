@@ -1,6 +1,6 @@
 //! Tauri IPC 命令：只做输入校验、用例调用与展示数据映射。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,11 +10,11 @@ use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
-    assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage,
+    assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage, ConversationScope,
     ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
     ToolCallRecord, ToolOutcome, TurnInput,
 };
-use agent_core::identity::ExecutionId;
+use agent_core::identity::{ConversationId, ExecutionId, ProjectId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
@@ -666,6 +666,9 @@ pub struct TurnStatsView {
 
 #[derive(Serialize)]
 pub struct TurnView {
+    pub request_id: String,
+    pub session_id: String,
+    pub project_id: Option<String>,
     pub status: String,
     pub reply: Option<String>,
     pub error: Option<UiError>,
@@ -913,10 +916,17 @@ pub fn list_open_with_applications(state: State<'_, AppState>) -> Vec<OpenWithAp
 
 /// 以系统默认应用打开工作区内的文件；用户发起，不接受 shell 拼接或任意参数。
 #[tauri::command]
-pub async fn open_workspace_file(state: State<'_, AppState>, path: String) -> Result<(), UiError> {
+pub async fn open_workspace_file(
+    state: State<'_, AppState>,
+    path: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<(), UiError> {
+    let session = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let target = state
         .host()
-        .workspace_resolve_file(path.trim())
+        .workspace_resolve_file_for(&session.scope, path.trim())
+        .await
         .map_err(|error| ui_error(&state, &error))?;
     launch_open(&target, None).map_err(|_| open_unavailable_error(&state))
 }
@@ -927,10 +937,14 @@ pub async fn open_workspace_file_with(
     state: State<'_, AppState>,
     path: String,
     application: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<(), UiError> {
+    let session = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let target = state
         .host()
-        .workspace_resolve_file(path.trim())
+        .workspace_resolve_file_for(&session.scope, path.trim())
+        .await
         .map_err(|error| ui_error(&state, &error))?;
     let application = validate_application_bundle(Path::new(application.trim()))
         .map_err(|_| open_unavailable_error(&state))?;
@@ -942,11 +956,15 @@ pub async fn send_message(
     state: State<'_, AppState>,
     window: WebviewWindow,
     input: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<TurnView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     run_input(
         state,
         window,
         TurnInput::UserMessage(input.trim().to_owned()),
+        target,
     )
     .await
 }
@@ -955,15 +973,18 @@ pub async fn send_message(
 pub async fn retry_turn(
     state: State<'_, AppState>,
     window: WebviewWindow,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<TurnView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let latest = state
         .host()
-        .latest_execution(&state.scope())
+        .latest_execution(&target.scope)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     match latest.state {
         ExecutionState::Stopped(ExecutionStop::Failed | ExecutionStop::Interrupted) => {
-            run_input(state, window, TurnInput::Retry(latest.execution_id)).await
+            run_input(state, window, TurnInput::Retry(latest.execution_id), target).await
         }
         _ => Err(UiError {
             code: "invalid_input".to_owned(),
@@ -973,20 +994,42 @@ pub async fn retry_turn(
 }
 
 #[tauri::command]
-pub fn cancel_turn(state: State<'_, AppState>) -> bool {
-    if let Ok(active) = state.active.lock() {
-        if let Some(turn) = active.as_ref() {
-            turn.cancellation.cancel();
-            return true;
+pub async fn cancel_turn(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<bool, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    Ok(cancel_active_turn(
+        &state.active,
+        target.scope.conversation_id,
+    ))
+}
+
+/// 把模型读取路径与工具生命周期的临时事件转发给当前窗口；它们只用于展示。
+#[derive(Clone)]
+struct StreamCorrelation {
+    request_id: String,
+    session_id: String,
+    project_id: Option<String>,
+}
+
+impl StreamCorrelation {
+    fn new(request_id: Uuid, scope: &ConversationScope, project_id: Option<ProjectId>) -> Self {
+        Self {
+            request_id: request_id.to_string(),
+            session_id: Uuid::from(scope.conversation_id).to_string(),
+            project_id: project_id.map(|id| Uuid::from(id).to_string()),
         }
     }
-    false
 }
 
 /// 把模型读取路径与工具生命周期的临时事件转发给当前窗口；它们只用于展示。
 #[derive(Clone, Serialize)]
 struct ModelStreamEvent {
     request_id: String,
+    session_id: String,
+    project_id: Option<String>,
     kind: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     text: String,
@@ -1005,13 +1048,11 @@ struct ModelStreamEvent {
 }
 
 impl ModelStreamEvent {
-    fn reset(request_id: &str) -> Self {
-        Self::text(request_id, "reset", "")
-    }
-
-    fn text(request_id: &str, kind: &'static str, text: &str) -> Self {
+    fn base(correlation: &StreamCorrelation, kind: &'static str, text: &str) -> Self {
         Self {
-            request_id: request_id.to_owned(),
+            request_id: correlation.request_id.clone(),
+            session_id: correlation.session_id.clone(),
+            project_id: correlation.project_id.clone(),
             kind,
             text: text.to_owned(),
             call_id: None,
@@ -1023,22 +1064,24 @@ impl ModelStreamEvent {
         }
     }
 
-    fn tool_started(request_id: &str, call_id: &str, name: &str) -> Self {
-        Self {
-            request_id: request_id.to_owned(),
-            kind: "tool_started",
-            text: String::new(),
-            call_id: Some(call_id.to_owned()),
-            name: Some(name.to_owned()),
-            state: Some("running"),
-            summary: None,
-            outcome: None,
-            duration_ms: None,
-        }
+    fn reset(correlation: &StreamCorrelation) -> Self {
+        Self::base(correlation, "reset", "")
+    }
+
+    fn text(correlation: &StreamCorrelation, kind: &'static str, text: &str) -> Self {
+        Self::base(correlation, kind, text)
+    }
+
+    fn tool_started(correlation: &StreamCorrelation, call_id: &str, name: &str) -> Self {
+        let mut event = Self::base(correlation, "tool_started", "");
+        event.call_id = Some(call_id.to_owned());
+        event.name = Some(name.to_owned());
+        event.state = Some("running");
+        event
     }
 
     fn tool_finished(
-        request_id: &str,
+        correlation: &StreamCorrelation,
         translator: &Translator,
         call_id: &str,
         name: &str,
@@ -1050,24 +1093,21 @@ impl ModelStreamEvent {
             ToolOutcome::Error { .. } => "error",
         };
         let summary = bounded_text(&tool_summary(translator, name, outcome), 512).0;
-        Self {
-            request_id: request_id.to_owned(),
-            kind: "tool_finished",
-            text: String::new(),
-            call_id: Some(call_id.to_owned()),
-            name: Some(name.to_owned()),
-            state: Some(tool_state(outcome)),
-            summary: Some(summary),
-            outcome: Some(outcome_kind),
-            duration_ms,
-        }
+        let mut event = Self::base(correlation, "tool_finished", "");
+        event.call_id = Some(call_id.to_owned());
+        event.name = Some(name.to_owned());
+        event.state = Some(tool_state(outcome));
+        event.summary = Some(summary);
+        event.outcome = Some(outcome_kind);
+        event.duration_ms = duration_ms;
+        event
     }
 }
 
 struct TauriModelStream {
     window: WebviewWindow,
     translator: Translator,
-    request_id: String,
+    correlation: StreamCorrelation,
 }
 
 impl TauriModelStream {
@@ -1078,13 +1118,13 @@ impl TauriModelStream {
 
 impl ModelStreamObserver for TauriModelStream {
     fn on_round_started(&self) {
-        self.emit(ModelStreamEvent::reset(&self.request_id));
+        self.emit(ModelStreamEvent::reset(&self.correlation));
     }
 
     fn on_reasoning_delta(&self, delta: &str) {
         if !delta.is_empty() {
             self.emit(ModelStreamEvent::text(
-                &self.request_id,
+                &self.correlation,
                 "reasoning_delta",
                 delta,
             ));
@@ -1093,13 +1133,13 @@ impl ModelStreamObserver for TauriModelStream {
 
     fn on_text_delta(&self, delta: &str) {
         if !delta.is_empty() {
-            self.emit(ModelStreamEvent::text(&self.request_id, "delta", delta));
+            self.emit(ModelStreamEvent::text(&self.correlation, "delta", delta));
         }
     }
 
     fn on_tool_started(&self, call_id: &str, name: &str) {
         self.emit(ModelStreamEvent::tool_started(
-            &self.request_id,
+            &self.correlation,
             call_id,
             name,
         ));
@@ -1113,7 +1153,7 @@ impl ModelStreamObserver for TauriModelStream {
         duration_ms: Option<u64>,
     ) {
         self.emit(ModelStreamEvent::tool_finished(
-            &self.request_id,
+            &self.correlation,
             &self.translator,
             call_id,
             name,
@@ -1123,21 +1163,111 @@ impl ModelStreamObserver for TauriModelStream {
     }
 }
 
-/// 函数提前返回或任务被丢弃时也释放活动回合，避免取消句柄滞留。
+#[derive(Debug, Clone)]
+struct SessionTarget {
+    scope: ConversationScope,
+    project_id: Option<ProjectId>,
+}
+
+fn parse_session_id(
+    default: ConversationId,
+    session_id: Option<&str>,
+) -> Result<ConversationId, ()> {
+    match session_id.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => Uuid::parse_str(value)
+            .map(ConversationId::from)
+            .map_err(|_| ()),
+        None => Ok(default),
+    }
+}
+
+fn parse_project_id(project_id: Option<&str>) -> Result<Option<ProjectId>, ()> {
+    match project_id.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => Uuid::parse_str(value)
+            .map(|value| Some(ProjectId::from(value)))
+            .map_err(|_| ()),
+        None => Ok(None),
+    }
+}
+
+fn project_matches(requested: Option<ProjectId>, actual: Option<ProjectId>) -> bool {
+    requested.is_none_or(|project_id| Some(project_id) == actual)
+}
+
+fn scope_for(state: &AppState, session_id: Option<&str>) -> Result<ConversationScope, UiError> {
+    let conversation_id = parse_session_id(state.conversation.conversation_id, session_id)
+        .map_err(|_| invalid_input(state))?;
+    Ok(ConversationScope {
+        agent_did: state.conversation.agent_did.clone(),
+        conversation_id,
+    })
+}
+
+/// 解析显式目标 Session/Project；项目归属以存储中的会话记录为准，调用方传入仅供校验。
+async fn resolve_target(
+    state: &AppState,
+    session_id: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<SessionTarget, UiError> {
+    let scope = scope_for(state, session_id)?;
+    let requested = parse_project_id(project_id).map_err(|_| invalid_input(state))?;
+    let host = state.host();
+    let assignment = host
+        .session_assignment(&scope)
+        .await
+        .map_err(|error| ui_error(state, &error))?;
+    let actual = assignment.and_then(|assignment| assignment.project_id);
+    if !project_matches(requested, actual) {
+        return Err(invalid_input(state));
+    }
+    Ok(SessionTarget {
+        scope,
+        project_id: actual,
+    })
+}
+
+fn execution_in_progress(state: &AppState) -> UiError {
+    UiError {
+        code: "execution_in_progress".to_owned(),
+        message: state
+            .translator
+            .translate("error.execution_in_progress", &[]),
+    }
+}
+
+fn cancel_active_turn(
+    active: &Mutex<HashMap<ConversationId, ActiveTurn>>,
+    session_id: ConversationId,
+) -> bool {
+    let active = active
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(turn) = active.get(&session_id) {
+        turn.cancellation.cancel();
+        true
+    } else {
+        false
+    }
+}
+
+/// 函数提前返回或任务被丢弃时也释放该 Session 的活动回合，避免取消句柄滞留。
 struct ActiveTurnGuard<'a> {
-    active: &'a Mutex<Option<ActiveTurn>>,
+    active: &'a Mutex<HashMap<ConversationId, ActiveTurn>>,
+    session_id: ConversationId,
     request_id: Uuid,
 }
 
 impl Drop for ActiveTurnGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.active.lock() {
-            if active
-                .as_ref()
-                .is_some_and(|turn| turn.request_id == self.request_id)
-            {
-                *active = None;
-            }
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active
+            .get(&self.session_id)
+            .is_some_and(|turn| turn.request_id == self.request_id)
+        {
+            active.remove(&self.session_id);
         }
     }
 }
@@ -1146,6 +1276,7 @@ async fn run_input(
     state: State<'_, AppState>,
     window: WebviewWindow,
     input: TurnInput,
+    target: SessionTarget,
 ) -> Result<TurnView, UiError> {
     if !state.provider().is_ready() {
         return Err(UiError {
@@ -1155,26 +1286,41 @@ async fn run_input(
     }
     let request_id = Uuid::now_v7();
     let cancellation = Cancellation::new();
-    if let Ok(mut active) = state.active.lock() {
-        *active = Some(ActiveTurn {
-            request_id,
-            cancellation: cancellation.clone(),
-        });
+    {
+        let mut active = state
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active.contains_key(&target.scope.conversation_id) {
+            return Err(execution_in_progress(&state));
+        }
+        active.insert(
+            target.scope.conversation_id,
+            ActiveTurn {
+                request_id,
+                cancellation: cancellation.clone(),
+            },
+        );
     }
     let _active_guard = ActiveTurnGuard {
         active: &state.active,
+        session_id: target.scope.conversation_id,
         request_id,
     };
     let host = state.host();
+    let correlation = StreamCorrelation::new(request_id, &target.scope, target.project_id);
     let stream = TauriModelStream {
         window,
         translator: state.translator.clone(),
-        request_id: request_id.to_string(),
+        correlation: correlation.clone(),
     };
     let outcome = host
-        .run_turn_streaming(&state.scope(), request_id, input, &cancellation, &stream)
+        .run_turn_streaming(&target.scope, request_id, input, &cancellation, &stream)
         .await;
-    let messages = history_views(&host, &state.scope(), &state.translator).await;
+    let messages = history_views(&host, &target.scope, &state.translator).await;
+    let request_id = correlation.request_id;
+    let session_id = correlation.session_id;
+    let project_id = correlation.project_id;
     Ok(match outcome {
         Ok(outcome) => {
             let stats = TurnStatsView {
@@ -1186,6 +1332,9 @@ async fn run_input(
                 duration_ms: outcome.stats.duration_ms,
             };
             TurnView {
+                request_id,
+                session_id,
+                project_id,
                 status: execution_status(outcome.execution.state),
                 reply: outcome.reply,
                 error: None,
@@ -1194,6 +1343,9 @@ async fn run_input(
             }
         }
         Err(error) => TurnView {
+            request_id,
+            session_id,
+            project_id,
             status: "failed".to_owned(),
             reply: None,
             error: Some(ui_error(&state, &error)),
@@ -1204,18 +1356,26 @@ async fn run_input(
 }
 
 #[tauri::command]
-pub async fn history(state: State<'_, AppState>) -> Result<Vec<MessageView>, UiError> {
+pub async fn history(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<Vec<MessageView>, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let host = state.host();
-    Ok(history_views(&host, &state.scope(), &state.translator).await)
+    Ok(history_views(&host, &target.scope, &state.translator).await)
 }
 
 #[tauri::command]
 pub async fn context_checkpoint(
     state: State<'_, AppState>,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<ContextCheckpointView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let checkpoint = state
         .host()
-        .latest_checkpoint(&state.scope())
+        .latest_checkpoint(&target.scope)
         .await
         .map_err(|error| ui_error(&state, &error))?
         .ok_or_else(|| UiError {
@@ -1245,10 +1405,13 @@ pub async fn terminal_open(
     state: State<'_, AppState>,
     cols: Option<u16>,
     rows: Option<u16>,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<TerminalOpenedView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let opened = state
         .host()
-        .open_terminal(&state.scope(), Uuid::now_v7(), cols, rows)
+        .open_terminal(&target.scope, Uuid::now_v7(), cols, rows)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(TerminalOpenedView {
@@ -1259,14 +1422,17 @@ pub async fn terminal_open(
 }
 
 #[tauri::command]
-pub fn terminal_read(
+pub async fn terminal_read(
     state: State<'_, AppState>,
     terminal_id: String,
     cursor: u64,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<TerminalSnapshotView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let snapshot = state
         .host()
-        .read_terminal(&state.scope(), &terminal_id, cursor)
+        .read_terminal(&target.scope, &terminal_id, cursor)
         .map_err(|error| ui_error(&state, &error))?;
     Ok(terminal_snapshot_view(snapshot))
 }
@@ -1276,24 +1442,30 @@ pub async fn terminal_input(
     state: State<'_, AppState>,
     terminal_id: String,
     data: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<(), UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     state
         .host()
-        .input_terminal(&state.scope(), Uuid::now_v7(), &terminal_id, &data)
+        .input_terminal(&target.scope, Uuid::now_v7(), &terminal_id, &data)
         .await
         .map_err(|error| ui_error(&state, &error))
 }
 
 #[tauri::command]
-pub fn terminal_resize(
+pub async fn terminal_resize(
     state: State<'_, AppState>,
     terminal_id: String,
     cols: u16,
     rows: u16,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<(), UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     state
         .host()
-        .resize_terminal(&state.scope(), &terminal_id, cols, rows)
+        .resize_terminal(&target.scope, &terminal_id, cols, rows)
         .map_err(|error| ui_error(&state, &error))
 }
 
@@ -1301,10 +1473,13 @@ pub fn terminal_resize(
 pub async fn terminal_close(
     state: State<'_, AppState>,
     terminal_id: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<(), UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     state
         .host()
-        .close_terminal(&state.scope(), Uuid::now_v7(), &terminal_id)
+        .close_terminal(&target.scope, Uuid::now_v7(), &terminal_id)
         .await
         .map_err(|error| ui_error(&state, &error))
 }
@@ -1328,13 +1503,17 @@ pub struct WorkspaceFileView {
 }
 
 #[tauri::command]
-pub fn workspace_list(
+pub async fn workspace_list(
     state: State<'_, AppState>,
     path: Option<String>,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<Vec<WorkspaceEntryView>, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     state
         .host()
-        .workspace_list(path.as_deref())
+        .workspace_list_for(&target.scope, path.as_deref())
+        .await
         .map(|entries| {
             entries
                 .into_iter()
@@ -1350,13 +1529,17 @@ pub fn workspace_list(
 }
 
 #[tauri::command]
-pub fn workspace_read(
+pub async fn workspace_read(
     state: State<'_, AppState>,
     path: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<WorkspaceFileView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     state
         .host()
-        .workspace_read(&path)
+        .workspace_read_for(&target.scope, &path)
+        .await
         .map(|file| WorkspaceFileView {
             path: file.path,
             bytes: file.bytes,
@@ -1546,11 +1729,14 @@ pub async fn mcp_read_resource(
     state: State<'_, AppState>,
     server_id: String,
     uri: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<McpResourceView, UiError> {
     let id = mcp_server_id(&state, server_id.trim())?;
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let host = state.host();
     let content = host
-        .mcp_read_resource(&state.scope(), Uuid::now_v7(), &id, &uri)
+        .mcp_read_resource(&target.scope, Uuid::now_v7(), &id, &uri)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(mcp_resource_view(content))
@@ -1563,15 +1749,18 @@ pub async fn mcp_get_prompt(
     server_id: String,
     name: String,
     arguments: Option<serde_json::Value>,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<McpPromptView, UiError> {
     let id = mcp_server_id(&state, server_id.trim())?;
     let arguments = arguments.unwrap_or_else(|| serde_json::json!({}));
     if !arguments.is_object() {
         return Err(invalid_input(&state));
     }
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let host = state.host();
     let prompt = host
-        .mcp_get_prompt(&state.scope(), Uuid::now_v7(), &id, &name, arguments)
+        .mcp_get_prompt(&target.scope, Uuid::now_v7(), &id, &name, arguments)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(mcp_prompt_view(prompt))
@@ -1583,11 +1772,14 @@ pub async fn mcp_load_remote_skill(
     state: State<'_, AppState>,
     server_id: String,
     name: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<McpLoadedSkillView, UiError> {
     let id = mcp_server_id(&state, server_id.trim())?;
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let host = state.host();
     let skill = host
-        .mcp_load_remote_skill(&state.scope(), Uuid::now_v7(), &id, &name)
+        .mcp_load_remote_skill(&target.scope, Uuid::now_v7(), &id, &name)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(mcp_loaded_skill_view(skill))
@@ -1600,11 +1792,14 @@ pub async fn mcp_read_remote_skill_file(
     server_id: String,
     name: String,
     path: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<McpSkillFileView, UiError> {
     let id = mcp_server_id(&state, server_id.trim())?;
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let host = state.host();
     let file = host
-        .mcp_read_remote_skill_file(&state.scope(), Uuid::now_v7(), &id, &name, &path)
+        .mcp_read_remote_skill_file(&target.scope, Uuid::now_v7(), &id, &name, &path)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(mcp_skill_file_view(file))
@@ -2073,7 +2268,8 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             ModelProviderError::ContextOverflow => ("context_overflow", "error.context_overflow"),
             ModelProviderError::ResponseTooLarge => ("response_limit", "error.response_limit"),
         },
-        HostError::Loop(AgentLoopError::ExecutionInProgress) => {
+        HostError::Loop(AgentLoopError::ExecutionInProgress)
+        | HostError::Loop(AgentLoopError::Store(ConversationStoreError::ActiveExecution)) => {
             ("execution_in_progress", "error.execution_in_progress")
         }
         HostError::Loop(AgentLoopError::RoundLimit) => ("round_limit", "error.round_limit"),
@@ -2323,18 +2519,35 @@ mod tests {
         assert!(user_view.get("blocks").is_none());
     }
 
+    fn correlation(project: Option<&str>) -> StreamCorrelation {
+        StreamCorrelation {
+            request_id: "req-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            project_id: project.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn bounds_live_tool_events_and_large_result_bodies_safely() {
         assert_eq!(bounded_text("hello", 10), ("hello".to_owned(), false));
         assert_eq!(bounded_text("a你b", 4), ("a…".to_owned(), true));
         let translator = Translator::default();
-        let reset = serde_json::to_value(ModelStreamEvent::reset("req-1")).unwrap();
+        let with_project = correlation(Some("project-1"));
+        let reset = serde_json::to_value(ModelStreamEvent::reset(&with_project)).unwrap();
         assert_eq!(
             reset,
-            serde_json::json!({"request_id": "req-1", "kind": "reset"})
+            serde_json::json!({
+                "request_id": "req-1",
+                "session_id": "session-1",
+                "project_id": "project-1",
+                "kind": "reset"
+            })
         );
+        let inbox = serde_json::to_value(ModelStreamEvent::reset(&correlation(None))).unwrap();
+        assert!(inbox.get("project_id").is_some());
+        assert!(inbox["project_id"].is_null());
         let started = serde_json::to_value(ModelStreamEvent::tool_started(
-            "req-1",
+            &with_project,
             "call_1",
             "run_script",
         ))
@@ -2343,6 +2556,8 @@ mod tests {
             started,
             serde_json::json!({
                 "request_id": "req-1",
+                "session_id": "session-1",
+                "project_id": "project-1",
                 "kind": "tool_started",
                 "call_id": "call_1",
                 "name": "run_script",
@@ -2353,7 +2568,7 @@ mod tests {
         assert!(started.get("arguments").is_none());
 
         let finished = serde_json::to_value(ModelStreamEvent::tool_finished(
-            "req-1",
+            &with_project,
             &translator,
             "call_1",
             "write_file",
@@ -2365,6 +2580,8 @@ mod tests {
             finished,
             serde_json::json!({
                 "request_id": "req-1",
+                "session_id": "session-1",
+                "project_id": "project-1",
                 "kind": "tool_finished",
                 "call_id": "call_1",
                 "name": "write_file",
@@ -2378,7 +2595,7 @@ mod tests {
         assert!(finished.get("value").is_none());
 
         let cancelled = serde_json::to_value(ModelStreamEvent::tool_finished(
-            "req-1",
+            &with_project,
             &translator,
             "call_2",
             "run_script",
@@ -2406,26 +2623,137 @@ mod tests {
     }
 
     #[test]
-    fn active_turn_guard_releases_only_its_own_turn() {
+    fn active_turn_guard_releases_only_its_own_session_and_request() {
+        let session_a = ConversationId::from(Uuid::from_u128(10));
+        let session_b = ConversationId::from(Uuid::from_u128(11));
         let first_request = Uuid::from_u128(1);
-        let active = Mutex::new(Some(ActiveTurn {
-            request_id: first_request,
-            cancellation: Cancellation::new(),
-        }));
+        let active = Mutex::new(HashMap::from([
+            (
+                session_a,
+                ActiveTurn {
+                    request_id: first_request,
+                    cancellation: Cancellation::new(),
+                },
+            ),
+            (
+                session_b,
+                ActiveTurn {
+                    request_id: Uuid::from_u128(2),
+                    cancellation: Cancellation::new(),
+                },
+            ),
+        ]));
         {
             let _guard = ActiveTurnGuard {
                 active: &active,
+                session_id: session_a,
                 request_id: Uuid::from_u128(9),
             };
         }
-        assert!(active.lock().unwrap().is_some());
+        assert_eq!(active.lock().unwrap().len(), 2);
         {
             let _guard = ActiveTurnGuard {
                 active: &active,
+                session_id: session_a,
                 request_id: first_request,
             };
         }
-        assert!(active.lock().unwrap().is_none());
+        let active = active.lock().unwrap();
+        assert_eq!(active.len(), 1);
+        assert!(active.contains_key(&session_b));
+    }
+
+    #[test]
+    fn targeted_cancel_only_cancels_the_selected_session() {
+        let session_a = ConversationId::from(Uuid::from_u128(10));
+        let session_b = ConversationId::from(Uuid::from_u128(11));
+        let cancel_a = Cancellation::new();
+        let cancel_b = Cancellation::new();
+        let active = Mutex::new(HashMap::from([
+            (
+                session_a,
+                ActiveTurn {
+                    request_id: Uuid::from_u128(1),
+                    cancellation: cancel_a.clone(),
+                },
+            ),
+            (
+                session_b,
+                ActiveTurn {
+                    request_id: Uuid::from_u128(2),
+                    cancellation: cancel_b.clone(),
+                },
+            ),
+        ]));
+        assert!(cancel_active_turn(&active, session_a));
+        assert!(cancel_a.is_cancelled());
+        assert!(!cancel_b.is_cancelled());
+        assert!(!cancel_active_turn(
+            &active,
+            ConversationId::from(Uuid::from_u128(12))
+        ));
+    }
+
+    #[test]
+    fn parses_explicit_session_and_project_targets() {
+        let default = ConversationId::from(Uuid::from_u128(10));
+        assert_eq!(parse_session_id(default, None), Ok(default));
+        assert_eq!(parse_session_id(default, Some("  ")), Ok(default));
+        let session_id = Uuid::from_u128(20);
+        assert_eq!(
+            parse_session_id(default, Some(&session_id.to_string())),
+            Ok(ConversationId::from(session_id))
+        );
+        assert!(parse_session_id(default, Some("not-a-uuid")).is_err());
+
+        let project_id = Uuid::from_u128(30);
+        assert_eq!(parse_project_id(None), Ok(None));
+        assert_eq!(
+            parse_project_id(Some(&project_id.to_string())),
+            Ok(Some(ProjectId::from(project_id)))
+        );
+        assert!(parse_project_id(Some("bad")).is_err());
+        assert!(project_matches(None, Some(ProjectId::from(project_id))));
+        assert!(project_matches(
+            Some(ProjectId::from(project_id)),
+            Some(ProjectId::from(project_id))
+        ));
+        assert!(!project_matches(Some(ProjectId::from(project_id)), None));
+        assert!(!project_matches(
+            Some(ProjectId::from(project_id)),
+            Some(ProjectId::from(Uuid::from_u128(31)))
+        ));
+    }
+
+    #[test]
+    fn turn_view_carries_target_correlation() {
+        let view = TurnView {
+            request_id: "req-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            project_id: Some("project-1".to_owned()),
+            status: "completed".to_owned(),
+            reply: Some("Done.".to_owned()),
+            error: None,
+            messages: Vec::new(),
+            stats: None,
+        };
+        let json = serde_json::to_value(view).unwrap();
+        assert_eq!(json["request_id"], "req-1");
+        assert_eq!(json["session_id"], "session-1");
+        assert_eq!(json["project_id"], "project-1");
+        let inbox = TurnView {
+            request_id: "req-2".to_owned(),
+            session_id: "session-2".to_owned(),
+            project_id: None,
+            status: "failed".to_owned(),
+            reply: None,
+            error: None,
+            messages: Vec::new(),
+            stats: None,
+        };
+        let json = serde_json::to_value(inbox).unwrap();
+        assert!(json.get("project_id").is_some());
+        assert!(json["project_id"].is_null());
     }
 }
 
@@ -2487,11 +2815,14 @@ fn invalid_input(state: &AppState) -> UiError {
 pub async fn dispatches(
     state: State<'_, AppState>,
     execution_id: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<Vec<DispatchView>, UiError> {
     let execution = parse_execution_id(&state, &execution_id)?;
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let records = state
         .host()
-        .dispatches(&state.scope(), execution)
+        .dispatches(&target.scope, execution)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(records.into_iter().map(dispatch_view).collect())
@@ -2504,15 +2835,18 @@ pub async fn resolve_dispatch(
     execution_id: String,
     call_id: String,
     resolution: DispatchResolution,
+    session_id: Option<String>,
+    project_id: Option<String>,
 ) -> Result<Vec<DispatchView>, UiError> {
     let execution = parse_execution_id(&state, &execution_id)?;
     if call_id.trim().is_empty() {
         return Err(invalid_input(&state));
     }
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     state
         .host()
         .resolve_dispatch(
-            &state.scope(),
+            &target.scope,
             execution,
             &call_id,
             resolution_outcome(resolution),
@@ -2521,7 +2855,7 @@ pub async fn resolve_dispatch(
         .map_err(|error| ui_error(&state, &error))?;
     let records = state
         .host()
-        .dispatches(&state.scope(), execution)
+        .dispatches(&target.scope, execution)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(records.into_iter().map(dispatch_view).collect())

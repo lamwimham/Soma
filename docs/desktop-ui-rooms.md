@@ -507,10 +507,10 @@ New or extended Tauri commands:
 | `bootstrap` | — | Existing fields plus `provider: { mode, provider_id, model_name, endpoint }` where `mode` is `configured`, `development`, or `unconfigured`, `permission_mode` (`read_only`, `workspace_write`, or `full_access`), and `workspace_root` (canonical absolute folder path). |
 | `choose_workspace_folder` | — | Opens the native folder picker; returns the selected absolute path or `null` when cancelled. |
 | `set_workspace_root` | `path` | Validates an existing absolute folder, persists `workspace_root`, rebuilds the runtime with the current provider, and returns a fresh `Bootstrap`; rejected while a turn is active. |
-| `workspace_list` | `path?` | Lazy read-only listing of the workspace root or a relative directory; stable workspace errors; excludes symlinks and escapes. |
-| `workspace_read` | `path` | Bounded read-only UTF-8 text preview (128 KiB cap) or binary metadata for a workspace-relative file. |
-| `open_workspace_file` | `path` | Resolves a workspace file and opens it with the macOS default application through `/usr/bin/open`; stable workspace errors. |
-| `open_workspace_file_with` | `path`, `application` | Validates an absolute `.app` bundle and opens the workspace file with it; stable workspace errors. |
+| `workspace_list` | `path?`, `sessionId?`, `projectId?` | Lazy read-only listing of the target Session/Project workspace root or a relative directory; stable workspace errors; excludes symlinks and escapes. |
+| `workspace_read` | `path`, `sessionId?`, `projectId?` | Bounded read-only UTF-8 text preview (128 KiB cap) or binary metadata for a workspace-relative file in the target Session/Project workspace. |
+| `open_workspace_file` | `path`, `sessionId?`, `projectId?` | Resolves a workspace file in the target Session/Project workspace and opens it with the macOS default application through `/usr/bin/open`; stable workspace errors. |
+| `open_workspace_file_with` | `path`, `application`, `sessionId?`, `projectId?` | Validates an absolute `.app` bundle and opens the target workspace file with it; stable workspace errors. |
 | `list_open_with_applications` | — | Lists installed `.app` bundles (Applications/System Applications/~/Applications), sorted, deduped and bounded. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
@@ -535,11 +535,19 @@ New or extended Tauri commands:
 | `mcp_load_remote_skill` | `serverId`, `name` | Loads an advertised remote Skill and its instructions through host `mcp.read`. |
 | `mcp_read_remote_skill_file` | `serverId`, `name`, `path` | Reads a manifest-listed remote Skill file through host `mcp.read`; unlisted paths fail closed. |
 
+Session-targeted IPC (#219 backend): `send_message`, `retry_turn`, `cancel_turn`, `history`,
+`context_checkpoint`, terminal commands, workspace file commands, MCP reads, and dispatch commands
+accept optional `sessionId`/`projectId`; omitted targets keep the default Session. `projectId`, when
+supplied, must match the stored Session assignment; final `TurnView` responses include
+`request_id`, `session_id`, and `project_id` (null for Inbox).
+
 Events:
 
-- `model-stream` payload: `request_id` plus `kind` (`reset`/`delta`/`reasoning_delta`/`tool_started`/
-  `tool_finished`), optional display fields, and `text` for increments. Events are emitted only to
-  the originating window and the UI filters by the active stream's `request_id`.
+- `model-stream` payload: `request_id`, `session_id`, `project_id` (null for Inbox), plus `kind`
+  (`reset`/`delta`/`reasoning_delta`/`tool_started`/`tool_finished`), optional display fields, and
+  `text` for increments. Events are emitted only to the originating window; the current UI filters
+  by the active stream's `request_id`, while per-Session/Project filtering is the remaining #219
+  frontend slice.
 
 The UI registers the `model-stream` listener before calling `bootstrap`. The Tauri capability
 grants `core:default` and `core:event:default`; the Rust-side `tauri-plugin-dialog` registration is
