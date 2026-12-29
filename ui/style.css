@@ -229,7 +229,7 @@ body:not(.has-messages) .composer-dock { width: 100%; padding: 0 16px 32px; back
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 32px 8px;
+  padding: 16px 32px 16px;
   scrollbar-gutter: stable;
   overscroll-behavior-y: none;
 }
@@ -701,16 +701,6 @@ body.has-messages .thread-wrap { display: block; }
 
 /* composer */
 .composer-dock { flex: none; position: relative; z-index: 5; padding: 8px 16px 12px; background: var(--bg-base); }
-body.has-messages .composer-dock::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: -36px;
-  height: 36px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0px, var(--bg-base) 36px);
-  pointer-events: none;
-}
 .composer-stack { max-width: 880px; margin: 0 auto; }
 .composer-card {
   display: flex;
@@ -721,7 +711,8 @@ body.has-messages .composer-dock::before {
   background: #ffffff;
   border-radius: var(--radius-panel);
   --shadow-stroke-color: var(--border-l2);
-  box-shadow: var(--elevation-soft);
+  /* 阴影只向下延伸，避免在输入框上方遮挡/模糊对话区底部内容。 */
+  box-shadow: 0 0 0 0.5px var(--shadow-stroke-color), 0 8px 20px -12px rgba(0, 0, 0, 0.18);
   transition: box-shadow 0.15s ease;
 }
 .composer-card:focus-within { --shadow-stroke-color: var(--border-l4); }

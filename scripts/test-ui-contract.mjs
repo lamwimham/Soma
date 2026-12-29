@@ -469,4 +469,10 @@ for (const marker of ['renderProjectSwitcher', 'openProjectSwitcher', 'closeProj
 assert.ok(read('crates/app/src/catalog.rs').includes('ui.project.inbox') && read('crates/app/src/catalog.rs').includes('error.project_archived') && read('crates/app/src/catalog.rs').includes('a11y.project_chip'), 'project copy and accessibility labels must live in the catalog');
 assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/test-project-model.mjs'), 'CI must run project-model checks');
 
+// 15. Composer shadow must not cover conversation content above the input.
+const styleCss = read('ui/style.css');
+assert.ok(!styleCss.includes('body.has-messages .composer-dock::before'), 'composer dock must not draw a fade overlay above the input');
+assert.ok(styleCss.includes('box-shadow: 0 0 0 0.5px var(--shadow-stroke-color), 0 8px 20px -12px'), 'composer card shadow must stay downward-only');
+assert.ok(styleCss.includes('padding: 16px 32px 16px;'), 'thread bottom padding must clear the composer dock');
+
 console.log('UI contract checks passed');
