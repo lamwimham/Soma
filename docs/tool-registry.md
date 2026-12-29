@@ -30,7 +30,10 @@
   `write_file` with action `workspace.write` and macOS `run_script` with action
   `workspace.script`. Both are side-effecting and resolve the Session/Project workspace at
   execution: Project Sessions use their validated Project root and Inbox Sessions use the
-  configured default root. Missing Project roots fail with `workspace_unavailable`.
+  configured default root. Missing Project roots fail with `workspace_unavailable`. The
+  `ask_question` tool (action `question.ask`, resource `question/pending`) is registered as a
+  side-effecting local tool that persists a session-scoped question; see
+  [project/session architecture](project-session-architecture.md).
 
 ## Current integration
 

@@ -395,6 +395,7 @@ const localStore = read('crates/infra/src/local/conversation.rs');
 const localSchema = read('crates/infra/src/local/schema.sql');
 const localV4 = read('crates/infra/src/local/schema.v4.sql');
 const localV5 = read('crates/infra/src/local/schema.v5.sql');
+const localV6 = read('crates/infra/src/local/schema.v6.sql');
 const localMod = read('crates/infra/src/local/mod.rs');
 const capabilitiesDocs = read('docs/agent-capabilities.md');
 assert.ok(coreConversation.includes('enum AssistantBlock') && coreConversation.includes('blocks: Vec<AssistantBlock>') && coreConversation.includes('pub duration_ms: Option<u64>'), 'core conversation must model ordered blocks and tool duration');
@@ -403,7 +404,8 @@ assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_re
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
 assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('aliases TEXT') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
 assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 5;') && localMod.includes('schema.v5.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v4 to schema v5');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 6;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v5 to schema v6');
+assert.ok(localSchema.includes('CREATE TABLE user_questions') && localV6.includes('CREATE TABLE user_questions') && localV6.includes('FOREIGN KEY (agent_did, conversation_id)'), 'schema v6 must persist session-scoped user questions');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
   assert.ok(commands.includes(marker), `Tauri event/history mapping must include ${marker}`);
@@ -435,5 +437,17 @@ for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatch
 assert.ok(app.includes("invoke('cancel_turn', targetArgs(target))") && app.includes("invoke('send_message', { input: outgoing, ...targetArgs(target) })") && app.includes("invoke('history', targetArgs(target))"), 'conversation IPC must carry explicit session target');
 assert.ok(app.includes('sessionStore.setDraft') && app.includes('sessionStore.setScrollTop') && app.includes('sessionStore.setBusy'), 'UI must keep drafts, scroll, and busy state per session');
 assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/test-session-state.mjs'), 'CI must run session-state checks');
+
+// 13. AskQuestion persistence, inline UI, and accessibility (#220).
+assert.ok(read('crates/core/src/question.rs').includes('pub trait QuestionStore') && read('crates/core/src/question.rs').includes('consume_answered_questions'), 'core question contract must expose lifecycle and once-only answer consumption');
+for (const marker of ['pub async fn questions', 'pub async fn answer_question', 'pub async fn decline_question']) {
+  assert.ok(commands.includes(marker), `Tauri must expose ${marker}`);
+}
+assert.ok(read('crates/app/src/catalog.rs').includes('ui.question.title') && read('crates/app/src/catalog.rs').includes('a11y.question_panel') && read('crates/app/src/catalog.rs').includes('error.question_expired'), 'question copy must live in the message catalog');
+assert.ok(read('ui/index.html').includes('id="questionPanel"') && read('ui/index.html').includes('data-i18n-aria-label="a11y.question_panel"'), 'inline question panel must be a labelled region');
+for (const marker of ['renderQuestionCard', 'renderQuestions', 'loadQuestions', "'answer_question'", "'decline_question'", 'aria-pressed', 'ui.question.required', 'ui.question.later']) {
+  assert.ok(app.includes(marker), `app.js must implement the inline question contract marker ${marker}`);
+}
+assert.ok(read('ui/style.css').includes('.question-card') && read('ui/style.css').includes('.question-option'), 'question card styles must exist');
 
 console.log('UI contract checks passed');

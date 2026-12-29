@@ -14,10 +14,11 @@ use agent_core::conversation::{
     ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
     ToolCallRecord, ToolOutcome, TurnInput,
 };
-use agent_core::identity::{ConversationId, ExecutionId, ProjectId};
+use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
+use agent_core::question::{QuestionAnswer, QuestionStoreError, UserQuestion};
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{DesktopHost, HostError, TerminalError, TerminalSnapshot};
@@ -44,6 +45,23 @@ const UI_KEYS: &[&str] = &[
     "action.hide",
     "conversation.empty",
     "conversation.restarted",
+    "ui.question.title",
+    "ui.question.free_text_placeholder",
+    "ui.question.submit",
+    "ui.question.skip",
+    "ui.question.later",
+    "ui.question.required",
+    "ui.question.answer_value",
+    "ui.question.status.answered",
+    "ui.question.status.declined",
+    "ui.question.status.expired",
+    "ui.question.status.cancelled",
+    "ui.question.status.pending",
+    "ui.question.sending",
+    "ui.question.unavailable",
+    "a11y.question_panel",
+    "a11y.question_card",
+    "a11y.question_answer_input",
     "conversation.restore_failed",
     "timeline.model_response",
     "timeline.status.completed",
@@ -204,6 +222,7 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool_details",
     "ui.conversation.tool.write_file",
     "ui.conversation.tool.run_script",
+    "ui.conversation.tool.ask_question",
     "ui.conversation.tool.memory_search",
     "ui.conversation.tool.load_skill",
     "ui.conversation.tool.workspace_read",
@@ -368,6 +387,9 @@ const UI_KEYS: &[&str] = &[
     "error.workspace_too_large",
     "error.workspace_unavailable",
     "error.workspace_open_unavailable",
+    "error.question_not_found",
+    "error.question_not_pending",
+    "error.question_expired",
     "ui.control.filter",
     "ui.error.open_settings",
     "ui.workspace.label",
@@ -645,6 +667,80 @@ pub struct TerminalSnapshotView {
     pub has_more: bool,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionOptionView {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionAnswerView {
+    pub option_id: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QuestionView {
+    pub question_id: String,
+    pub project_id: Option<String>,
+    pub session_id: String,
+    pub turn_id: Option<String>,
+    pub source: String,
+    pub kind: String,
+    pub prompt: String,
+    pub options: Vec<QuestionOptionView>,
+    pub allow_free_text: bool,
+    pub blocking: bool,
+    pub status: String,
+    pub answer: Option<QuestionAnswerView>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub answered_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub consumed_at: Option<String>,
+}
+
+fn question_view(question: UserQuestion) -> QuestionView {
+    QuestionView {
+        question_id: Uuid::from(question.question_id).to_string(),
+        project_id: question.project_id.map(|id| Uuid::from(id).to_string()),
+        session_id: Uuid::from(question.conversation_id).to_string(),
+        turn_id: question.turn_id.map(|id| Uuid::from(id).to_string()),
+        source: question.source.as_str().to_owned(),
+        kind: question.kind.as_str().to_owned(),
+        prompt: question.prompt,
+        options: question
+            .options
+            .into_iter()
+            .map(|option| QuestionOptionView {
+                id: option.id,
+                label: option.label,
+                description: option.description,
+            })
+            .collect(),
+        allow_free_text: question.allow_free_text,
+        blocking: question.blocking,
+        status: question.status.as_str().to_owned(),
+        answer: question.answer.map(|answer| QuestionAnswerView {
+            option_id: answer.option_id,
+            text: answer.text,
+        }),
+        created_at: question.created_at.to_rfc3339(),
+        updated_at: question.updated_at.to_rfc3339(),
+        answered_at: question.answered_at.map(|time| time.to_rfc3339()),
+        expires_at: question.expires_at.map(|time| time.to_rfc3339()),
+        consumed_at: question.consumed_at.map(|time| time.to_rfc3339()),
+    }
+}
+
+fn parse_question_id(state: &AppState, question_id: &str) -> Result<QuestionId, UiError> {
+    Uuid::parse_str(question_id.trim())
+        .map(QuestionId::from)
+        .map_err(|_| invalid_input(state))
 }
 
 #[derive(Serialize)]
@@ -1383,6 +1479,62 @@ pub async fn context_checkpoint(
             message: state.translator.translate("error.context_not_found", &[]),
         })?;
     Ok(context_checkpoint_view(checkpoint))
+}
+
+#[tauri::command]
+pub async fn questions(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+    include_resolved: Option<bool>,
+) -> Result<Vec<QuestionView>, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let questions = state
+        .host()
+        .questions(&target.scope, include_resolved.unwrap_or(true))
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(questions.into_iter().map(question_view).collect())
+}
+
+#[tauri::command]
+pub async fn answer_question(
+    state: State<'_, AppState>,
+    question_id: String,
+    option_id: Option<String>,
+    text: Option<String>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<QuestionView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let question_id = parse_question_id(&state, &question_id)?;
+    let answer = QuestionAnswer {
+        option_id: option_id.filter(|value| !value.trim().is_empty()),
+        text: text.filter(|value| !value.trim().is_empty()),
+    };
+    let question = state
+        .host()
+        .answer_question(&target.scope, question_id, answer)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(question_view(question))
+}
+
+#[tauri::command]
+pub async fn decline_question(
+    state: State<'_, AppState>,
+    question_id: String,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<QuestionView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let question_id = parse_question_id(&state, &question_id)?;
+    let question = state
+        .host()
+        .decline_question(&target.scope, question_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(question_view(question))
 }
 
 fn terminal_snapshot_view(snapshot: TerminalSnapshot) -> TerminalSnapshotView {
@@ -2214,6 +2366,7 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .unwrap_or_default();
                 translator.translate("tool.file_written", &[("path", path)])
             }
+            "ask_question" => translator.translate("tool.question_asked", &[]),
             _ => translator.translate("tool.result", &[]),
         },
         ToolOutcome::Error { code } => {
@@ -2312,6 +2465,21 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         }
         HostError::Workspace(agent_host::WorkspaceError::Unavailable) => {
             ("workspace_unavailable", "error.workspace_unavailable")
+        }
+        HostError::Question(QuestionStoreError::NotFound) => {
+            ("question_not_found", "error.question_not_found")
+        }
+        HostError::Question(QuestionStoreError::NotPending) => {
+            ("question_not_pending", "error.question_not_pending")
+        }
+        HostError::Question(QuestionStoreError::Expired) => {
+            ("question_expired", "error.question_expired")
+        }
+        HostError::Question(QuestionStoreError::InvalidInput) => {
+            ("invalid_input", "error.invalid_input")
+        }
+        HostError::Question(QuestionStoreError::Unavailable) => {
+            ("storage_unavailable", "error.storage_unavailable")
         }
         _ => ("generic", "error.generic"),
     };

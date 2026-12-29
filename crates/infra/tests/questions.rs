@@ -1,0 +1,373 @@
+use std::path::PathBuf;
+
+use agent_core::conversation::ConversationScope;
+use agent_core::identity::{AgentDid, ConversationId, QuestionId, TaskId};
+use agent_core::project::{Project, ProjectStatus, ProjectStore, SessionRole};
+use agent_core::question::{
+    QuestionAnswer, QuestionKind, QuestionOption, QuestionSource, QuestionStatus, QuestionStore,
+    QuestionStoreError, UserQuestion,
+};
+use agent_infra::local::SqliteAgentStore;
+use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::Connection;
+use uuid::Uuid;
+
+struct Database(PathBuf);
+
+impl Database {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("soma-questions-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("conversation.sqlite")
+    }
+
+    fn open(&self) -> SqliteAgentStore {
+        SqliteAgentStore::open(&self.path()).unwrap()
+    }
+}
+
+impl Drop for Database {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn agent() -> AgentDid {
+    AgentDid::try_from("did:web:local.soma".to_owned()).unwrap()
+}
+
+fn scope(id: u128) -> ConversationScope {
+    ConversationScope {
+        agent_did: agent(),
+        conversation_id: ConversationId::from(Uuid::from_u128(id)),
+    }
+}
+
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+}
+
+fn option(id: &str, label: &str) -> QuestionOption {
+    QuestionOption {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        description: None,
+    }
+}
+
+fn question(
+    scope: &ConversationScope,
+    prompt: &str,
+    expires_at: Option<DateTime<Utc>>,
+) -> UserQuestion {
+    UserQuestion::new(
+        agent(),
+        None,
+        scope.conversation_id,
+        Some(TaskId::from(Uuid::from_u128(9))),
+        QuestionSource::Lead,
+        QuestionKind::Choice,
+        prompt,
+        vec![option("tokyo", "Tokyo"), option("kyoto", "Kyoto")],
+        true,
+        true,
+        expires_at,
+        now(),
+    )
+    .unwrap()
+}
+
+async fn session(store: &SqliteAgentStore, scope: &ConversationScope) {
+    store
+        .assign_session(scope, None, SessionRole::Lead, now())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn persists_questions_and_consumes_answers_exactly_once_per_session() {
+    let db = Database::new();
+    let scope_a = scope(1);
+    let scope_b = scope(2);
+    let question_a;
+    let question_b;
+    {
+        let store = db.open();
+        session(&store, &scope_a).await;
+        session(&store, &scope_b).await;
+        question_a = store
+            .create_question(question(&scope_a, "Where in Japan?", None))
+            .await
+            .unwrap();
+        question_b = store
+            .create_question(question(&scope_b, "Other session?", None))
+            .await
+            .unwrap();
+    }
+
+    let store = db.open();
+    let persisted = store.list_questions(&scope_a, true, now()).await.unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0].question_id, question_a.question_id);
+    assert_eq!(persisted[0].status, QuestionStatus::Pending);
+    assert_eq!(persisted[0].options.len(), 2);
+
+    let answered = store
+        .answer_question(
+            &agent(),
+            question_a.question_id,
+            QuestionAnswer {
+                option_id: Some("kyoto".into()),
+                text: Some("with tea".into()),
+            },
+            now() + TimeDelta::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answered.status, QuestionStatus::Answered);
+    assert_eq!(
+        answered.answer,
+        Some(QuestionAnswer {
+            option_id: Some("kyoto".into()),
+            text: Some("with tea".into()),
+        })
+    );
+    assert_eq!(
+        store
+            .answer_question(
+                &agent(),
+                question_a.question_id,
+                QuestionAnswer {
+                    option_id: Some("tokyo".into()),
+                    text: None,
+                },
+                now() + TimeDelta::seconds(2),
+            )
+            .await,
+        Err(QuestionStoreError::NotPending)
+    );
+
+    let consumed = store
+        .consume_answered_questions(&scope_a, now() + TimeDelta::seconds(3))
+        .await
+        .unwrap();
+    assert_eq!(consumed.len(), 1);
+    assert_eq!(consumed[0].question_id, question_a.question_id);
+    assert!(consumed[0].consumed_at.is_some());
+    assert!(store
+        .consume_answered_questions(&scope_a, now() + TimeDelta::seconds(4))
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .get_question(&agent(), question_a.question_id)
+            .await
+            .unwrap()
+            .consumed_at,
+        Some(now() + TimeDelta::seconds(3))
+    );
+    // 其他 Session 的问题和回答互不可见。
+    assert!(store
+        .list_questions(&scope_b, false, now())
+        .await
+        .unwrap()
+        .iter()
+        .all(|item| item.question_id != question_a.question_id));
+    assert_eq!(
+        store
+            .get_question(&agent(), question_b.question_id)
+            .await
+            .unwrap()
+            .status,
+        QuestionStatus::Pending
+    );
+}
+
+#[tokio::test]
+async fn resolves_declined_expired_cancelled_and_project_archived_questions() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = scope(10);
+    session(&store, &scope).await;
+    let project = Project::new(
+        agent(),
+        "Trip",
+        None,
+        Vec::new(),
+        None,
+        ProjectStatus::Active,
+        now(),
+    )
+    .unwrap();
+    store.create_project(project.clone()).await.unwrap();
+    store
+        .assign_session(&scope, Some(project.project_id), SessionRole::Lead, now())
+        .await
+        .unwrap();
+
+    let declined = store
+        .create_question(question(&scope, "Decline me", None))
+        .await
+        .unwrap();
+    let declined = store
+        .decline_question(
+            &agent(),
+            declined.question_id,
+            now() + TimeDelta::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(declined.status, QuestionStatus::Declined);
+
+    let expiring = store
+        .create_question(question(
+            &scope,
+            "Expire me",
+            Some(now() + TimeDelta::seconds(5)),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .answer_question(
+                &agent(),
+                expiring.question_id,
+                QuestionAnswer {
+                    option_id: Some("tokyo".into()),
+                    text: None,
+                },
+                now() + TimeDelta::seconds(5),
+            )
+            .await,
+        Err(QuestionStoreError::Expired)
+    );
+    assert_eq!(
+        store
+            .get_question(&agent(), expiring.question_id)
+            .await
+            .unwrap()
+            .status,
+        QuestionStatus::Expired
+    );
+
+    let answered = store
+        .create_question(question(&scope, "Cancel answered", None))
+        .await
+        .unwrap();
+    store
+        .answer_question(
+            &agent(),
+            answered.question_id,
+            QuestionAnswer {
+                option_id: Some("tokyo".into()),
+                text: None,
+            },
+            now() + TimeDelta::seconds(2),
+        )
+        .await
+        .unwrap();
+    let cancelled = store
+        .cancel_question(
+            &agent(),
+            answered.question_id,
+            now() + TimeDelta::seconds(3),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, QuestionStatus::Cancelled);
+    assert!(store
+        .consume_answered_questions(&scope, now() + TimeDelta::seconds(4))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let pending_a = store
+        .create_question(question(&scope, "Cancel with project", None))
+        .await
+        .unwrap();
+    let count = store
+        .cancel_questions_for_project(&agent(), project.project_id, now() + TimeDelta::seconds(6))
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(
+        store
+            .get_question(&agent(), pending_a.question_id)
+            .await
+            .unwrap()
+            .status,
+        QuestionStatus::Cancelled
+    );
+    assert!(store
+        .list_questions(&scope, false, now() + TimeDelta::seconds(7))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let pending_b = store
+        .create_question(question(&scope, "Cancel with session", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .cancel_questions_for_scope(&scope, now() + TimeDelta::seconds(8))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .get_question(&agent(), pending_b.question_id)
+            .await
+            .unwrap()
+            .status,
+        QuestionStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn migrates_v5_database_to_question_schema() {
+    let db = Database::new();
+    drop(db.open());
+    {
+        let connection = Connection::open(db.path()).unwrap();
+        connection
+            .execute_batch("DROP TABLE user_questions;")
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", 5u32)
+            .unwrap();
+    }
+    let store = db.open();
+    let scope = scope(20);
+    session(&store, &scope).await;
+    let created = store
+        .create_question(question(&scope, "After migration", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get_question(&agent(), created.question_id)
+            .await
+            .unwrap()
+            .prompt,
+        "After migration"
+    );
+    assert_eq!(
+        store
+            .get_question(&agent(), QuestionId::from(Uuid::from_u128(99)))
+            .await,
+        Err(QuestionStoreError::NotFound)
+    );
+    drop(store);
+    let version: u32 = Connection::open(db.path())
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 6);
+}

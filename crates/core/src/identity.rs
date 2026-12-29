@@ -96,3 +96,4 @@ uuid_id!(TaskId);
 uuid_id!(ConversationId);
 uuid_id!(ExecutionId);
 uuid_id!(ProjectId);
+uuid_id!(QuestionId);

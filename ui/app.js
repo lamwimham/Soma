@@ -33,6 +33,7 @@ const listen = (event, handler) => tauri.event.listen(event, handler);
 const TOOL_TITLE_KEYS = Object.freeze({
   write_file: 'ui.conversation.tool.write_file',
   run_script: 'ui.conversation.tool.run_script',
+  ask_question: 'ui.conversation.tool.ask_question',
   memory_search: 'ui.conversation.tool.memory_search',
   load_skill: 'ui.conversation.tool.load_skill',
   workspace_read: 'ui.conversation.tool.workspace_read',
@@ -71,6 +72,9 @@ const state = {
     compactedExpanded: false,
     workspaceRoot: '',
     workspaceChanging: false,
+    questions: [],
+    questionDrafts: {},
+    hiddenQuestions: new Set(),
   };
 
   const sessionStore = createSessionStore();
@@ -290,8 +294,19 @@ const state = {
     $('providerLabel').textContent = label;
   }
 
+  function hasBlockingQuestion() {
+    const questions = Array.isArray(state.questions) ? state.questions : [];
+    return questions.some(
+      (question) =>
+        question &&
+        question.status === 'pending' &&
+        question.blocking &&
+        !state.hiddenQuestions.has(question.question_id),
+    );
+  }
+
   function updateComposer() {
-    const disabled = state.busy || !state.providerReady;
+    const disabled = state.busy || !state.providerReady || hasBlockingQuestion();
     $('composerInput').disabled = disabled;
     $('sendBtn').disabled = disabled;
     const permissions = $('permissionMode');
@@ -452,6 +467,221 @@ const state = {
     });
     updateEmptyState();
     return turns;
+  }
+
+  function questionStatusKey(status) {
+    switch (status) {
+      case 'answered':
+        return 'ui.question.status.answered';
+      case 'declined':
+        return 'ui.question.status.declined';
+      case 'expired':
+        return 'ui.question.status.expired';
+      case 'cancelled':
+        return 'ui.question.status.cancelled';
+      default:
+        return 'ui.question.status.pending';
+    }
+  }
+
+  function questionAnswerText(question) {
+    const answer = question && question.answer ? question.answer : null;
+    if (!answer) return '';
+    const parts = [];
+    if (typeof answer.option_id === 'string' && answer.option_id) {
+      const matched = Array.isArray(question.options)
+        ? question.options.find((option) => option && option.id === answer.option_id)
+        : null;
+      parts.push(matched && typeof matched.label === 'string' ? matched.label : answer.option_id);
+    }
+    if (typeof answer.text === 'string' && answer.text.trim()) parts.push(answer.text.trim());
+    return parts.join('; ');
+  }
+
+  function questionErrorMessage(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    if (error && error.code === 'question_expired') return text('error.question_expired');
+    if (error && error.code === 'question_not_pending') return text('error.question_not_pending');
+    if (error && error.code === 'question_not_found') return text('error.question_not_found');
+    return text('ui.question.unavailable');
+  }
+
+  function renderQuestionCard(question) {
+    const card = create('section', 'question-card');
+    card.dataset.questionId = question.question_id;
+    card.dataset.status = question.status;
+    card.setAttribute(
+      'aria-label',
+      formatText('a11y.question_card', { prompt: question.prompt || '' }),
+    );
+    if (question.status !== 'pending') card.classList.add('resolved');
+    card.append(create('p', 'question-title', text('ui.question.title')));
+    card.append(create('p', 'question-prompt', question.prompt || ''));
+
+    if (question.status !== 'pending') {
+      card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
+      const answer = questionAnswerText(question);
+      if (answer) {
+        card.append(
+          create(
+            'p',
+            'question-answer',
+            formatText('ui.question.answer_value', { answer }),
+          ),
+        );
+      }
+      return card;
+    }
+
+    const current = () => state.questionDrafts[question.question_id] || {};
+    const draft = current();
+    const options = Array.isArray(question.options) ? question.options : [];
+    if (options.length) {
+      const list = create('div', 'question-options');
+      options.forEach((option) => {
+        if (!option || typeof option.id !== 'string' || typeof option.label !== 'string') return;
+        const button = create('button', 'question-option', option.label);
+        button.type = 'button';
+        button.dataset.optionId = option.id;
+        const selected = draft.optionId === option.id;
+        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+        if (selected) button.classList.add('selected');
+        if (typeof option.description === 'string' && option.description) {
+          button.title = option.description;
+        }
+        button.addEventListener('click', () => {
+          const next = { ...(state.questionDrafts[question.question_id] || {}), optionId: option.id };
+          state.questionDrafts[question.question_id] = next;
+          list.querySelectorAll('.question-option').forEach((candidate) => {
+            const active = candidate.dataset.optionId === option.id;
+            candidate.classList.toggle('selected', active);
+            candidate.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+        });
+        list.append(button);
+      });
+      card.append(list);
+    }
+
+    let input = null;
+    if (question.allow_free_text) {
+      input = create('input', 'question-input');
+      input.type = 'text';
+      input.value = typeof draft.text === 'string' ? draft.text : '';
+      input.placeholder = text('ui.question.free_text_placeholder');
+      input.setAttribute('aria-label', text('a11y.question_answer_input'));
+      input.addEventListener('input', () => {
+        state.questionDrafts[question.question_id] = {
+          ...(state.questionDrafts[question.question_id] || {}),
+          text: input.value,
+        };
+      });
+      card.append(input);
+    }
+
+    const error = create('p', 'question-error');
+    error.hidden = true;
+    card.append(error);
+    const actions = create('div', 'question-actions');
+    const submit = create('button', 'question-submit', text('ui.question.submit'));
+    submit.type = 'button';
+    const skip = create('button', 'question-skip', text('ui.question.skip'));
+    skip.type = 'button';
+    const later = create('button', 'question-later', text('ui.question.later'));
+    later.type = 'button';
+    actions.append(submit, skip, later);
+    card.append(actions);
+
+    const runQuestionAction = async (command, payload, button) => {
+      const target = sessionTarget();
+      error.hidden = true;
+      submit.disabled = true;
+      skip.disabled = true;
+      const previousLabel = button.textContent;
+      button.textContent = text('ui.question.sending');
+      try {
+        const updated = await invoke(command, { ...payload, ...targetArgs(target) });
+        if (!isActiveTarget(target)) return;
+        state.questions = state.questions.map((item) =>
+          item.question_id === updated.question_id ? updated : item,
+        );
+        delete state.questionDrafts[question.question_id];
+        renderQuestions();
+      } catch (failure) {
+        if (!isActiveTarget(target)) return;
+        submit.disabled = false;
+        skip.disabled = false;
+        button.textContent = previousLabel;
+        error.hidden = false;
+        error.textContent = questionErrorMessage(failure);
+      }
+    };
+
+    submit.addEventListener('click', () => {
+      const latest = state.questionDrafts[question.question_id] || {};
+      const optionId = typeof latest.optionId === 'string' && latest.optionId ? latest.optionId : null;
+      const textValue = typeof latest.text === 'string' ? latest.text.trim() : '';
+      if (!optionId && !textValue) {
+        error.hidden = false;
+        error.textContent = text('ui.question.required');
+        return;
+      }
+      runQuestionAction(
+        'answer_question',
+        {
+          questionId: question.question_id,
+          optionId,
+          text: textValue || null,
+        },
+        submit,
+      );
+    });
+    skip.addEventListener('click', () => {
+      runQuestionAction('decline_question', { questionId: question.question_id }, skip);
+    });
+    later.addEventListener('click', () => {
+      state.hiddenQuestions.add(question.question_id);
+      renderQuestions();
+    });
+    return card;
+  }
+
+  function renderQuestions() {
+    const panel = $('questionPanel');
+    if (!panel) return;
+    const questions = Array.isArray(state.questions) ? state.questions : [];
+    const visible = questions.filter(
+      (question) =>
+        question &&
+        typeof question.question_id === 'string' &&
+        (question.status !== 'pending' || !state.hiddenQuestions.has(question.question_id)),
+    );
+    panel.replaceChildren();
+    if (!visible.length) {
+      panel.hidden = true;
+      updateComposer();
+      return;
+    }
+    panel.hidden = false;
+    visible.forEach((question) => panel.append(renderQuestionCard(question)));
+    updateComposer();
+  }
+
+  async function loadQuestions() {
+    const target = sessionTarget();
+    try {
+      const list = await invoke('questions', {
+        includeResolved: true,
+        ...targetArgs(target),
+      });
+      if (!isActiveTarget(target)) return;
+      state.questions = Array.isArray(list) ? list : [];
+      renderQuestions();
+    } catch (_) {
+      if (!isActiveTarget(target)) return;
+      state.questions = [];
+      renderQuestions();
+    }
   }
 
   function appendOptimisticUser(value) {
@@ -2947,6 +3177,7 @@ const state = {
     syncCompactionBoundary();
     updateEmptyState();
     updateWorkbenchViews();
+    await loadQuestions();
     if (turn && turn.stats && Number(turn.stats.compactions) > 0) {
       await refreshContextCheckpoint();
     }
@@ -3034,6 +3265,10 @@ const state = {
     shell.refreshLayout();
     $('bootError').hidden = true;
     storeSessionMessages([], {});
+    state.questions = [];
+    state.questionDrafts = {};
+    state.hiddenQuestions = new Set();
+    renderQuestions();
     state.workingEl = null;
     state.liveProcess = null;
     state.streamEl = null;
@@ -3074,6 +3309,7 @@ const state = {
     if (composer) composer.value = sessionStore.draft();
     await renderProvider();
     await loadHistory();
+    await loadQuestions();
     const wrap = $('threadWrap');
     if (wrap) wrap.scrollTop = sessionStore.scrollTop();
     updateWorkbenchViews();

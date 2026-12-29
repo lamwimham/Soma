@@ -632,6 +632,30 @@ body.has-messages .thread-wrap { display: block; }
 .retry-btn:hover { background: var(--interactive); }
 .retry-btn:disabled { opacity: 0.5; cursor: default; }
 
+
+/* inline AskQuestion cards */
+.question-panel { flex: none; width: 100%; max-width: 812px; margin: 0 auto; padding: 0 32px 8px; display: flex; flex-direction: column; gap: 8px; max-height: 38vh; overflow-y: auto; }
+.question-card { border: 1px solid var(--border-l3); border-radius: var(--radius-md); padding: 12px 14px; background: var(--bg-layer-1); box-shadow: var(--elevation-soft); display: flex; flex-direction: column; gap: 8px; }
+.question-card.resolved { background: var(--interactive); box-shadow: none; }
+.question-title { margin: 0; color: var(--ink-3); font-size: 12px; font-weight: 500; letter-spacing: 0.01em; }
+.question-prompt { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.question-option { border: 1px solid var(--border-l3); border-radius: 999px; background: var(--bg-base); padding: 6px 12px; font-size: 13px; cursor: pointer; }
+.question-option:hover { background: var(--hover-solid); }
+.question-option.selected, .question-option[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); color: var(--blue); }
+.question-input { width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--border-l3); border-radius: var(--radius-sm); background: var(--bg-base); color: var(--ink); font-size: 13px; }
+.question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.question-submit, .question-skip, .question-later { border: 0; border-radius: 999px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
+.question-submit { background: var(--blue); color: #fff; }
+.question-submit:hover { background: var(--blue-hover); }
+.question-submit:disabled { opacity: 0.6; cursor: default; }
+.question-skip, .question-later { background: var(--interactive); color: var(--ink-2); }
+.question-skip:hover, .question-later:hover { background: var(--interactive-active); }
+.question-error { margin: 0; color: var(--danger); font-size: 12px; }
+.question-status { margin: 0; color: var(--ink-2); font-size: 12px; }
+.question-answer { margin: 0; color: var(--ink); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .question-panel { padding: 0 20px 8px; } }
+
 /* composer */
 .composer-dock { flex: none; position: relative; z-index: 5; padding: 8px 16px 12px; background: var(--bg-base); }
 body.has-messages .composer-dock::before {

@@ -4,6 +4,7 @@
 //! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
 
 mod model_setup;
+mod questions;
 #[cfg(target_os = "macos")]
 mod sandbox;
 #[cfg(target_os = "macos")]
@@ -45,7 +46,7 @@ use agent_core::conversation::{
 };
 use agent_core::credentials::{CredentialError, CredentialProxy, CredentialReference};
 use agent_core::identity::{
-    AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, TaskId, UserId,
+    AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, QuestionId, TaskId, UserId,
 };
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
@@ -55,6 +56,7 @@ use agent_core::project::{
     Project, ProjectStatus, ProjectStore, ProjectStoreError, SessionAssignment, SessionFilter,
     SessionRole, SessionSummary,
 };
+use agent_core::question::{QuestionAnswer, QuestionStore, QuestionStoreError, UserQuestion};
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
 use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
@@ -93,6 +95,8 @@ pub enum HostError {
     Conversation(#[from] ConversationStoreError),
     #[error(transparent)]
     Project(#[from] ProjectStoreError),
+    #[error(transparent)]
+    Question(#[from] QuestionStoreError),
     #[error(transparent)]
     Loop(#[from] agent_app::agent::AgentLoopError),
     #[error(transparent)]
@@ -373,6 +377,20 @@ impl DesktopHost {
         let workspace_resolver =
             workspace::WorkspaceResolver::new(store.clone(), default_root.clone());
         let mut tools = ToolRegistry::builtin(&config.loop_config);
+        let question_action = ActionId::try_from(questions::ASK_QUESTION_ACTION.to_owned())
+            .map_err(|_| HostError::InvalidConfig)?;
+        tools
+            .register(
+                questions::ask_question_definition(),
+                question_action,
+                questions::ASK_QUESTION_RESOURCE.to_owned(),
+                ToolEffect::SideEffecting,
+                Arc::new(questions::AskQuestionExecutor::new(
+                    store.clone(),
+                    Arc::clone(&clock),
+                )),
+            )
+            .map_err(|_| HostError::InvalidConfig)?;
         if default_root.is_some() {
             let executor: Arc<dyn ToolExecutor> = Arc::new(workspace::WorkspaceFileExecutor::new(
                 workspace_resolver.clone(),
@@ -538,6 +556,8 @@ impl DesktopHost {
         observer: Option<&dyn ModelStreamObserver>,
     ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
+        let answered_questions = self.store.consume_answered_questions(scope, now).await?;
+        let instructions = question_answer_context(&self.config.instructions, &answered_questions);
         // 在一回合开始时固定技能目录快照，避免刷新与回合内加载交错。
         let skills = self
             .skills
@@ -597,7 +617,7 @@ impl DesktopHost {
                     device_id: self.config.device_id,
                     request_id,
                     input,
-                    instructions: &self.config.instructions,
+                    instructions: &instructions,
                     now,
                 },
                 cancellation,
@@ -1120,11 +1140,21 @@ impl DesktopHost {
                 Some(root.to_str().ok_or(WorkspaceError::InvalidPath)?.to_owned());
         }
         project.validate()?;
-        Ok(self.store.update_project(project).await?)
+        let updated = self.store.update_project(project).await?;
+        if updated.status == ProjectStatus::Archived {
+            self.store
+                .cancel_questions_for_project(&self.config.agent_did, project_id, now)
+                .await?;
+        }
+        Ok(updated)
     }
 
     /// 删除项目记录并将其 Session 解绑到 Inbox；保留磁盘上的工作区文件。
     pub async fn delete_project(&self, project_id: ProjectId) -> Result<(), HostError> {
+        let now = self.now()?;
+        self.store
+            .cancel_questions_for_project(&self.config.agent_did, project_id, now)
+            .await?;
         Ok(self
             .store
             .delete_project(&self.config.agent_did, project_id)
@@ -1158,6 +1188,84 @@ impl DesktopHost {
             .store
             .list_sessions(&self.config.agent_did, filter)
             .await?)
+    }
+
+    pub async fn questions(
+        &self,
+        scope: &ConversationScope,
+        include_resolved: bool,
+    ) -> Result<Vec<UserQuestion>, HostError> {
+        self.ensure_agent(scope)?;
+        let now = self.now()?;
+        Ok(self
+            .store
+            .list_questions(scope, include_resolved, now)
+            .await?)
+    }
+
+    async fn scoped_question(
+        &self,
+        scope: &ConversationScope,
+        question_id: QuestionId,
+    ) -> Result<UserQuestion, HostError> {
+        self.ensure_agent(scope)?;
+        let question = self
+            .store
+            .get_question(&self.config.agent_did, question_id)
+            .await?;
+        if question.conversation_id != scope.conversation_id {
+            return Err(QuestionStoreError::NotFound.into());
+        }
+        Ok(question)
+    }
+
+    pub async fn answer_question(
+        &self,
+        scope: &ConversationScope,
+        question_id: QuestionId,
+        answer: QuestionAnswer,
+    ) -> Result<UserQuestion, HostError> {
+        let _ = self.scoped_question(scope, question_id).await?;
+        let now = self.now()?;
+        Ok(self
+            .store
+            .answer_question(&self.config.agent_did, question_id, answer, now)
+            .await?)
+    }
+
+    pub async fn decline_question(
+        &self,
+        scope: &ConversationScope,
+        question_id: QuestionId,
+    ) -> Result<UserQuestion, HostError> {
+        let _ = self.scoped_question(scope, question_id).await?;
+        let now = self.now()?;
+        Ok(self
+            .store
+            .decline_question(&self.config.agent_did, question_id, now)
+            .await?)
+    }
+
+    pub async fn cancel_question(
+        &self,
+        scope: &ConversationScope,
+        question_id: QuestionId,
+    ) -> Result<UserQuestion, HostError> {
+        let _ = self.scoped_question(scope, question_id).await?;
+        let now = self.now()?;
+        Ok(self
+            .store
+            .cancel_question(&self.config.agent_did, question_id, now)
+            .await?)
+    }
+
+    pub async fn cancel_session_questions(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<usize, HostError> {
+        self.ensure_agent(scope)?;
+        let now = self.now()?;
+        Ok(self.store.cancel_questions_for_scope(scope, now).await?)
     }
 
     pub async fn history(
@@ -1981,6 +2089,47 @@ fn classify_model_response(status: u16, body: &[u8]) -> Result<Vec<u8>, ModelTra
         400 if looks_like_context_overflow(body) => Err(ModelTransportError::ContextOverflow),
         _ => Err(ModelTransportError::Unavailable),
     }
+}
+
+fn question_answer_context(base: &str, answered: &[UserQuestion]) -> String {
+    if answered.is_empty() {
+        return base.to_owned();
+    }
+    let mut out = String::from(base);
+    out.push_str("\n\nThe user answered pending questions for this conversation. Treat these answers as user input for this turn:\n");
+    for question in answered.iter().take(8) {
+        out.push_str("- Question: ");
+        out.push_str(clip_utf8(question.prompt.trim(), 1024));
+        out.push('\n');
+        out.push_str("  Answer: ");
+        if let Some(answer) = &question.answer {
+            if let Some(option_id) = answer.option_id.as_deref() {
+                let label = question
+                    .options
+                    .iter()
+                    .find(|option| option.id == option_id)
+                    .map(|option| option.label.as_str())
+                    .unwrap_or(option_id);
+                out.push_str(clip_utf8(label, 512));
+                if answer.text.is_some() {
+                    out.push_str("; ");
+                }
+            }
+            if let Some(text) = answer.text.as_deref() {
+                out.push_str(clip_utf8(text, 2048));
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn clip_utf8(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn looks_like_context_overflow(body: &[u8]) -> bool {

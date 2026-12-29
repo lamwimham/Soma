@@ -1,10 +1,10 @@
 # Project and Session architecture baseline
 
 Status: Phase 1 architecture contract (#216), aligned 2026-12-29; storage/migration (#217),
-Project workspace isolation (#218), and per-Session runtime isolation/event correlation (#219,
-backend and frontend state/filtering) are implemented. This is the baseline for Soma's life-first
-personal workspace. It separates persistent projects, isolated Sessions, controlled Worker
-handoff, user questions, and project tasks before UI/runtime implementation.
+Project workspace isolation (#218), per-Session runtime isolation/event correlation (#219), and
+AskQuestion persistence/Lead interaction (#220) are implemented. This is the baseline for Soma's
+life-first personal workspace. It separates persistent projects, isolated Sessions, controlled
+Worker handoff, user questions, and project tasks before UI/runtime implementation.
 
 ## Terminology and ownership
 
@@ -97,24 +97,31 @@ write/read isolation, Inbox default behavior, overlap rejection, symlink escapes
 and Worker Full Access sandbox enforcement; security boundaries are recorded in
 [desktop security](desktop-security.md).
 
-## AskQuestion contract (Phase 1 scope)
+## AskQuestion contract (Phase 1 implemented)
 
-- Fields: `project_id`, `session_id`, `turn_id?`, `source` (`lead|worker|system`), `kind`
-  (`clarification|choice`), prompt, bounded options, free-text flag, blocking flag, status
-  (`pending|answered|declined|expired|cancelled`), answer, timestamps.
-- Answers are delivered once to the originating Session; stale answers after cancellation or
-  expiry are rejected. Pending questions are project attention metadata, not automatically
-  injected into every Session.
-- `ActionConfirmation` for bookings, payments, sends, or other external side effects is a
-  separate contract with exact scope binding, expiry, single-use consumption, explicit user
-  confirmation, and audit. Existing automatic app-signed evidence never satisfies it.
+- Schema v6 stores `user_questions` with `agent_did`, `question_id`, nullable `project_id`,
+  `conversation_id` (Session), `turn_id` (Turn TaskId), `source` (`lead|worker|system`), `kind`
+  (`clarification|choice`), bounded prompt/options, free-text and blocking flags, status
+  (`pending|answered|declined|expired|cancelled`), structured answer, timestamps, optional expiry,
+  and `consumed_at` for once-only delivery.
+- The `ask_question` model tool (action `question.ask`, L1 local) persists a pending question
+  scoped to the current Session/Turn and Project. The inline Lead UI offers option buttons, free
+  text, submit, skip (`declined`), and later (local hide); unresolved and resolved questions
+  survive reload/restart.
+- The host atomically consumes answered questions at the originating Session's next Turn and
+  adds bounded Q/A context to that turn only; stale or repeated answers are rejected, and other
+  Sessions never receive them. Archiving/deleting a Project or cancelling a Session resolves
+  pending/undelivered questions as `cancelled`; expired questions become `expired`.
+- `ActionConfirmation` for bookings, payments, sends, or other external side effects remains a
+  separate, stronger contract with exact scope binding, expiry, single-use consumption, explicit
+  user confirmation, and audit. Existing automatic app-signed evidence never satisfies it.
 
 ## Compatibility and rollout
 
 - Existing single-Session desktop conversation stays a Lead Session under the default Project;
   existing conversation IDs, messages, executions, and workspace file references remain valid.
 - Phase 1 delivery order: architecture contract (#216), Project/Inbox storage and migration
-  (#217), per-Project workspace isolation (#218), and per-Session execution correlation (#219) are
-  complete; AskQuestion (#220) and Project chip/switcher/Control Center UI (#221) follow.
+  (#217), per-Project workspace isolation (#218), per-Session execution correlation (#219), and
+  AskQuestion (#220) are complete; Project chip/switcher/Control Center UI (#221) remains.
 - Worker runtime/handoff (#222–#225), routing (#226), life/work templates (#227), and
   ActionConfirmation (#228) follow only after Phase 1 isolation is verified.
