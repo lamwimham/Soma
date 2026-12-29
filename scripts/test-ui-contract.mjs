@@ -394,13 +394,16 @@ const infraModel = read('crates/infra/src/model.rs');
 const localStore = read('crates/infra/src/local/conversation.rs');
 const localSchema = read('crates/infra/src/local/schema.sql');
 const localV4 = read('crates/infra/src/local/schema.v4.sql');
+const localV5 = read('crates/infra/src/local/schema.v5.sql');
 const localMod = read('crates/infra/src/local/mod.rs');
 const capabilitiesDocs = read('docs/agent-capabilities.md');
 assert.ok(coreConversation.includes('enum AssistantBlock') && coreConversation.includes('blocks: Vec<AssistantBlock>') && coreConversation.includes('pub duration_ms: Option<u64>'), 'core conversation must model ordered blocks and tool duration');
 assert.ok(coreModel.includes('pub reasoning: String') && coreModel.includes('on_reasoning_delta') && coreModel.includes('on_tool_started') && coreModel.includes('on_tool_finished'), 'core model contract must expose reasoning and live tool hooks');
 assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_reasoning_delta'), 'provider adapter must parse reasoning_content separately');
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 4;') && localMod.includes('schema.v4.sql'), 'local store must migrate to schema v4');
+assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
+assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 5;') && localMod.includes('schema.v5.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v4 to schema v5');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
   assert.ok(commands.includes(marker), `Tauri event/history mapping must include ${marker}`);
