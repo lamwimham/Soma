@@ -31,6 +31,12 @@ content model and the Control Center remain.
   the Control Center settings button and the corner Workbench expand button; below it a single
   active Chat view tab underlined in blue. A 68px inline inset inside the 20px header padding
   puts the title 88px from the window edge, clear of the traffic lights.
+- **Project switcher:** the open dialog keeps the project list from the moment it opened.
+  Background refreshes update the catalog for the next opening so a press and release
+  reach the same button. Search and pinning update the open list immediately. Only the
+  latest selection can activate a session. A failed switch leaves the current session
+  active. History, questions, and context updates belong to the visit that requested them,
+  even when the user returns to the same project. [Regression checks](../scripts/test-project-switcher.mjs)
 - **Conversation column:** centered hero (leaf mark and `What's on your mind?` headline),
   workspace folder chip above the composer, right-aligned light-blue user bubbles, full-width
   assistant replies, compact tool rows, and a DSH-style rounded composer card (28px radius, soft
