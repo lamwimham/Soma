@@ -1,10 +1,10 @@
 # Project and Session architecture baseline
 
 Status: Phase 1 architecture contract (#216), aligned 2026-12-29; storage/migration (#217),
-Project workspace isolation (#218), and the backend runtime isolation/event correlation slice of
-#219 are implemented. This is the baseline for Soma's life-first personal workspace. It separates
-persistent projects, isolated Sessions, controlled Worker handoff, user questions, and project
-tasks before UI/runtime implementation.
+Project workspace isolation (#218), and per-Session runtime isolation/event correlation (#219,
+backend and frontend state/filtering) are implemented. This is the baseline for Soma's life-first
+personal workspace. It separates persistent projects, isolated Sessions, controlled Worker
+handoff, user questions, and project tasks before UI/runtime implementation.
 
 ## Terminology and ownership
 
@@ -114,8 +114,7 @@ and Worker Full Access sandbox enforcement; security boundaries are recorded in
 - Existing single-Session desktop conversation stays a Lead Session under the default Project;
   existing conversation IDs, messages, executions, and workspace file references remain valid.
 - Phase 1 delivery order: architecture contract (#216), Project/Inbox storage and migration
-  (#217), per-Project workspace isolation (#218), per-Session execution correlation (#219 backend
-  runtime/IPC complete; frontend per-Session state and stale-response filtering follow), AskQuestion
-  (#220), Project chip/switcher/Control Center UI (#221).
+  (#217), per-Project workspace isolation (#218), and per-Session execution correlation (#219) are
+  complete; AskQuestion (#220) and Project chip/switcher/Control Center UI (#221) follow.
 - Worker runtime/handoff (#222–#225), routing (#226), life/work templates (#227), and
   ActionConfirmation (#228) follow only after Phase 1 isolation is verified.

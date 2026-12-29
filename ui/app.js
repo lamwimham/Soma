@@ -11,6 +11,12 @@ import {
   revealConversationTool,
 } from './conversation.js';
 import { updateMarkdown } from './markdown.js';
+import {
+  createSessionStore,
+  eventMatchesTarget,
+  responseMatchesTarget,
+  targetArgs,
+} from './session-state.js';
 import { createShell } from './shell.js';
 import {
   collectActivityTurns,
@@ -67,6 +73,7 @@ const state = {
     workspaceChanging: false,
   };
 
+  const sessionStore = createSessionStore();
   const filesControllers = new Set();
   const resultsContainers = new Set();
   const activityContainers = new Set();
@@ -96,6 +103,39 @@ const state = {
     } catch (_) {
       return text(key);
     }
+  }
+
+  function sessionTarget() {
+    return sessionStore.currentTarget();
+  }
+
+  function sessionArgs() {
+    return targetArgs(sessionTarget());
+  }
+
+  function isActiveTarget(target) {
+    const active = sessionTarget();
+    if (!target || target.sessionId !== active.sessionId) return false;
+    if (target.projectId !== null && active.projectId !== null) {
+      return target.projectId === active.projectId;
+    }
+    return true;
+  }
+
+  function setActiveStreamId(value) {
+    sessionStore.setActiveStreamId(value, sessionTarget());
+    state.activeStreamId = value || null;
+  }
+
+  function setCancelRequested(value) {
+    sessionStore.setCancelRequested(value, sessionTarget());
+    state.cancelRequested = !!value;
+  }
+
+  function storeSessionMessages(messages, turnMeta = state.turnMeta) {
+    sessionStore.setMessages(messages, turnMeta, sessionTarget());
+    state.serverMessages = messages;
+    state.turnMeta = turnMeta;
   }
 
   function markdownLabels() {
@@ -205,6 +245,7 @@ const state = {
     if (!wrap) return;
     requestAnimationFrame(() => {
       wrap.scrollTop = wrap.scrollHeight;
+      sessionStore.setScrollTop(wrap.scrollTop);
     });
   }
 
@@ -264,6 +305,8 @@ const state = {
 
   function setBusy(busy) {
     state.busy = !!busy;
+    const target = sessionTarget();
+    if (target.sessionId) sessionStore.setBusy(state.busy, target);
     updateComposer();
     updateMcpBusy();
   }
@@ -477,13 +520,14 @@ const state = {
   }
 
   function handleModelStream(event) {
-    if (!state.busy || state.cancelRequested) return;
     const payload = event && event.payload ? event.payload : null;
     if (!payload) return;
+    if (!eventMatchesTarget(payload, sessionTarget())) return;
+    if (!state.busy || state.cancelRequested) return;
     const requestId = typeof payload.request_id === 'string' ? payload.request_id : '';
     if (!requestId) return;
     if (payload.kind === 'reset') {
-      state.activeStreamId = requestId;
+      setActiveStreamId(requestId);
       flushStreamingDraftToProcess();
       if (state.liveProcess) state.liveProcess.beginRound();
       return;
@@ -875,11 +919,14 @@ const state = {
   }
 
   async function refreshContextCheckpoint() {
+    const target = sessionTarget();
     try {
-      const checkpoint = await invoke('context_checkpoint');
+      const checkpoint = await invoke('context_checkpoint', targetArgs(target));
+      if (!isActiveTarget(target)) return;
       state.contextCheckpoint = checkpoint && typeof checkpoint === 'object' ? checkpoint : null;
       state.contextError = '';
     } catch (error) {
+      if (!isActiveTarget(target)) return;
       if (error && error.code === 'context_not_found') {
         state.contextCheckpoint = null;
         state.contextError = '';
@@ -1282,7 +1329,7 @@ const state = {
         tree.replaceChildren(create('p', 'files-note', text('ui.workbench.files_loading')));
       }
       try {
-        const entries = await invoke('workspace_list', { path: null });
+        const entries = await invoke('workspace_list', { path: null, ...sessionArgs() });
         if (token !== requestToken) return;
         loaded = true;
         loadedRoot = state.workspaceRoot;
@@ -1352,7 +1399,7 @@ const state = {
           nestedLoading = true;
           children.replaceChildren(create('p', 'files-note', text('ui.workbench.files_loading')));
           try {
-            const nested = await invoke('workspace_list', { path: entry.path });
+            const nested = await invoke('workspace_list', { path: entry.path, ...sessionArgs() });
             nestedLoaded = true;
             children.replaceChildren();
             if (!Array.isArray(nested) || nested.length === 0) {
@@ -1450,7 +1497,7 @@ const state = {
   async function openTerminalFromGuide(guideTabId) {
     if (state.permissionMode === 'read_only') return;
     try {
-      const opened = await invoke('terminal_open', { cols: 80, rows: 24 });
+      const opened = await invoke('terminal_open', { cols: 80, rows: 24, ...sessionArgs() });
       if (!opened || typeof opened.terminal_id !== 'string') return;
       shell.openTerminal(opened.terminal_id, nextTerminalTitle(), guideTabId);
     } catch (error) {
@@ -1597,7 +1644,7 @@ const state = {
       try {
         let snapshot;
         do {
-          snapshot = await invoke('terminal_read', { terminalId, cursor });
+          snapshot = await invoke('terminal_read', { terminalId, cursor, ...sessionArgs() });
           if (disposed) return;
           applySnapshot(snapshot);
           if (!snapshot || typeof snapshot !== 'object') break;
@@ -1637,7 +1684,7 @@ const state = {
         if (finished || disposed) return;
         try {
           for (const chunk of splitInput(data)) {
-            await invoke('terminal_input', { terminalId, data: chunk });
+            await invoke('terminal_input', { terminalId, data: chunk, ...sessionArgs() });
           }
           showError('');
           await poll();
@@ -1667,7 +1714,7 @@ const state = {
       if (cols === lastCols && rows === lastRows) return;
       lastCols = cols;
       lastRows = rows;
-      invoke('terminal_resize', { terminalId, cols, rows }).catch(() => {});
+      invoke('terminal_resize', { terminalId, cols, rows, ...sessionArgs() }).catch(() => {});
     };
     const scheduleFit = () => {
       if (disposed) return;
@@ -1712,7 +1759,7 @@ const state = {
         if (observer) observer.disconnect();
         observer = null;
         terminal.dispose();
-        invoke('terminal_close', { terminalId }).catch(() => {});
+        invoke('terminal_close', { terminalId, ...sessionArgs() }).catch(() => {});
       },
     };
   }
@@ -1749,7 +1796,7 @@ const state = {
       error.hidden = true;
       content.replaceChildren(create('p', 'files-note', text('ui.workbench.files_loading')));
       try {
-        const file = await invoke('workspace_read', { path: tab.path });
+        const file = await invoke('workspace_read', { path: tab.path, ...sessionArgs() });
         loaded = true;
         meta.textContent = `${file.path || tab.path} · ${formatText('ui.workbench.preview_meta', {
           bytes: String(file.bytes || 0),
@@ -1784,7 +1831,7 @@ const state = {
 
   async function openWorkspaceFileNatively(path) {
     try {
-      await invoke('open_workspace_file', { path });
+      await invoke('open_workspace_file', { path, ...sessionArgs() });
     } catch (error) {
       showWorkspaceToast(workspaceErrorText(error));
     }
@@ -1839,7 +1886,7 @@ const state = {
           item.disabled = true;
           setOpenWithError('');
           try {
-            await invoke('open_workspace_file_with', { path, application: app.path });
+            await invoke('open_workspace_file_with', { path, application: app.path, ...sessionArgs() });
             closeOpenWithDialog();
           } catch (error) {
             item.disabled = false;
@@ -2412,13 +2459,13 @@ const state = {
     let payload = null;
     if (capability.kind === 'resource') {
       command = 'mcp_read_resource';
-      payload = { serverId: server.id, uri: capability.name };
+      payload = { serverId: server.id, uri: capability.name, ...sessionArgs() };
     } else if (capability.kind === 'prompt') {
       command = 'mcp_get_prompt';
-      payload = { serverId: server.id, name: capability.name, arguments: args };
+      payload = { serverId: server.id, name: capability.name, arguments: args, ...sessionArgs() };
     } else if (capability.kind === 'skill') {
       command = 'mcp_load_remote_skill';
-      payload = { serverId: server.id, name: capability.name };
+      payload = { serverId: server.id, name: capability.name, ...sessionArgs() };
     }
     if (!command) return;
     state.mcpBusy = true;
@@ -2445,6 +2492,7 @@ const state = {
         serverId: server.id,
         name: skill,
         path,
+        ...sessionArgs(),
       });
       state.mcpSkillFiles[mcpSkillFileKey(server.id, skill, path)] = result;
       renderMcpList();
@@ -2801,24 +2849,25 @@ const state = {
 
   async function requestCancel() {
     if (!state.busy || state.cancelRequested) return;
-    state.cancelRequested = true;
+    const target = sessionTarget();
+    setCancelRequested(true);
     const stop = document.querySelector('.working .stop-btn');
     if (stop) {
       stop.disabled = true;
       stop.textContent = text('ui.turn.stopping');
     }
     // 发送与取消命令可能并发；若本轮尚未安装取消句柄，短暂重试而不是静默失败。
-    for (let attempt = 0; attempt < 20 && state.busy; attempt += 1) {
+    for (let attempt = 0; attempt < 20 && state.busy && isActiveTarget(target); attempt += 1) {
       try {
-        if (await invoke('cancel_turn')) return;
+        if (await invoke('cancel_turn', targetArgs(target))) return;
       } catch (_) {
         // 重试结束后仍以服务端返回的回合状态为准。
       }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    if (state.busy) {
+    if (state.busy && isActiveTarget(target)) {
       // 无法安装取消句柄时恢复按钮，允许再次尝试并继续显示后续输出。
-      state.cancelRequested = false;
+      setCancelRequested(false);
       const retry = document.querySelector('.working .stop-btn');
       if (retry) {
         retry.disabled = false;
@@ -2829,11 +2878,13 @@ const state = {
 
   async function startTurn(options) {
     if (state.busy) return;
+    const target = sessionTarget();
     const mode = options.mode;
     const outgoing = mode === 'send' ? (options.text || '').trim() : null;
     if (mode === 'send' && !outgoing) return;
-    state.cancelRequested = false;
-    state.activeStreamId = null;
+    setCancelRequested(false);
+    setActiveStreamId(null);
+    sessionStore.setDraft('', target);
     removeStreamingDraft();
     removeLiveProcess();
     removeOptimisticUser();
@@ -2845,28 +2896,34 @@ const state = {
     let turn;
     try {
       if (mode === 'send') {
-        turn = await invoke('send_message', { input: outgoing });
+        turn = await invoke('send_message', { input: outgoing, ...targetArgs(target) });
       } else {
-        turn = await invoke('retry_turn');
+        turn = await invoke('retry_turn', targetArgs(target));
       }
     } catch (_) {
       turn = {
+        request_id: '',
+        session_id: target.sessionId,
+        project_id: target.projectId,
         status: 'failed',
         error: { code: 'generic', message: text('error.generic') },
         messages: state.serverMessages.slice(),
       };
     }
-    await handleTurnResult(turn);
+    await handleTurnResult(turn, target);
   }
 
-  async function handleTurnResult(turn) {
+  async function handleTurnResult(turn, target) {
+    if (turn && typeof turn.session_id === 'string' && !responseMatchesTarget(turn, target)) return;
+    sessionStore.completeTurn(target, turn && Array.isArray(turn.messages) ? { messages: turn.messages } : null);
+    if (!isActiveTarget(target)) return;
     // 取消点击若与正常完成竞态，以服务端已完成为准，避免把成功回合标成停止。
     const cancelled = !!turn && (turn.status === 'cancelled' || (state.cancelRequested && turn.status !== 'completed'));
     removeStreamingDraft();
     removeWorking();
     removeLiveProcess();
     removeOptimisticUser();
-    state.activeStreamId = null;
+    setActiveStreamId(null);
     const messages = turn && Array.isArray(turn.messages) ? turn.messages : state.serverMessages;
     state.serverMessages = messages;
     if (messages.length) {
@@ -2885,6 +2942,7 @@ const state = {
         state.turnMeta[lastTurn.id] = { status, durationMs };
       }
     }
+    storeSessionMessages(state.serverMessages, state.turnMeta);
     renderThread();
     syncCompactionBoundary();
     updateEmptyState();
@@ -2930,16 +2988,22 @@ const state = {
     applyStaticCopy();
     renderPermissionMode();
     updateWorkspaceChip();
-    shell.useSession(bootstrap && bootstrap.conversation_id ? bootstrap.conversation_id : null);
+    const sessionId = bootstrap && bootstrap.conversation_id ? bootstrap.conversation_id : null;
+    const projectId = bootstrap && typeof bootstrap.project_id === 'string' ? bootstrap.project_id : null;
+    sessionStore.activate({ sessionId, projectId });
+    shell.useSession(sessionId);
     document.body.classList.remove('booting');
   }
 
   async function loadHistory() {
+    const target = sessionTarget();
     try {
-      const messages = await invoke('history');
+      const messages = await invoke('history', targetArgs(target));
+      if (!isActiveTarget(target)) return;
       state.serverMessages = Array.isArray(messages) ? messages : [];
       state.turnMeta = {};
-      state.activeStreamId = null;
+      storeSessionMessages(state.serverMessages, state.turnMeta);
+      setActiveStreamId(null);
       removeLiveProcess();
       resetConversation($('thread'));
       $('thread').replaceChildren();
@@ -2948,9 +3012,11 @@ const state = {
       await refreshContextCheckpoint();
       updateWorkbenchViews();
     } catch (_) {
+      if (!isActiveTarget(target)) return;
       state.serverMessages = [];
       state.turnMeta = {};
-      state.activeStreamId = null;
+      storeSessionMessages(state.serverMessages, state.turnMeta);
+      setActiveStreamId(null);
       removeLiveProcess();
       resetConversation($('thread'));
       $('thread').replaceChildren();
@@ -2967,14 +3033,13 @@ const state = {
     $('app').hidden = false;
     shell.refreshLayout();
     $('bootError').hidden = true;
-    state.serverMessages = [];
-    state.turnMeta = {};
+    storeSessionMessages([], {});
     state.workingEl = null;
     state.liveProcess = null;
     state.streamEl = null;
     state.streamText = '';
-    state.activeStreamId = null;
-    state.cancelRequested = false;
+    setActiveStreamId(null);
+    setCancelRequested(false);
     state.contextCheckpoint = null;
     state.contextError = '';
     state.compactedExpanded = false;
@@ -3005,8 +3070,12 @@ const state = {
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setBusy(false);
+    const composer = $('composerInput');
+    if (composer) composer.value = sessionStore.draft();
     await renderProvider();
     await loadHistory();
+    const wrap = $('threadWrap');
+    if (wrap) wrap.scrollTop = sessionStore.scrollTop();
     updateWorkbenchViews();
     setBusy(false);
     focusComposer();
@@ -3035,7 +3104,14 @@ const state = {
       const value = input.value.trim();
       if (!value) return;
       input.value = '';
+      sessionStore.setDraft('');
       startTurn({ mode: 'send', text: value });
+    });
+    $('composerInput').addEventListener('input', (event) => {
+      sessionStore.setDraft(event.target.value);
+    });
+    $('threadWrap').addEventListener('scroll', (event) => {
+      sessionStore.setScrollTop(event.target.scrollTop);
     });
     $('composerInput').addEventListener('keydown', (event) => {
       // 显式处理 Enter 发送，避免依赖浏览器的隐式表单提交，并避开输入法组合态。

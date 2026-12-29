@@ -545,9 +545,11 @@ Events:
 
 - `model-stream` payload: `request_id`, `session_id`, `project_id` (null for Inbox), plus `kind`
   (`reset`/`delta`/`reasoning_delta`/`tool_started`/`tool_finished`), optional display fields, and
-  `text` for increments. Events are emitted only to the originating window; the current UI filters
-  by the active stream's `request_id`, while per-Session/Project filtering is the remaining #219
-  frontend slice.
+  `text` for increments. Events are emitted only to the originating window; the UI filters by the
+  active Session/Project target and active stream `request_id`. Final `TurnView` responses are
+  filtered by target correlation so late responses cannot overwrite another Session. Per-Session
+  drafts, busy/stream state, and scroll position live in `ui/session-state.js`; the Project
+  switcher that changes the active focus UI is #221.
 
 The UI registers the `model-stream` listener before calling `bootstrap`. The Tauri capability
 grants `core:default` and `core:event:default`; the Rust-side `tauri-plugin-dialog` registration is

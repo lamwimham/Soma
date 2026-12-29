@@ -424,4 +424,16 @@ assert.ok(uiRooms.includes('Slice 3 (#199)') && uiRooms.includes('#199, shipped'
 assert.ok(security.includes('model-stream') && security.includes('never enter model context'), 'security docs must record reasoning/event boundaries');
 assert.ok(capabilitiesDocs.includes('reasoning_content') && capabilitiesDocs.includes('duration_ms'), 'agent capabilities docs must record reasoning persistence/events');
 
+// 12. Per-Session UI state and IPC correlation (#219 frontend slice).
+const sessionStateSource = read('ui/session-state.js');
+for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs']) {
+  assert.ok(sessionStateSource.includes(`export function ${marker}`), `session-state.js must export ${marker}`);
+}
+for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'sessionStore', 'sessionArgs']) {
+  assert.ok(app.includes(marker), `app.js must wire per-session state/correlation marker ${marker}`);
+}
+assert.ok(app.includes("invoke('cancel_turn', targetArgs(target))") && app.includes("invoke('send_message', { input: outgoing, ...targetArgs(target) })") && app.includes("invoke('history', targetArgs(target))"), 'conversation IPC must carry explicit session target');
+assert.ok(app.includes('sessionStore.setDraft') && app.includes('sessionStore.setScrollTop') && app.includes('sessionStore.setBusy'), 'UI must keep drafts, scroll, and busy state per session');
+assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/test-session-state.mjs'), 'CI must run session-state checks');
+
 console.log('UI contract checks passed');
