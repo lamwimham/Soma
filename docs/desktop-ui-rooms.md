@@ -320,9 +320,13 @@ turn updates and reset per session. Slice 3 (#199) persists ordered blocks
 parses provider reasoning separately, and streams reasoning/tool lifecycle events over
 `model-stream`; the active turn renders a lightweight `live-process` strip for streaming reasoning
 previews, intermediate process text, and running/finished tool rows, then swaps to the committed
-turn. Live rows follow event order (streamed text before a tool moves into the process timeline),
-reasoning settles when text or a tool starts, and events carry the turn `request_id` to the
-originating window so stale events are ignored (#205). Tool events carry only call id, name, state,
+turn. While a turn runs, the compact working row shows the current phase (`Thinking…`, `Running a
+tool…`, or `Writing reply…`); streaming reasoning rows appear when the provider supplies
+`reasoning_content`, and tool lifecycle rows appear as tools start and finish. The send button
+itself becomes the Stop control while busy (no separate transcript Stop button). Live rows follow
+event order (streamed text before a tool moves into the process timeline), reasoning settles when
+text or a tool starts, and events carry the turn `request_id` to the originating window so stale
+events are ignored (#205). Tool events carry only call id, name, state,
 bounded summary, outcome, and optional duration — never arguments or result bodies. Specialized
 tool cards (#208) render bounded file, script, memory-search, skill, and generic result details
 with safe fallbacks and Results/Preview actions; #209 adds the assistant reply copy action with
@@ -376,7 +380,8 @@ Workbench Results tab described above.
   previous round's draft, while tool results still appear only in the committed turn.
 - Sending is explicit: Enter/submit sends, the composer is disabled while a turn or MCP read is
   active, and only one turn can be started from the UI at a time.
-- While a turn runs, a working row offers **Stop**. Clicking it disables the control and changes
+- While a turn runs, the composer send button switches to a stop control and the working row
+  displays the live phase (`Thinking…`, `Running a tool…`, `Writing reply…`). Clicking stop changes
   it to "Stopping…", suppresses further `model-stream` deltas, and cancels the active turn; if the
   turn has not yet installed its cancellation handle the UI retries briefly. Cancellation leaves a
   "Stopped. Nothing was sent." note with per-turn trajectory stats (`Rounds`,

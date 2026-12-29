@@ -475,4 +475,12 @@ assert.ok(!styleCss.includes('body.has-messages .composer-dock::before'), 'compo
 assert.ok(styleCss.includes('box-shadow: 0 0 0 0.5px var(--shadow-stroke-color), 0 8px 20px -12px'), 'composer card shadow must stay downward-only');
 assert.ok(styleCss.includes('padding: 16px 32px 16px;'), 'thread bottom padding must clear the composer dock');
 
+// 16. Send button doubles as Stop while a turn is running; live process shows phases.
+assert.ok(indexHtml.includes('id="sendBtn"') && indexHtml.includes('type="button"') && indexHtml.includes('stop-icon'), 'send button must toggle to a stop icon while busy');
+assert.ok(!app.includes('stop-btn') && !styleCss.includes('.stop-btn'), 'there must be no separate stop button in the transcript');
+for (const marker of ["$('sendBtn').addEventListener('click'", "classList.toggle('is-stop'", 'setWorkingPhase', 'ui.conversation.status.thinking', 'ui.conversation.status.tool', 'ui.conversation.status.answering', "setWorkingPhase('tool')", "setWorkingPhase('answering')"]) {
+  assert.ok(app.includes(marker), `send/stop and live phase marker missing: ${marker}`);
+}
+assert.ok(read('crates/app/src/catalog.rs').includes('ui.conversation.status.thinking') && read('crates/app/src/catalog.rs').includes('ui.conversation.status.tool') && read('crates/app/src/catalog.rs').includes('ui.conversation.status.answering'), 'live phase labels must live in the catalog');
+
 console.log('UI contract checks passed');
