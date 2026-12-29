@@ -503,13 +503,13 @@ fn rejects_foreign_future_corrupt_and_unavailable_databases() {
     let future = db.0.join("future.db");
     drop(SqliteAgentStore::open(&future).unwrap());
     let connection = Connection::open(&future).unwrap();
-    connection.pragma_update(None, "user_version", 7).unwrap();
+    connection.pragma_update(None, "user_version", 8).unwrap();
     unavailable(&future);
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        7
+        8
     );
 }
 
@@ -611,7 +611,8 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
         let connection = Connection::open(db.path()).unwrap();
         connection
             .execute_batch(
-                "DROP TABLE user_questions;
+                "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE user_questions;
                  DROP TABLE projects;
                  DROP INDEX conversations_by_project;
                  ALTER TABLE conversations DROP COLUMN role;
@@ -659,7 +660,7 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     let blocks_column: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('conversation_messages') WHERE name = 'blocks'",

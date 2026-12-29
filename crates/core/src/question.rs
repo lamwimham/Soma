@@ -115,6 +115,34 @@ pub struct QuestionAnswer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionResolution {
+    Answer(QuestionAnswer),
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename = "user-question-reply")]
+pub struct QuestionReply {
+    pub question_id: QuestionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_turn_id: Option<TaskId>,
+    pub prompt: String,
+    #[serde(flatten)]
+    pub outcome: QuestionReplyOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum QuestionReplyOutcome {
+    Answered {
+        answer: QuestionAnswer,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        option_label: Option<String>,
+    },
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserQuestion {
     pub question_id: QuestionId,
     pub agent_did: AgentDid,
@@ -256,7 +284,10 @@ impl UserQuestion {
             }
         }
         if self.consumed_at.is_some()
-            && (self.status != QuestionStatus::Answered || self.answered_at.is_none())
+            && !matches!(
+                self.status,
+                QuestionStatus::Answered | QuestionStatus::Declined
+            )
         {
             return Err(QuestionStoreError::InvalidInput);
         }

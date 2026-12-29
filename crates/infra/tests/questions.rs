@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 
-use agent_core::conversation::ConversationScope;
+use agent_core::conversation::{
+    Admission, ConversationScope, ConversationStore, ConversationStoreError, ExecutionStop,
+    MessageBody, TurnInput, TurnUpdate,
+};
 use agent_core::identity::{AgentDid, ConversationId, QuestionId, TaskId};
 use agent_core::project::{Project, ProjectStatus, ProjectStore, SessionRole};
 use agent_core::question::{
-    QuestionAnswer, QuestionKind, QuestionOption, QuestionSource, QuestionStatus, QuestionStore,
-    QuestionStoreError, UserQuestion,
+    QuestionAnswer, QuestionKind, QuestionOption, QuestionResolution, QuestionSource,
+    QuestionStatus, QuestionStore, QuestionStoreError, UserQuestion,
 };
 use agent_infra::local::SqliteAgentStore;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -86,6 +89,130 @@ async fn session(store: &SqliteAgentStore, scope: &ConversationScope) {
         .assign_session(scope, None, SessionRole::Lead, now())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn reply_admission_is_atomic_and_replayable_across_connections() {
+    let db = Database::new();
+    let store = db.open();
+    let other = db.open();
+    let scope = scope(42);
+    session(&store, &scope).await;
+    let question = store
+        .create_question(question(&scope, "Which city?", None))
+        .await
+        .unwrap();
+    let input = TurnInput::QuestionReply {
+        question_id: question.question_id,
+        resolution: QuestionResolution::Skip,
+    };
+    let first_id = Uuid::from_u128(1);
+    let second_id = Uuid::from_u128(2);
+    let (first, second) = tokio::join!(
+        store.admit(&scope, first_id, input.clone(), now()),
+        other.admit(&scope, second_id, input.clone(), now()),
+    );
+    let (admission, request_id) = match (first, second) {
+        (Ok(admission), Err(ConversationStoreError::ActiveExecution)) => (admission, first_id),
+        (Err(ConversationStoreError::ActiveExecution), Ok(admission)) => (admission, second_id),
+        result => panic!("expected exactly one admission: {result:?}"),
+    };
+    let Admission::Started(execution) = admission else {
+        panic!("expected a new turn");
+    };
+    let reopened = db.open();
+    let messages = reopened.history(&scope, None, 10).await.unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(
+        matches!(&messages[0].body, MessageBody::QuestionReply(reply) if reply.question_id == question.question_id)
+    );
+    assert_eq!(
+        reopened
+            .admit(&scope, request_id, input.clone(), now())
+            .await
+            .unwrap(),
+        Admission::Existing(execution.clone())
+    );
+    reopened
+        .commit(
+            &scope,
+            execution.execution_id,
+            execution.revision,
+            TurnUpdate::Stop(ExecutionStop::Interrupted),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .admit(&scope, Uuid::from_u128(3), input, now())
+            .await,
+        Err(ConversationStoreError::Question(
+            QuestionStoreError::NotPending
+        ))
+    );
+}
+
+#[tokio::test]
+async fn v6_migration_preserves_pending_questions_and_old_messages() {
+    let db = Database::new();
+    let scope = scope(43);
+    let store = db.open();
+    session(&store, &scope).await;
+    let question = store
+        .create_question(question(&scope, "Still answerable?", None))
+        .await
+        .unwrap();
+    let Admission::Started(execution) = store
+        .admit(
+            &scope,
+            Uuid::from_u128(1),
+            TurnInput::UserMessage("Original user text".to_owned()),
+            now(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new turn");
+    };
+    store
+        .commit(
+            &scope,
+            execution.execution_id,
+            execution.revision,
+            TurnUpdate::Stop(ExecutionStop::Interrupted),
+            now(),
+        )
+        .await
+        .unwrap();
+    drop(store);
+    let connection = Connection::open(db.path()).unwrap();
+    connection
+        .execute_batch(
+            "ALTER TABLE conversation_messages DROP COLUMN source;
+        PRAGMA user_version = 6;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let reopened = db.open();
+    assert_eq!(
+        reopened.history(&scope, None, 10).await.unwrap()[0].body,
+        MessageBody::User("Original user text".to_owned())
+    );
+    let result = reopened
+        .admit(
+            &scope,
+            Uuid::from_u128(2),
+            TurnInput::QuestionReply {
+                question_id: question.question_id,
+                resolution: QuestionResolution::Skip,
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(result, Admission::Started(_)));
 }
 
 #[tokio::test]
@@ -337,7 +464,10 @@ async fn migrates_v5_database_to_question_schema() {
     {
         let connection = Connection::open(db.path()).unwrap();
         connection
-            .execute_batch("DROP TABLE user_questions;")
+            .execute_batch(
+                "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE user_questions;",
+            )
             .unwrap();
         connection
             .pragma_update(None, "user_version", 5u32)
@@ -369,5 +499,5 @@ async fn migrates_v5_database_to_question_schema() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }

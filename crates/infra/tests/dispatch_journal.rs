@@ -151,7 +151,8 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
             .execute_batch(
-                "DROP TABLE user_questions;
+                "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE user_questions;
                  DROP TABLE tool_attempts;
                  DROP TABLE compaction_checkpoints;
                  DROP TABLE projects;
@@ -171,5 +172,5 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
 }

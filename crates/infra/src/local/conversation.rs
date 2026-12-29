@@ -7,12 +7,13 @@ use agent_core::conversation::{
     TurnInput, TurnUpdate, MAX_COMPACTION_SUMMARY_BYTES, MAX_HISTORY_PAGE,
 };
 use agent_core::identity::ExecutionId;
+use agent_core::question::{QuestionReply, QuestionReplyOutcome, QuestionResolution};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Params, Row, TransactionBehavior};
 use uuid::Uuid;
 
-use super::{conversation_unavailable, SqliteAgentStore};
+use super::{conversation_unavailable, question, SqliteAgentStore};
 
 type StoreError = ConversationStoreError;
 
@@ -197,22 +198,43 @@ fn admit(
     let execution_key = execution_id.to_string();
     let created_at = now.to_rfc3339();
     let (task, input_message_id, previous_execution_id) = match input {
-        TurnInput::UserMessage(text) => {
+        TurnInput::UserMessage(_) | TurnInput::QuestionReply { .. } => {
             tx.execute(
                 "INSERT INTO conversations (agent_did, conversation_id, started_at)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
                 params![agent, conversation, created_at],
             )
             .map_err(conversation_unavailable)?;
-            let message_id = insert_message(
-                tx,
-                keys,
-                &execution_key,
-                "user",
-                Some(text),
-                None,
-                &created_at,
-            )?;
+            // 旧版已保存的回答也在接纳事务中交付，避免失败时丢失回答。
+            for answered in question::consume_answered_in(tx, scope, now, 8)? {
+                insert_question_reply(
+                    tx,
+                    keys,
+                    &execution_key,
+                    question::reply_for(answered)?,
+                    &created_at,
+                )?;
+            }
+            let message_id = match input {
+                TurnInput::UserMessage(text) => insert_message(
+                    tx,
+                    keys,
+                    &execution_key,
+                    MessageKind::User,
+                    Some(text),
+                    None,
+                    &created_at,
+                )?,
+                TurnInput::QuestionReply {
+                    question_id,
+                    resolution,
+                } => {
+                    let reply =
+                        question::resolve_for_turn(tx, scope, *question_id, resolution, now)?;
+                    insert_question_reply(tx, keys, &execution_key, reply, &created_at)?
+                }
+                TurnInput::Retry(_) => unreachable!(),
+            };
             let task = Uuid::now_v7();
             tx.execute(
                 "INSERT INTO tasks (agent_did, conversation_id, task_id, input_message_id)
@@ -279,10 +301,10 @@ fn matches_input(
 ) -> Result<bool, StoreError> {
     match input {
         TurnInput::Retry(id) => Ok(execution.previous_execution_id == Some(*id)),
-        TurnInput::UserMessage(_) if execution.previous_execution_id.is_some() => Ok(false),
+        _ if execution.previous_execution_id.is_some() => Ok(false),
         TurnInput::UserMessage(text) => connection
             .query_row(
-                "SELECT text = ?4 FROM conversation_messages
+                "SELECT source IS NULL AND text = ?4 FROM conversation_messages
                  WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id = ?3",
                 params![
                     keys.agent,
@@ -293,6 +315,35 @@ fn matches_input(
                 |row| row.get(0),
             )
             .map_err(conversation_unavailable),
+        TurnInput::QuestionReply {
+            question_id,
+            resolution,
+        } => {
+            let raw: Option<String> = connection
+                .query_row(
+                    "SELECT text FROM conversation_messages
+                 WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id = ?3
+                   AND source = 'user-question-reply'",
+                    params![keys.agent, keys.conversation, execution.input_message_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(conversation_unavailable)?;
+            let Some(raw) = raw else {
+                return Ok(false);
+            };
+            let reply: QuestionReply =
+                serde_json::from_str(&raw).map_err(conversation_unavailable)?;
+            Ok(reply.question_id == *question_id
+                && match (reply.outcome, resolution) {
+                    (
+                        QuestionReplyOutcome::Answered { answer, .. },
+                        QuestionResolution::Answer(expected),
+                    ) => answer == question::normalize_answer(expected.clone()),
+                    (QuestionReplyOutcome::Skipped, QuestionResolution::Skip) => true,
+                    _ => false,
+                })
+        }
     }
 }
 
@@ -390,7 +441,7 @@ fn commit(
                 tx,
                 keys,
                 &execution_key,
-                "assistant",
+                MessageKind::Assistant,
                 assistant_text.as_deref(),
                 Some(&blocks),
                 &created_at,
@@ -407,7 +458,7 @@ fn commit(
                 tx,
                 keys,
                 &execution_key,
-                "assistant",
+                MessageKind::Assistant,
                 Some(&reply),
                 Some(&blocks),
                 &created_at,
@@ -445,15 +496,45 @@ fn commit(
     Ok(execution)
 }
 
+enum MessageKind {
+    User,
+    QuestionReply,
+    Assistant,
+}
+
+fn insert_question_reply(
+    connection: &Connection,
+    keys: &Keys<'_>,
+    execution: &str,
+    reply: QuestionReply,
+    created_at: &str,
+) -> Result<i64, StoreError> {
+    let text = serde_json::to_string(&reply).map_err(conversation_unavailable)?;
+    insert_message(
+        connection,
+        keys,
+        execution,
+        MessageKind::QuestionReply,
+        Some(&text),
+        None,
+        created_at,
+    )
+}
+
 fn insert_message(
     connection: &Connection,
     keys: &Keys<'_>,
     execution: &str,
-    role: &str,
+    kind: MessageKind,
     text: Option<&str>,
     blocks: Option<&[AssistantBlock]>,
     created_at: &str,
 ) -> Result<i64, StoreError> {
+    let (role, source) = match kind {
+        MessageKind::User => ("user", None),
+        MessageKind::QuestionReply => ("user", Some("user-question-reply")),
+        MessageKind::Assistant => ("assistant", None),
+    };
     let blocks = blocks
         .map(serde_json::to_string)
         .transpose()
@@ -461,8 +542,8 @@ fn insert_message(
     connection
         .query_row(
             "INSERT INTO conversation_messages
-                 (agent_did, conversation_id, execution_id, role, text, blocks, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 (agent_did, conversation_id, execution_id, role, text, blocks, created_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              RETURNING message_id",
             params![
                 keys.agent,
@@ -471,7 +552,8 @@ fn insert_message(
                 role,
                 text,
                 blocks,
-                created_at
+                created_at,
+                source
             ],
             |row| row.get(0),
         )
@@ -537,7 +619,7 @@ fn history(
                 ORDER BY message_id DESC LIMIT ?4
              )
              SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at, p.blocks,
-                    c.call_id, c.tool_name, c.arguments, c.outcome, c.duration_ms
+                    c.call_id, c.tool_name, c.arguments, c.outcome, c.duration_ms, p.source
              FROM page p LEFT JOIN tool_calls c USING (agent_did, conversation_id, message_id)
              ORDER BY p.message_id, c.position",
         )
@@ -619,7 +701,7 @@ fn load_active_history(
                 ORDER BY message_id DESC LIMIT ?4
              )
              SELECT p.message_id, p.execution_id, p.role, p.text, p.created_at, p.blocks,
-                    c.call_id, c.tool_name, c.arguments, c.outcome, c.duration_ms
+                    c.call_id, c.tool_name, c.arguments, c.outcome, c.duration_ms, p.source
              FROM page p LEFT JOIN tool_calls c USING (agent_did, conversation_id, message_id)
              ORDER BY p.message_id, c.position",
         )
@@ -839,7 +921,16 @@ fn commit_compaction(
 
 fn read_message(row: &Row<'_>, message_id: i64) -> rusqlite::Result<ConversationMessage> {
     let body = match row.get::<_, String>(2)?.as_str() {
-        "user" => MessageBody::User(row.get(3)?),
+        "user" => {
+            let text: String = row.get(3)?;
+            if row.get::<_, Option<String>>(11)?.is_some() {
+                MessageBody::QuestionReply(
+                    serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                )
+            } else {
+                MessageBody::User(text)
+            }
+        }
         "assistant" => {
             let blocks = match row.get::<_, Option<String>>(5)? {
                 Some(raw) => {

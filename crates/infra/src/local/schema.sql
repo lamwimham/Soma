@@ -70,6 +70,7 @@ CREATE TABLE conversation_messages (
     conversation_id TEXT NOT NULL,
     execution_id TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    source TEXT CHECK (source IS NULL OR (role = 'user' AND source = 'user-question-reply')),
     text TEXT,
     blocks TEXT CHECK (blocks IS NULL OR json_type(blocks) = 'array'),
     created_at TEXT NOT NULL,

@@ -81,6 +81,7 @@ const state = {
     workspaceChanging: false,
     questions: [],
     questionDrafts: {},
+    questionContinuations: new Map(),
     hiddenQuestions: new Set(),
     projects: [],
     defaultProjectId: null,
@@ -326,6 +327,9 @@ const state = {
     const blocking = hasBlockingQuestion();
     const inputDisabled = state.busy || !state.providerReady || blocking;
     $('composerInput').disabled = inputDisabled;
+    $('questionPanel')?.querySelectorAll('.question-submit, .question-skip').forEach((button) => {
+      button.disabled = state.busy || !state.providerReady;
+    });
     const send = $('sendBtn');
     if (send) {
       send.classList.toggle('is-stop', state.busy);
@@ -558,6 +562,17 @@ const state = {
     card.append(create('p', 'question-title', text('ui.question.title')));
     card.append(create('p', 'question-prompt', question.prompt || ''));
 
+    const continuation = state.questionContinuations.get(sessionTarget().sessionId);
+    if (continuation?.questionId === question.question_id && !continuation.streaming) {
+      if (continuation.admitted) {
+        card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
+      }
+      const status = create('p', 'question-status', text('ui.question.continuing'));
+      status.setAttribute('role', 'status');
+      card.append(status);
+      return card;
+    }
+
     if (question.status !== 'pending') {
       card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
       const answer = questionAnswerText(question);
@@ -632,30 +647,8 @@ const state = {
     actions.append(submit, skip, later);
     card.append(actions);
 
-    const runQuestionAction = async (command, payload, button) => {
-      const target = sessionTarget();
-      error.hidden = true;
-      submit.disabled = true;
-      skip.disabled = true;
-      const previousLabel = button.textContent;
-      button.textContent = text('ui.question.sending');
-      try {
-        const updated = await invoke(command, { ...payload, ...targetArgs(target) });
-        if (!isActiveTarget(target)) return;
-        state.questions = state.questions.map((item) =>
-          item.question_id === updated.question_id ? updated : item,
-        );
-        delete state.questionDrafts[question.question_id];
-        renderQuestions();
-      } catch (failure) {
-        if (!isActiveTarget(target)) return;
-        submit.disabled = false;
-        skip.disabled = false;
-        button.textContent = previousLabel;
-        error.hidden = false;
-        error.textContent = questionErrorMessage(failure);
-      }
-    };
+    const runQuestionAction = (command, payload = {}) =>
+      startTurn({ mode: 'question', command, payload: { questionId: question.question_id, ...payload } });
 
     submit.addEventListener('click', () => {
       const latest = state.questionDrafts[question.question_id] || {};
@@ -669,15 +662,13 @@ const state = {
       runQuestionAction(
         'answer_question',
         {
-          questionId: question.question_id,
           optionId,
           text: textValue || null,
         },
-        submit,
       );
     });
     skip.addEventListener('click', () => {
-      runQuestionAction('decline_question', { questionId: question.question_id }, skip);
+      runQuestionAction('decline_question');
     });
     later.addEventListener('click', () => {
       state.hiddenQuestions.add(question.question_id);
@@ -810,8 +801,16 @@ const state = {
     if (!state.busy || state.cancelRequested) return;
     const requestId = typeof payload.request_id === 'string' ? payload.request_id : '';
     if (!requestId) return;
+    const continuation = state.questionContinuations.get(sessionTarget().sessionId);
     if (payload.kind === 'reset') {
       setActiveStreamId(requestId);
+      if (continuation && !continuation.admitted) {
+        continuation.admitted = true;
+        state.questions = state.questions.map((question) => question.question_id === continuation.questionId
+          ? { ...question, status: continuation.answer ? 'answered' : 'declined', answer: continuation.answer }
+          : question);
+        renderQuestions();
+      }
       setWorkingPhase('thinking');
       flushStreamingDraftToProcess();
       if (state.liveProcess) state.liveProcess.beginRound();
@@ -845,6 +844,10 @@ const state = {
       return;
     }
     if (payload.kind !== 'delta' || typeof payload.text !== 'string' || !payload.text) return;
+    if (continuation && !continuation.streaming) {
+      continuation.streaming = true;
+      renderQuestions();
+    }
     setWorkingPhase('answering');
     if (state.liveProcess) state.liveProcess.endReasoning();
     const row = ensureStreamingDraft();
@@ -3749,23 +3752,50 @@ const state = {
     document.querySelectorAll('.turn-feedback').forEach((row) => row.remove());
     if (mode === 'send') appendOptimisticUser(outgoing);
     setBusy(true);
+    if (mode === 'question') {
+      const { questionId, optionId, text: answerText } = options.payload;
+      state.questionContinuations.set(target.sessionId, {
+        questionId,
+        answer: options.command === 'answer_question' ? { option_id: optionId, text: answerText } : null,
+        admitted: false,
+        streaming: false,
+      });
+      renderQuestions();
+    }
     appendWorking();
     let turn;
     try {
       if (mode === 'send') {
         turn = await invoke('send_message', { input: outgoing, ...targetArgs(target) });
+      } else if (mode === 'question') {
+        turn = await invoke(options.command, { ...options.payload, ...targetArgs(target) });
       } else {
         turn = await invoke('retry_turn', targetArgs(target));
       }
-    } catch (_) {
+    } catch (failure) {
+      if (mode === 'question') {
+        state.questionContinuations.delete(target.sessionId);
+        sessionStore.setBusy(false, target);
+        if (!isActiveTarget(target)) return;
+        const selection = activeProjectSelection;
+        removeWorking();
+        setBusy(false);
+        await loadQuestions();
+        if (!isActiveTarget(target, selection)) return;
+        appendErrorCard(questionErrorMessage(failure), false);
+        return;
+      }
       turn = {
         request_id: '',
         session_id: target.sessionId,
         project_id: target.projectId,
         status: 'failed',
         error: { code: 'generic', message: text('error.generic') },
-        messages: state.serverMessages.slice(),
       };
+    }
+    if (mode === 'question') {
+      state.questionContinuations.delete(target.sessionId);
+      if (isActiveTarget(target)) delete state.questionDrafts[options.payload.questionId];
     }
     await handleTurnResult(turn, target);
   }
