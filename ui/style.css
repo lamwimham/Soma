@@ -734,6 +734,13 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .composer-card.busy { opacity: 0.65; }
 .composer-card.busy input { cursor: default; }
 .composer-row { display: flex; align-items: center; justify-content: flex-end; gap: 12px; padding: 0 8px 8px; min-width: 0; }
+.composer-permission { position: relative; display: inline-flex; align-items: center; height: 28px; margin-right: auto; border-radius: 999px; color: var(--ink-2); background: transparent; transition: background-color 0.1s ease; }
+.composer-permission:hover { background: var(--interactive); color: var(--ink); }
+.composer-permission:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
+.composer-permission select { appearance: none; -webkit-appearance: none; height: 100%; padding: 0 24px 0 10px; border: 0; border-radius: 999px; outline: none; background: transparent; color: inherit; font-family: inherit; font-size: 12px; line-height: 18px; cursor: pointer; }
+.composer-permission select:disabled { opacity: 0.5; cursor: default; }
+.composer-permission select option { color: var(--ink); background: var(--bg-base); }
+.composer-permission svg { position: absolute; right: 7px; width: 12px; height: 12px; color: var(--caption); pointer-events: none; }
 .send-btn {
   width: 32px;
   height: 32px;

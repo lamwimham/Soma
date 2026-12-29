@@ -81,12 +81,13 @@ const state = {
     workspaceChanging: false,
     questions: [],
     questionDrafts: {},
+    questionContinuations: new Map(),
     hiddenQuestions: new Set(),
     projects: [],
     defaultProjectId: null,
     activeProjectId: null,
     pinnedProjects: [],
-    projectSwitcherOpen: false,
+    projectSwitcherProjects: null,
     projectSearchQuery: '',
   };
 
@@ -99,6 +100,9 @@ const state = {
   let workspaceToastTimer = null;
   let locatedHighlightTimer = null;
   let activityDetailSeq = 0;
+  let projectSelection = 0;
+  let activeProjectSelection = 0;
+  let projectOverviewRequest = 0;
   const openWith = { path: null, trigger: null };
 
   const $ = (id) => document.getElementById(id);
@@ -130,7 +134,8 @@ const state = {
     return targetArgs(sessionTarget());
   }
 
-  function isActiveTarget(target) {
+  function isActiveTarget(target, selection = activeProjectSelection) {
+    if (selection !== activeProjectSelection) return false;
     const active = sessionTarget();
     if (!target || target.sessionId !== active.sessionId) return false;
     if (target.projectId !== null && active.projectId !== null) {
@@ -252,8 +257,10 @@ const state = {
   });
 
   function renderPermissionMode() {
-    const select = $('permissionMode');
-    if (select) select.value = state.permissionMode;
+    for (const id of ['permissionMode', 'composerPermissionMode']) {
+      const select = $(id);
+      if (select) select.value = state.permissionMode;
+    }
     guideRefreshers.forEach((refresh) => refresh());
   }
 
@@ -322,6 +329,9 @@ const state = {
     const blocking = hasBlockingQuestion();
     const inputDisabled = state.busy || !state.providerReady || blocking;
     $('composerInput').disabled = inputDisabled;
+    $('questionPanel')?.querySelectorAll('.question-submit, .question-skip').forEach((button) => {
+      button.disabled = state.busy || !state.providerReady;
+    });
     const send = $('sendBtn');
     if (send) {
       send.classList.toggle('is-stop', state.busy);
@@ -345,8 +355,10 @@ const state = {
       send.setAttribute('aria-label', aria);
       send.title = title;
     }
-    const permissions = $('permissionMode');
-    if (permissions) permissions.disabled = state.busy;
+    for (const id of ['permissionMode', 'composerPermissionMode']) {
+      const permissions = $(id);
+      if (permissions) permissions.disabled = state.busy;
+    }
     const modelSubmit = $('modelSubmit');
     if (modelSubmit) modelSubmit.disabled = state.busy;
     if ($('workspaceChip')) $('workspaceChip').disabled = state.busy;
@@ -363,7 +375,7 @@ const state = {
   }
 
   function focusComposer() {
-    if (state.providerReady && !state.busy) {
+    if (state.providerReady && !state.busy && !state.projectSwitcherProjects) {
       $('composerInput').focus({ preventScroll: true });
     }
   }
@@ -554,6 +566,17 @@ const state = {
     card.append(create('p', 'question-title', text('ui.question.title')));
     card.append(create('p', 'question-prompt', question.prompt || ''));
 
+    const continuation = state.questionContinuations.get(sessionTarget().sessionId);
+    if (continuation?.questionId === question.question_id && !continuation.streaming) {
+      if (continuation.admitted) {
+        card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
+      }
+      const status = create('p', 'question-status', text('ui.question.continuing'));
+      status.setAttribute('role', 'status');
+      card.append(status);
+      return card;
+    }
+
     if (question.status !== 'pending') {
       card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
       const answer = questionAnswerText(question);
@@ -628,30 +651,8 @@ const state = {
     actions.append(submit, skip, later);
     card.append(actions);
 
-    const runQuestionAction = async (command, payload, button) => {
-      const target = sessionTarget();
-      error.hidden = true;
-      submit.disabled = true;
-      skip.disabled = true;
-      const previousLabel = button.textContent;
-      button.textContent = text('ui.question.sending');
-      try {
-        const updated = await invoke(command, { ...payload, ...targetArgs(target) });
-        if (!isActiveTarget(target)) return;
-        state.questions = state.questions.map((item) =>
-          item.question_id === updated.question_id ? updated : item,
-        );
-        delete state.questionDrafts[question.question_id];
-        renderQuestions();
-      } catch (failure) {
-        if (!isActiveTarget(target)) return;
-        submit.disabled = false;
-        skip.disabled = false;
-        button.textContent = previousLabel;
-        error.hidden = false;
-        error.textContent = questionErrorMessage(failure);
-      }
-    };
+    const runQuestionAction = (command, payload = {}) =>
+      startTurn({ mode: 'question', command, payload: { questionId: question.question_id, ...payload } });
 
     submit.addEventListener('click', () => {
       const latest = state.questionDrafts[question.question_id] || {};
@@ -665,15 +666,13 @@ const state = {
       runQuestionAction(
         'answer_question',
         {
-          questionId: question.question_id,
           optionId,
           text: textValue || null,
         },
-        submit,
       );
     });
     skip.addEventListener('click', () => {
-      runQuestionAction('decline_question', { questionId: question.question_id }, skip);
+      runQuestionAction('decline_question');
     });
     later.addEventListener('click', () => {
       state.hiddenQuestions.add(question.question_id);
@@ -705,16 +704,17 @@ const state = {
 
   async function loadQuestions() {
     const target = sessionTarget();
+    const selection = activeProjectSelection;
     try {
       const list = await invoke('questions', {
         includeResolved: true,
         ...targetArgs(target),
       });
-      if (!isActiveTarget(target)) return;
+      if (!isActiveTarget(target, selection)) return;
       state.questions = Array.isArray(list) ? list : [];
       renderQuestions();
     } catch (_) {
-      if (!isActiveTarget(target)) return;
+      if (!isActiveTarget(target, selection)) return;
       state.questions = [];
       renderQuestions();
     }
@@ -805,8 +805,16 @@ const state = {
     if (!state.busy || state.cancelRequested) return;
     const requestId = typeof payload.request_id === 'string' ? payload.request_id : '';
     if (!requestId) return;
+    const continuation = state.questionContinuations.get(sessionTarget().sessionId);
     if (payload.kind === 'reset') {
       setActiveStreamId(requestId);
+      if (continuation && !continuation.admitted) {
+        continuation.admitted = true;
+        state.questions = state.questions.map((question) => question.question_id === continuation.questionId
+          ? { ...question, status: continuation.answer ? 'answered' : 'declined', answer: continuation.answer }
+          : question);
+        renderQuestions();
+      }
       setWorkingPhase('thinking');
       flushStreamingDraftToProcess();
       if (state.liveProcess) state.liveProcess.beginRound();
@@ -840,6 +848,10 @@ const state = {
       return;
     }
     if (payload.kind !== 'delta' || typeof payload.text !== 'string' || !payload.text) return;
+    if (continuation && !continuation.streaming) {
+      continuation.streaming = true;
+      renderQuestions();
+    }
     setWorkingPhase('answering');
     if (state.liveProcess) state.liveProcess.endReasoning();
     const row = ensureStreamingDraft();
@@ -1254,7 +1266,7 @@ const state = {
     else pinned.add(projectId);
     state.pinnedProjects = Array.from(pinned);
     persistPinnedProjects();
-    if (state.projectSwitcherOpen) renderProjectSwitcher();
+    if (state.projectSwitcherProjects) renderProjectSwitcher();
     if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
       renderProjectsControl();
     }
@@ -1338,7 +1350,7 @@ const state = {
 
   function renderProjectSwitcher() {
     const list = $('projectSwitcherList');
-    if (!list) return;
+    if (!list || !state.projectSwitcherProjects) return;
     list.replaceChildren();
     const query = state.projectSearchQuery || '';
     const inboxLabel = text('ui.project.inbox');
@@ -1348,7 +1360,7 @@ const state = {
       list.append(projectSwitcherRow(null, true));
     }
     const { pinned, recent } = orderProjects(
-      activeProjects(state.projects),
+      state.projectSwitcherProjects,
       state.pinnedProjects,
       query,
     );
@@ -1368,7 +1380,8 @@ const state = {
     const panel = $('projectSwitcher');
     const chip = $('projectChip');
     if (!panel || !chip) return;
-    state.projectSwitcherOpen = true;
+    // 异步刷新只更新目录，展开期间保留列表，避免替换按下中的按钮。
+    state.projectSwitcherProjects = activeProjects(state.projects);
     state.projectSearchQuery = '';
     panel.hidden = false;
     chip.setAttribute('aria-expanded', 'true');
@@ -1380,8 +1393,8 @@ const state = {
 
   function closeProjectSwitcher(options = {}) {
     const { restoreFocus = true } = options;
-    if (!state.projectSwitcherOpen) return;
-    state.projectSwitcherOpen = false;
+    if (!state.projectSwitcherProjects) return;
+    state.projectSwitcherProjects = null;
     const panel = $('projectSwitcher');
     const chip = $('projectChip');
     if (panel) panel.hidden = true;
@@ -1392,7 +1405,7 @@ const state = {
   }
 
   function toggleProjectSwitcher() {
-    if (state.projectSwitcherOpen) closeProjectSwitcher();
+    if (state.projectSwitcherProjects) closeProjectSwitcher();
     else openProjectSwitcher();
   }
 
@@ -1408,17 +1421,26 @@ const state = {
     if (composer) composer.value = session.draft || '';
   }
 
-  async function activateProject(projectId, options = {}) {
-    const normalized = typeof projectId === 'string' && projectId ? projectId : null;
+  async function activateProject(projectId, selection, { focus = false } = {}) {
+    if (selection !== projectSelection) return;
+    let session;
+    try {
+      session = await invoke('project_session', { projectId });
+    } catch (error) {
+      if (selection === projectSelection) throw error;
+      return;
+    }
+    if (selection !== projectSelection) return;
     const composer = $('composerInput');
     if (composer && sessionTarget().sessionId) sessionStore.setDraft(composer.value);
     const wrap = $('threadWrap');
     if (wrap && sessionTarget().sessionId) sessionStore.setScrollTop(wrap.scrollTop);
-    const session = await invoke('project_session', { projectId: normalized });
     const target = {
       sessionId: session.session_id,
       projectId: session.project_id || null,
     };
+    // 当前视图的序号独立于待完成的选择，同一会话再次打开也能拒绝旧结果。
+    activeProjectSelection = selection;
     state.activeProjectId = target.projectId;
     writeProjectPreference(target.projectId);
     sessionStore.activate(target);
@@ -1441,7 +1463,9 @@ const state = {
     updateComposer();
     document.body.classList.remove('has-messages');
     await loadHistory();
+    if (!isActiveTarget(target, selection)) return;
     await loadQuestions();
+    if (!isActiveTarget(target, selection)) return;
     const threadWrap = $('threadWrap');
     if (threadWrap) threadWrap.scrollTop = sessionStore.scrollTop();
     if (state.busy) appendWorking();
@@ -1449,22 +1473,24 @@ const state = {
     updateContextViews();
     updateWorkbenchViews();
     updateComposer();
-    if (options.focus) focusComposer();
+    if (focus && selection === projectSelection) focusComposer();
   }
 
   async function switchProject(projectId) {
-    const normalized = typeof projectId === 'string' && projectId ? projectId : null;
+    const selection = ++projectSelection;
     closeProjectSwitcher({ restoreFocus: false });
     try {
-      await activateProject(normalized, { focus: true });
+      await activateProject(projectId, selection, { focus: true });
     } catch (error) {
-      showWorkspaceToast(projectErrorMessage(error));
+      if (selection === projectSelection) showWorkspaceToast(projectErrorMessage(error));
     }
   }
 
   async function loadProjectOverview() {
+    const request = ++projectOverviewRequest;
     try {
       const overview = await invoke('projects_overview');
+      if (request !== projectOverviewRequest) return;
       state.projects = Array.isArray(overview && overview.projects) ? overview.projects : [];
       state.defaultProjectId =
         overview && typeof overview.default_project_id === 'string'
@@ -1472,18 +1498,20 @@ const state = {
           : null;
     } catch (_) {
       /* keep previous overview when the host is temporarily unavailable */
+      return;
     }
     state.pinnedProjects = state.pinnedProjects.filter((id) =>
       state.projects.some((project) => project.project_id === id),
     );
     updateProjectChip();
-    if (state.projectSwitcherOpen) renderProjectSwitcher();
     if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
       renderProjectsControl();
     }
   }
 
   async function createProjectAndSwitch() {
+    const selection = ++projectSelection;
+    closeProjectSwitcher({ restoreFocus: false });
     showProjectsError('');
     showProjectsStatus('');
     try {
@@ -1493,7 +1521,7 @@ const state = {
         aliases: [],
       });
       await loadProjectOverview();
-      await switchProject(created.project_id);
+      await activateProject(created.project_id, selection, { focus: true });
       showWorkspaceToast(text('ui.project.created'));
       if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
         renderProjectsControl();
@@ -1524,21 +1552,13 @@ const state = {
     node.textContent = message || '';
   }
 
-  async function fallbackProjectAfterRemoval(removedProjectId) {
-    const overview = await invoke('projects_overview').catch(() => null);
-    if (overview) {
-      state.projects = Array.isArray(overview.projects) ? overview.projects : [];
-      state.defaultProjectId =
-        overview && typeof overview.default_project_id === 'string'
-          ? overview.default_project_id
-          : null;
-      updateProjectChip();
-    }
+  async function fallbackProjectAfterRemoval(removedProjectId, selection) {
+    if (selection !== projectSelection || state.activeProjectId !== removedProjectId) return;
     const fallback = resolveInitialProjectId(
       { present: false, projectId: null },
       state.projects.filter((project) => project.project_id !== removedProjectId),
     );
-    await activateProject(fallback, { focus: false });
+    await activateProject(fallback, ++projectSelection);
   }
 
   async function saveProjectCard(project, fields, overrides = {}) {
@@ -1549,6 +1569,7 @@ const state = {
       return null;
     }
     const status = overrides.status || project.status;
+    const selection = projectSelection;
     try {
       const updated = await invoke('update_project', {
         projectId: project.project_id,
@@ -1558,8 +1579,8 @@ const state = {
         status,
       });
       await loadProjectOverview();
-      if (status === 'archived' && state.activeProjectId === project.project_id) {
-        await fallbackProjectAfterRemoval(project.project_id);
+      if (status === 'archived') {
+        await fallbackProjectAfterRemoval(project.project_id, selection);
       }
       renderProjectsControl();
       showProjectsStatus(
@@ -1578,11 +1599,11 @@ const state = {
     if (!confirmed) return;
     showProjectsError('');
     showProjectsStatus('');
-    const wasActive = state.activeProjectId === project.project_id;
+    const selection = projectSelection;
     try {
       await invoke('delete_project', { projectId: project.project_id });
       await loadProjectOverview();
-      if (wasActive) await fallbackProjectAfterRemoval(project.project_id);
+      await fallbackProjectAfterRemoval(project.project_id, selection);
       renderProjectsControl();
       showProjectsStatus(text('ui.project.deleted'));
     } catch (error) {
@@ -1616,14 +1637,16 @@ const state = {
     if (!confirmed) return;
     showProjectsError('');
     showProjectsStatus('');
+    const selection = projectSelection;
     try {
       await invoke('merge_projects', {
         sourceId: project.project_id,
         targetId,
       });
-      const wasActive = state.activeProjectId === project.project_id;
       await loadProjectOverview();
-      if (wasActive) await activateProject(targetId, { focus: false });
+      if (selection === projectSelection && state.activeProjectId === project.project_id) {
+        await activateProject(targetId, ++projectSelection);
+      }
       renderProjectsControl();
       showProjectsStatus(text('ui.project.merged'));
     } catch (error) {
@@ -1759,13 +1782,14 @@ const state = {
 
   async function refreshContextCheckpoint() {
     const target = sessionTarget();
+    const selection = activeProjectSelection;
     try {
       const checkpoint = await invoke('context_checkpoint', targetArgs(target));
-      if (!isActiveTarget(target)) return;
+      if (!isActiveTarget(target, selection)) return;
       state.contextCheckpoint = checkpoint && typeof checkpoint === 'object' ? checkpoint : null;
       state.contextError = '';
     } catch (error) {
-      if (!isActiveTarget(target)) return;
+      if (!isActiveTarget(target, selection)) return;
       if (error && error.code === 'context_not_found') {
         state.contextCheckpoint = null;
         state.contextError = '';
@@ -3732,23 +3756,50 @@ const state = {
     document.querySelectorAll('.turn-feedback').forEach((row) => row.remove());
     if (mode === 'send') appendOptimisticUser(outgoing);
     setBusy(true);
+    if (mode === 'question') {
+      const { questionId, optionId, text: answerText } = options.payload;
+      state.questionContinuations.set(target.sessionId, {
+        questionId,
+        answer: options.command === 'answer_question' ? { option_id: optionId, text: answerText } : null,
+        admitted: false,
+        streaming: false,
+      });
+      renderQuestions();
+    }
     appendWorking();
     let turn;
     try {
       if (mode === 'send') {
         turn = await invoke('send_message', { input: outgoing, ...targetArgs(target) });
+      } else if (mode === 'question') {
+        turn = await invoke(options.command, { ...options.payload, ...targetArgs(target) });
       } else {
         turn = await invoke('retry_turn', targetArgs(target));
       }
-    } catch (_) {
+    } catch (failure) {
+      if (mode === 'question') {
+        state.questionContinuations.delete(target.sessionId);
+        sessionStore.setBusy(false, target);
+        if (!isActiveTarget(target)) return;
+        const selection = activeProjectSelection;
+        removeWorking();
+        setBusy(false);
+        await loadQuestions();
+        if (!isActiveTarget(target, selection)) return;
+        appendErrorCard(questionErrorMessage(failure), false);
+        return;
+      }
       turn = {
         request_id: '',
         session_id: target.sessionId,
         project_id: target.projectId,
         status: 'failed',
         error: { code: 'generic', message: text('error.generic') },
-        messages: state.serverMessages.slice(),
       };
+    }
+    if (mode === 'question') {
+      state.questionContinuations.delete(target.sessionId);
+      if (isActiveTarget(target)) delete state.questionDrafts[options.payload.questionId];
     }
     await handleTurnResult(turn, target);
   }
@@ -3757,6 +3808,7 @@ const state = {
     if (turn && typeof turn.session_id === 'string' && !responseMatchesTarget(turn, target)) return;
     sessionStore.completeTurn(target, turn && Array.isArray(turn.messages) ? { messages: turn.messages } : null);
     if (!isActiveTarget(target)) return;
+    const selection = activeProjectSelection;
     // 取消点击若与正常完成竞态，以服务端已完成为准，避免把成功回合标成停止。
     const cancelled = !!turn && (turn.status === 'cancelled' || (state.cancelRequested && turn.status !== 'completed'));
     removeStreamingDraft();
@@ -3788,8 +3840,10 @@ const state = {
     updateEmptyState();
     updateWorkbenchViews();
     await loadQuestions();
+    if (!isActiveTarget(target, selection)) return;
     if (turn && turn.stats && Number(turn.stats.compactions) > 0) {
       await refreshContextCheckpoint();
+      if (!isActiveTarget(target, selection)) return;
     }
 
     if (cancelled) {
@@ -3834,9 +3888,10 @@ const state = {
 
   async function loadHistory() {
     const target = sessionTarget();
+    const selection = activeProjectSelection;
     try {
       const messages = await invoke('history', targetArgs(target));
-      if (!isActiveTarget(target)) return;
+      if (!isActiveTarget(target, selection)) return;
       state.serverMessages = Array.isArray(messages) ? messages : [];
       state.turnMeta = {};
       storeSessionMessages(state.serverMessages, state.turnMeta);
@@ -3847,9 +3902,9 @@ const state = {
       renderThread();
       updateEmptyState();
       await refreshContextCheckpoint();
-      updateWorkbenchViews();
+      if (isActiveTarget(target, selection)) updateWorkbenchViews();
     } catch (_) {
-      if (!isActiveTarget(target)) return;
+      if (!isActiveTarget(target, selection)) return;
       state.serverMessages = [];
       state.turnMeta = {};
       storeSessionMessages(state.serverMessages, state.turnMeta);
@@ -3865,6 +3920,7 @@ const state = {
   }
 
   async function enterApp(bootstrap) {
+    const selection = ++projectSelection;
     if (bootstrap) applyBootstrap(bootstrap);
     hideSetup();
     $('app').hidden = false;
@@ -3915,7 +3971,7 @@ const state = {
     await loadProjectOverview();
     const preference = readProjectPreference();
     const initialProjectId = resolveInitialProjectId(preference, state.projects);
-    await activateProject(initialProjectId, { focus: true });
+    await activateProject(initialProjectId, selection, { focus: true });
   }
 
   async function showBootError() {
@@ -3998,7 +4054,7 @@ const state = {
       $('projectsCreateBtn').addEventListener('click', () => createProjectAndSwitch());
     }
     document.addEventListener('click', (event) => {
-      if (!state.projectSwitcherOpen) return;
+      if (!state.projectSwitcherProjects) return;
       const panel = $('projectSwitcher');
       const chip = $('projectChip');
       if (
@@ -4023,7 +4079,7 @@ const state = {
       });
     });
     $('modelForm').addEventListener('submit', updateModel);
-    $('permissionMode').addEventListener('change', async (event) => {
+    const changePermissionMode = async (event) => {
       const mode = event.target.value;
       if (mode === state.permissionMode) return;
       event.target.disabled = true;
@@ -4036,7 +4092,9 @@ const state = {
         renderPermissionMode();
         updateComposer();
       }
-    });
+    };
+    $('permissionMode').addEventListener('change', changePermissionMode);
+    $('composerPermissionMode').addEventListener('change', changePermissionMode);
     $('previewClose').addEventListener('click', closePreview);
     $('previewModal').addEventListener('click', (event) => {
       if (event.target === $('previewModal')) closePreview();
@@ -4051,7 +4109,7 @@ const state = {
         closeOpenWithDialog();
       } else if (!$('previewModal').hidden) {
         closePreview();
-      } else if (state.projectSwitcherOpen) {
+      } else if (state.projectSwitcherProjects) {
         closeProjectSwitcher();
       } else {
         shell.handleEscape();

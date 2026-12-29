@@ -19,7 +19,9 @@ use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::project::{Project, ProjectStatus, ProjectStoreError};
-use agent_core::question::{QuestionAnswer, QuestionStoreError, UserQuestion};
+use agent_core::question::{
+    QuestionAnswer, QuestionReplyOutcome, QuestionResolution, QuestionStoreError, UserQuestion,
+};
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot};
@@ -102,7 +104,7 @@ const UI_KEYS: &[&str] = &[
     "ui.question.status.expired",
     "ui.question.status.cancelled",
     "ui.question.status.pending",
-    "ui.question.sending",
+    "ui.question.continuing",
     "ui.question.unavailable",
     "a11y.question_panel",
     "a11y.question_card",
@@ -1510,6 +1512,11 @@ async fn run_input(
     let outcome = host
         .run_turn_streaming(&target.scope, request_id, input, &cancellation, &stream)
         .await;
+    if let Err(HostError::Loop(AgentLoopError::Store(ConversationStoreError::Question(error)))) =
+        &outcome
+    {
+        return Err(ui_error(&state, &HostError::Question(*error)));
+    }
     let messages = history_views(&host, &target.scope, &state.translator).await;
     let request_id = correlation.request_id;
     let session_id = correlation.session_id;
@@ -1597,41 +1604,51 @@ pub async fn questions(
 #[tauri::command]
 pub async fn answer_question(
     state: State<'_, AppState>,
+    window: WebviewWindow,
     question_id: String,
     option_id: Option<String>,
     text: Option<String>,
     session_id: Option<String>,
     project_id: Option<String>,
-) -> Result<QuestionView, UiError> {
+) -> Result<TurnView, UiError> {
     let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let question_id = parse_question_id(&state, &question_id)?;
     let answer = QuestionAnswer {
         option_id: option_id.filter(|value| !value.trim().is_empty()),
         text: text.filter(|value| !value.trim().is_empty()),
     };
-    let question = state
-        .host()
-        .answer_question(&target.scope, question_id, answer)
-        .await
-        .map_err(|error| ui_error(&state, &error))?;
-    Ok(question_view(question))
+    run_input(
+        state,
+        window,
+        TurnInput::QuestionReply {
+            question_id,
+            resolution: QuestionResolution::Answer(answer),
+        },
+        target,
+    )
+    .await
 }
 
 #[tauri::command]
 pub async fn decline_question(
     state: State<'_, AppState>,
+    window: WebviewWindow,
     question_id: String,
     session_id: Option<String>,
     project_id: Option<String>,
-) -> Result<QuestionView, UiError> {
+) -> Result<TurnView, UiError> {
     let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
     let question_id = parse_question_id(&state, &question_id)?;
-    let question = state
-        .host()
-        .decline_question(&target.scope, question_id)
-        .await
-        .map_err(|error| ui_error(&state, &error))?;
-    Ok(question_view(question))
+    run_input(
+        state,
+        window,
+        TurnInput::QuestionReply {
+            question_id,
+            resolution: QuestionResolution::Skip,
+        },
+        target,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2556,10 +2573,26 @@ fn context_checkpoint_view(checkpoint: CompactionCheckpoint) -> ContextCheckpoin
 
 fn message_view(message: &ConversationMessage, translator: &Translator) -> MessageView {
     match &message.body {
-        MessageBody::User(text) => MessageView {
+        MessageBody::User(_) | MessageBody::QuestionReply(_) => MessageView {
             message_id: message.message_id,
             role: "user".to_owned(),
-            text: text.clone(),
+            text: match &message.body {
+                MessageBody::User(text) => text.clone(),
+                MessageBody::QuestionReply(reply) => match &reply.outcome {
+                    QuestionReplyOutcome::Answered {
+                        answer,
+                        option_label,
+                    } => [option_label.as_deref(), answer.text.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    QuestionReplyOutcome::Skipped => {
+                        translator.translate("ui.question.status.declined", &[])
+                    }
+                },
+                MessageBody::Assistant { .. } => unreachable!(),
+            },
             tool_calls: Vec::new(),
             blocks: Vec::new(),
             created_at: message.created_at.to_rfc3339(),

@@ -404,7 +404,7 @@ assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_re
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
 assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('aliases TEXT') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
 assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 6;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v5 to schema v6');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 7;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v6 to schema v7');
 assert.ok(localSchema.includes('CREATE TABLE user_questions') && localV6.includes('CREATE TABLE user_questions') && localV6.includes('FOREIGN KEY (agent_did, conversation_id)'), 'schema v6 must persist session-scoped user questions');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
@@ -482,5 +482,15 @@ for (const marker of ["$('sendBtn').addEventListener('click'", "classList.toggle
   assert.ok(app.includes(marker), `send/stop and live phase marker missing: ${marker}`);
 }
 assert.ok(read('crates/app/src/catalog.rs').includes('ui.conversation.status.thinking') && read('crates/app/src/catalog.rs').includes('ui.conversation.status.tool') && read('crates/app/src/catalog.rs').includes('ui.conversation.status.answering'), 'live phase labels must live in the catalog');
+
+// 17. Permission mode quick switch at the bottom-left of the composer.
+assert.ok(indexHtml.includes('id="composerPermissionMode"') && indexHtml.includes('class="composer-permission"'), 'composer must include the permission mode switch at its bottom-left');
+for (const marker of ['value="read_only"', 'value="workspace_write"', 'value="full_access"']) {
+  assert.ok(indexHtml.includes(marker), `composer permission switch must expose ${marker}`);
+}
+for (const marker of ["$('permissionMode').addEventListener('change', changePermissionMode)", "$('composerPermissionMode').addEventListener('change', changePermissionMode)", "for (const id of ['permissionMode', 'composerPermissionMode'])"]) {
+  assert.ok(app.includes(marker), `permission switches must stay synchronized: ${marker}`);
+}
+assert.ok(styleCss.includes('.composer-permission {') && styleCss.includes('margin-right: auto;'), 'composer permission switch must sit bottom-left with page-consistent styling');
 
 console.log('UI contract checks passed');

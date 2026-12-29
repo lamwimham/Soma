@@ -97,7 +97,7 @@ write/read isolation, Inbox default behavior, overlap rejection, symlink escapes
 and Worker Full Access sandbox enforcement; security boundaries are recorded in
 [desktop security](desktop-security.md).
 
-## AskQuestion contract (Phase 1 implemented)
+## AskQuestion continuation
 
 - Schema v6 stores `user_questions` with `agent_did`, `question_id`, nullable `project_id`,
   `conversation_id` (Session), `turn_id` (Turn TaskId), `source` (`lead|worker|system`), `kind`
@@ -108,10 +108,19 @@ and Worker Full Access sandbox enforcement; security boundaries are recorded in
   scoped to the current Session/Turn and Project. The inline Lead UI offers option buttons, free
   text, submit, skip (`declined`), and later (local hide); unresolved and resolved questions
   survive reload/restart.
-- The host atomically consumes answered questions at the originating Session's next Turn and
-  adds bounded Q/A context to that turn only; stale or repeated answers are rejected, and other
-  Sessions never receive them. Archiving/deleting a Project or cancelling a Session resolves
-  pending/undelivered questions as `cancelled`; expired questions become `expired`.
+- Answer and Skip start a new Turn in the originating Lead Session through the same admission and
+  streaming path as Send. Admission joins the question, resolution, and sourced user message in
+  one SQLite transaction. An active Turn leaves the question pending. Replays and repeated
+  submissions cannot create another reply. Failed model calls retain the committed input for
+  explicit Turn retry.
+- The model receives a structured user message with source `user-question-reply`, question ID,
+  originating Turn ID when available, and the validated answer or skip disposition. The reply
+  stays in the originating Session history and is included in compaction as user content.
+  Schema v7 adds the message source marker and preserves existing messages. Answers saved by
+  earlier versions are delivered as user messages on the Session's next successful admission.
+- Workers cannot invoke or continue user questions. Archiving or deleting a Project cancels its
+  pending and undelivered questions. The existing blocking flag still controls the desktop composer.
+  Same-Turn waits and batched questions are separate follow-up work.
 - `ActionConfirmation` for bookings, payments, sends, or other external side effects remains a
   separate, stronger contract with exact scope binding, expiry, single-use consumption, explicit
   user confirmation, and audit. Existing automatic app-signed evidence never satisfies it.

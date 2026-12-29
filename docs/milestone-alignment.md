@@ -150,8 +150,9 @@ deferred.
   `node scripts/test-ui-contract.mjs`, `node scripts/test-markdown.mjs`,
   `node scripts/test-conversation-model.mjs`, `node scripts/test-conversation.mjs`, plus JS
   syntax checks.
-- CI required checks: Rust stable, Rust minimum, Tauri desktop (macOS). A Windows job is tracked
-  in post-MVP #113.
+- CI required checks: Rust stable, Rust minimum. The Tauri desktop (macOS) workflow is manual
+  (`workflow_dispatch`) only and is not a required check. A Windows job is tracked in post-MVP
+  #113.
 - Evidence docs: [M1 acceptance](m1-acceptance.md), [M3 acceptance](m3-acceptance.md),
   [desktop acceptance](desktop-acceptance.md), [desktop UI direction](desktop-ui-rooms.md),
   [conversation rendering](conversation-rendering.md).
