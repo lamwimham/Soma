@@ -18,6 +18,7 @@ use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
     ModelStopReason, ModelToolCall,
 };
+use agent_core::project::{Project, ProjectStatus, SessionRole};
 use agent_core::security::approval::{
     ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
 };
@@ -29,7 +30,7 @@ use agent_core::security::{ActionId, HttpsEndpoint, PermissionMode, PermissionMo
 use agent_core::skill::{SkillId, SkillScope};
 use agent_host::{
     ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, McpSetup, ModelCredential,
-    TerminalError, TerminalStatus, WasmToolSetup,
+    ProjectDraft, TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
 };
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::mcp::{
@@ -235,9 +236,13 @@ fn load_skill(call_id: &str, id: &str) -> ModelToolCall {
 }
 
 fn scope() -> ConversationScope {
+    scope_with(10)
+}
+
+fn scope_with(id: u128) -> ConversationScope {
     ConversationScope {
         agent_did: did("did:web:agent.example"),
-        conversation_id: ConversationId::from(Uuid::from_u128(10)),
+        conversation_id: ConversationId::from(Uuid::from_u128(id)),
     }
 }
 
@@ -282,8 +287,32 @@ fn open_host(
 }
 
 async fn run_turn(host: &DesktopHost, input: TurnInput) -> Result<TurnOutcome, HostError> {
-    host.run_turn(&scope(), Uuid::now_v7(), input, &Cancellation::new())
+    run_turn_for(host, &scope(), input).await
+}
+
+async fn run_turn_for(
+    host: &DesktopHost,
+    scope: &ConversationScope,
+    input: TurnInput,
+) -> Result<TurnOutcome, HostError> {
+    host.run_turn(scope, Uuid::now_v7(), input, &Cancellation::new())
         .await
+}
+
+async fn create_project(
+    host: &DesktopHost,
+    name: &str,
+    workspace_root: Option<PathBuf>,
+) -> Project {
+    host.create_project(ProjectDraft {
+        name: name.to_owned(),
+        summary: format!("{name} summary"),
+        aliases: vec![name.to_lowercase()],
+        workspace_root,
+        status: ProjectStatus::Active,
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -2800,4 +2829,378 @@ async fn terminal_full_access_runs_directly_and_validates_inputs() {
     host.close_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn workspace_tools_resolve_each_sessions_project_root() {
+    let directory = TempDirectory::new("project-workspace-tools");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(write_file("call_a", "notes/a.txt", "from A"))),
+        Ok(text_response("A complete.")),
+        Ok(tool_response(write_file("call_b", "notes/b.txt", "from B"))),
+        Ok(text_response("B complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_a = scope_with(101);
+    let scope_b = scope_with(102);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    host.assign_session(&scope_b, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    run_turn_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("Write A.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project_a.join("notes/a.txt")).unwrap(),
+        "from A"
+    );
+    assert!(!project_b.join("notes/a.txt").exists());
+    assert!(!default_workspace.join("notes").exists());
+
+    run_turn_for(
+        &host,
+        &scope_b,
+        TurnInput::UserMessage("Write B.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project_b.join("notes/b.txt")).unwrap(),
+        "from B"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_a.join("notes/a.txt")).unwrap(),
+        "from A"
+    );
+    assert!(!project_a.join("notes/b.txt").exists());
+}
+
+#[tokio::test]
+async fn scoped_workspace_reads_and_inbox_default_stay_isolated() {
+    let directory = TempDirectory::new("project-workspace-read");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    for path in [&default_workspace, &project_a] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(default_workspace.join("inbox.txt"), "inbox").unwrap();
+    std::fs::write(project_a.join("a-only.txt"), "alpha").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let scope_a = scope_with(111);
+    let scope_inbox = scope_with(112);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    let entries = host.workspace_list_for(&scope_a, None).await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "a-only.txt");
+    let file = host
+        .workspace_read_for(&scope_a, "a-only.txt")
+        .await
+        .unwrap();
+    assert_eq!(file.text.as_deref(), Some("alpha"));
+    assert!(matches!(
+        host.workspace_read_for(&scope_a, "inbox.txt").await,
+        Err(HostError::Workspace(WorkspaceError::NotFound))
+    ));
+    assert!(matches!(
+        host.workspace_read_for(&scope_a, "../workspace/inbox.txt")
+            .await,
+        Err(HostError::Workspace(WorkspaceError::InvalidPath))
+    ));
+
+    let inbox_entries = host.workspace_list_for(&scope_inbox, None).await.unwrap();
+    assert_eq!(inbox_entries.len(), 1);
+    assert_eq!(inbox_entries[0].name, "inbox.txt");
+    assert!(matches!(
+        host.workspace_read_for(&scope_inbox, "a-only.txt").await,
+        Err(HostError::Workspace(WorkspaceError::NotFound))
+    ));
+
+    let root = alpha.workspace_root.clone().unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(
+        host.workspace_list_for(&scope_a, None).await,
+        Err(HostError::Workspace(WorkspaceError::Unavailable))
+    ));
+}
+
+#[tokio::test]
+async fn project_workspaces_reject_overlaps_and_allocate_unique_managed_roots() {
+    let directory = TempDirectory::new("project-workspace-bind");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let nested = default_workspace.join("nested");
+    let first_root = directory.path().join("first");
+    let first_nested = first_root.join("child");
+    for path in [&default_workspace, &nested, &first_root, &first_nested] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+
+    for conflicting in [
+        default_workspace.clone(),
+        nested.clone(),
+        directory.path().to_path_buf(),
+    ] {
+        let error = host
+            .create_project(ProjectDraft {
+                name: "Conflicting".to_owned(),
+                summary: String::new(),
+                aliases: Vec::new(),
+                workspace_root: Some(conflicting),
+                status: ProjectStatus::Active,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, HostError::Workspace(WorkspaceError::Overlap)),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    let first = create_project(&host, "First", Some(first_root.clone())).await;
+    let same_error = host
+        .create_project(ProjectDraft {
+            name: "Same".to_owned(),
+            summary: String::new(),
+            aliases: Vec::new(),
+            workspace_root: Some(first_root.clone()),
+            status: ProjectStatus::Active,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        same_error,
+        HostError::Workspace(WorkspaceError::Overlap)
+    ));
+    let nested_error = host
+        .create_project(ProjectDraft {
+            name: "Nested".to_owned(),
+            summary: String::new(),
+            aliases: Vec::new(),
+            workspace_root: Some(first_nested),
+            status: ProjectStatus::Active,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        nested_error,
+        HostError::Workspace(WorkspaceError::Overlap)
+    ));
+
+    let managed = create_project(&host, "Managed", None).await;
+    let managed_root = managed.workspace_root.clone().expect("managed workspace");
+    assert!(std::path::Path::new(&managed_root).is_dir());
+    let projects_root = std::fs::canonicalize(directory.path())
+        .unwrap()
+        .join("projects");
+    assert!(std::path::Path::new(&managed_root).starts_with(projects_root));
+    let second_managed = create_project(&host, "Managed Two", None).await;
+    assert_ne!(second_managed.workspace_root, managed.workspace_root);
+
+    let update_error = host
+        .update_project(
+            managed.project_id,
+            ProjectDraft {
+                name: managed.name.clone(),
+                summary: managed.summary.clone(),
+                aliases: managed.aliases.clone(),
+                workspace_root: second_managed.workspace_root.as_ref().map(PathBuf::from),
+                status: ProjectStatus::Active,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        update_error,
+        HostError::Workspace(WorkspaceError::Overlap)
+    ));
+    assert_eq!(
+        host.project(managed.project_id)
+            .await
+            .unwrap()
+            .workspace_root,
+        Some(managed_root.clone())
+    );
+    assert_eq!(
+        host.project(first.project_id).await.unwrap().workspace_root,
+        Some(
+            std::fs::canonicalize(&first_root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
+
+    std::fs::write(std::path::Path::new(&managed_root).join("keep.txt"), "keep").unwrap();
+    host.delete_project(managed.project_id).await.unwrap();
+    assert!(std::path::Path::new(&managed_root)
+        .join("keep.txt")
+        .exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_workspace_rejects_symlink_escapes_to_another_project() {
+    let directory = TempDirectory::new("project-workspace-symlink");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(project_b.join("secret.txt"), "beta-secret").unwrap();
+    std::os::unix::fs::symlink(&project_b, project_a.join("leakdir")).unwrap();
+    std::os::unix::fs::symlink(project_b.join("secret.txt"), project_a.join("leak.txt")).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(write_file(
+            "call_symlink",
+            "leakdir/escaped.txt",
+            "bad",
+        ))),
+        Ok(text_response("Rejected.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let scope_a = scope_with(121);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        host.workspace_read_for(&scope_a, "leak.txt").await,
+        Err(HostError::Workspace(WorkspaceError::InvalidPath))
+    ));
+    assert!(matches!(
+        host.workspace_list_for(&scope_a, Some("leakdir")).await,
+        Err(HostError::Workspace(WorkspaceError::InvalidPath))
+    ));
+    let outcome = run_turn_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("Try it.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_symlink")
+        .expect("write_file tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "invalid_arguments".to_owned()
+        }
+    );
+    assert!(!project_b.join("escaped.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn worker_script_forces_restricted_sandbox_in_full_access_mode() {
+    let directory = TempDirectory::new("worker-script-sandbox");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let secret = project_b.join("secret.txt");
+    std::fs::write(&secret, "beta-secret").unwrap();
+    let escape = project_b.join("escape.txt");
+    std::fs::write(
+        project_a.join("probe.py"),
+        r#"import json, pathlib, sys
+report = {}
+try:
+    pathlib.Path(sys.argv[1]).read_text()
+    report["read_secret"] = True
+except OSError:
+    report["read_secret"] = False
+try:
+    pathlib.Path(sys.argv[2]).write_text("bad")
+    report["write_escape"] = True
+except OSError:
+    report["write_escape"] = False
+print(json.dumps(report))
+"#,
+    )
+    .unwrap();
+    let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    config.permission_mode = permission_mode.clone();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_worker_probe",
+            "probe.py",
+            &[secret.to_str().unwrap(), escape.to_str().unwrap()],
+        ))),
+        Ok(text_response("Done.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let scope_worker = scope_with(131);
+    host.assign_session(&scope_worker, Some(alpha.project_id), SessionRole::Worker)
+        .await
+        .unwrap();
+    permission_mode.set(PermissionMode::FullAccess);
+
+    let outcome = run_turn_for(
+        &host,
+        &scope_worker,
+        TurnInput::UserMessage("Run the probe.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_worker_probe")
+        .expect("run_script tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected script result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["exit_code"], 0);
+    let report: serde_json::Value =
+        serde_json::from_str(value["stdout"].as_str().unwrap()).unwrap();
+    assert_eq!(report["read_secret"], false);
+    assert_eq!(report["write_escape"], false);
+    assert!(!escape.exists());
 }

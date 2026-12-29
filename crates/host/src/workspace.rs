@@ -9,11 +9,16 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use agent_app::agent::AgentLoopConfig;
-use agent_app::{Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, TOOL_FAILED};
-use agent_core::conversation::ToolOutcome;
+use agent_app::{
+    Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, TOOL_FAILED, WORKSPACE_UNAVAILABLE,
+};
+use agent_core::conversation::{ConversationScope, ToolOutcome};
+use agent_core::identity::ProjectId;
 use agent_core::model::ModelToolDefinition;
+use agent_core::project::{Project, ProjectStore, SessionRole};
 use agent_core::security::PermissionModeHandle;
 use agent_core::skill::SkillMetadata;
+use agent_infra::local::SqliteAgentStore;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -58,6 +63,8 @@ pub enum WorkspaceError {
     NotFound,
     #[error("workspace file is too large")]
     TooLarge,
+    #[error("workspace roots overlap")]
+    Overlap,
     #[error("workspace is unavailable")]
     Unavailable,
 }
@@ -98,16 +105,155 @@ pub(crate) fn write_file_definition() -> ModelToolDefinition {
     }
 }
 
-/// 宿主侧的工作区写入执行器。根路径在构造时已经规范化。
+/// 根据 Session 的 Project 归属解析工作区；Inbox 使用宿主配置的默认根目录。
+#[derive(Clone)]
+pub(crate) struct WorkspaceResolver {
+    store: SqliteAgentStore,
+    default_root: Option<PathBuf>,
+}
+
+pub(crate) struct ResolvedWorkspace {
+    pub(crate) root: PathBuf,
+    pub(crate) role: SessionRole,
+}
+
+impl WorkspaceResolver {
+    pub(crate) fn new(store: SqliteAgentStore, default_root: Option<PathBuf>) -> Self {
+        Self {
+            store,
+            default_root,
+        }
+    }
+
+    pub(crate) async fn resolve(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<ResolvedWorkspace, WorkspaceError> {
+        let assignment = self
+            .store
+            .session_assignment(scope)
+            .await
+            .map_err(|_| WorkspaceError::Unavailable)?;
+        let (project_id, role) = match assignment {
+            Some(assignment) => (assignment.project_id, assignment.role),
+            None => (None, SessionRole::Lead),
+        };
+        if let Some(project_id) = project_id {
+            let project = self
+                .store
+                .get_project(&scope.agent_did, project_id)
+                .await
+                .map_err(|_| WorkspaceError::Unavailable)?;
+            let root = project.workspace_root.ok_or(WorkspaceError::Unavailable)?;
+            let root = existing_directory(Path::new(&root))?;
+            return Ok(ResolvedWorkspace { root, role });
+        }
+        let root = self
+            .default_root
+            .clone()
+            .ok_or(WorkspaceError::Unavailable)?;
+        Ok(ResolvedWorkspace { root, role })
+    }
+
+    pub(crate) async fn resolve_root(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<PathBuf, WorkspaceError> {
+        Ok(self.resolve(scope).await?.root)
+    }
+}
+
+fn existing_directory(path: &Path) -> Result<PathBuf, WorkspaceError> {
+    if !path.is_absolute() {
+        return Err(WorkspaceError::Unavailable);
+    }
+    let canonical = fs::canonicalize(path).map_err(|_| WorkspaceError::Unavailable)?;
+    if canonical.is_dir() {
+        Ok(canonical)
+    } else {
+        Err(WorkspaceError::Unavailable)
+    }
+}
+
+/// 校验显式选择的既有目录；缺失、相对路径或文件都返回稳定错误。
+pub(crate) fn validate_existing_root(path: &Path) -> Result<PathBuf, WorkspaceError> {
+    if !path.is_absolute() {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    let metadata = fs::metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            WorkspaceError::NotFound
+        } else {
+            WorkspaceError::Unavailable
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    existing_directory(path).map_err(|_| WorkspaceError::Unavailable)
+}
+
+/// 为没有显式目录的项目分配宿主管理的唯一子目录。
+pub(crate) fn managed_project_root(
+    conversation_database: &Path,
+    project_id: ProjectId,
+) -> Result<PathBuf, WorkspaceError> {
+    let parent = conversation_database
+        .parent()
+        .ok_or(WorkspaceError::Unavailable)?;
+    let base = parent.join("projects");
+    fs::create_dir_all(&base).map_err(|_| WorkspaceError::Unavailable)?;
+    let directory = base.join(Uuid::from(project_id).to_string());
+    fs::create_dir_all(&directory).map_err(|_| WorkspaceError::Unavailable)?;
+    existing_directory(&directory).map_err(|_| WorkspaceError::Unavailable)
+}
+
+/// 拒绝与其他项目的相同、父级或子级工作区目录重叠。
+pub(crate) fn validate_no_overlap(
+    root: &Path,
+    projects: &[Project],
+    exclude: Option<ProjectId>,
+) -> Result<(), WorkspaceError> {
+    for project in projects {
+        if Some(project.project_id) == exclude {
+            continue;
+        }
+        let Some(other) = project.workspace_root.as_deref() else {
+            continue;
+        };
+        let stored = Path::new(other);
+        let resolved = fs::canonicalize(stored).unwrap_or_else(|_| stored.to_path_buf());
+        if roots_overlap(root, &resolved) || roots_overlap(root, stored) {
+            return Err(WorkspaceError::Overlap);
+        }
+    }
+    Ok(())
+}
+
+fn roots_overlap(left: &Path, right: &Path) -> bool {
+    left == right || left.starts_with(right) || right.starts_with(left)
+}
+
+fn workspace_tool_error(error: WorkspaceError) -> &'static str {
+    match error {
+        WorkspaceError::InvalidPath => INVALID_ARGUMENTS,
+        WorkspaceError::NotFound
+        | WorkspaceError::TooLarge
+        | WorkspaceError::Overlap
+        | WorkspaceError::Unavailable => WORKSPACE_UNAVAILABLE,
+    }
+}
+
+/// 宿主侧的工作区写入执行器。每次调用按会话归属解析项目根目录。
 pub(crate) struct WorkspaceFileExecutor {
-    root: PathBuf,
+    workspace: WorkspaceResolver,
     permission_mode: PermissionModeHandle,
 }
 
 impl WorkspaceFileExecutor {
-    pub(crate) fn new(root: PathBuf, permission_mode: PermissionModeHandle) -> Self {
+    pub(crate) fn new(workspace: WorkspaceResolver, permission_mode: PermissionModeHandle) -> Self {
         Self {
-            root,
+            workspace,
             permission_mode,
         }
     }
@@ -129,7 +275,7 @@ impl ToolExecutor for WorkspaceFileExecutor {
 
     async fn execute(
         &self,
-        _context: &ToolContext<'_>,
+        context: &ToolContext<'_>,
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
@@ -142,11 +288,15 @@ impl ToolExecutor for WorkspaceFileExecutor {
         if !self.permission_mode.get().allows_workspace_writes() {
             return error(PERMISSION_DENIED);
         }
+        let root = match self.workspace.resolve_root(context.scope).await {
+            Ok(root) => root,
+            Err(failure) => return error(workspace_tool_error(failure)),
+        };
         let (relative, content) = match parse_write_file_arguments(arguments) {
             Ok(parsed) => parsed,
             Err(code) => return error(code),
         };
-        match write_file(&self.root, &relative, &content) {
+        match write_file(&root, &relative, &content) {
             Ok(()) => ToolOutcome::Result {
                 value: json!({
                     "path": relative,

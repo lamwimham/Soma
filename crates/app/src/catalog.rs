@@ -839,6 +839,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("a11y.workbench_resize", "Resize Workbench"),
     ("a11y.workbench_drop", "Workbench drop area"),
     ("error.workspace_invalid_path", "That workspace path is not allowed."),
+    ("error.workspace_overlap", "Workspace folders for different projects must not overlap."),
     ("error.workspace_not_found", "The file or folder was not found."),
     ("error.workspace_too_large", "The file is too large to preview."),
     ("error.workspace_unavailable", "The workspace is unavailable."),

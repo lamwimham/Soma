@@ -8,7 +8,9 @@ permissions; the host tests exercise the actual Seatbelt sandbox.
 
 ## Tool contract
 
-The desktop host registers `run_script` when a workspace root is configured. It accepts:
+The desktop host registers `run_script` when a workspace root is configured. At execution it
+resolves the target Session's workspace: a Project Session uses that Project's validated bound
+folder, and an Inbox Session uses the configured default workspace. It accepts:
 
 ```json
 {"path": "scripts/probe.py", "args": ["--flag", "value"]}
@@ -19,7 +21,7 @@ The desktop host registers `run_script` when a workspace root is configured. It 
 - `args` is optional and may contain at most 16 strings, each at most 1024 bytes and 4096 bytes
   in total. Arguments are passed as separate argv entries; the tool never builds a shell command
   string.
-- The working directory is the workspace root.
+- The working directory is the resolved Session/Project workspace root.
 - The result is a tool outcome containing `path`, `interpreter`, `exit_code`, `stdout`, and
   `stderr`. Non-zero exits are returned as results so the model can inspect stderr. Permission
   errors, invalid arguments, missing files, abnormal termination, output over the host budget,
@@ -35,10 +37,13 @@ The existing three modes are reused; there is no separate script permission leve
 | --- | --- |
 | **Read Only** | Script execution is denied with `permission_denied` before any process starts. |
 | **Workspace Write** | The interpreter runs under a macOS Seatbelt profile. Writes are limited to the workspace and a per-run temporary directory; reads are limited to system/toolchain paths, the workspace, and that temporary directory; network access is denied. |
-| **Full Access** | The interpreter runs directly as the current user. The environment is still scrubbed, output is bounded, and the process group is still cleaned up. |
+| **Full Access** | The interpreter runs directly as the current user for Lead/Inbox Sessions. **Worker** Sessions are forced into **Workspace Write** Seatbelt confinement even when this mode is selected. The environment is still scrubbed, output is bounded, and the process group is still cleaned up. |
 
 Permission modes continue to control no approval behavior. Script calls still use the ordinary
 policy, automatic app-signed evidence, single-use grant, dispatch journal, and audit path.
+Full Access is not a cross-Project isolation boundary for Lead Sessions: a directly executed
+script can access OS-readable or writable paths outside its Project workspace. Cross-Project
+file access must remain explicit and user-selected rather than an implicit tool path.
 
 ## Authorization
 
@@ -88,7 +93,9 @@ Host tests on macOS cover:
 - Read Only rejection before a script can create a file;
 - workspace writes succeeding while outside reads/writes and localhost network access fail;
 - scrubbed environment variables;
-- Full Access direct execution;
+- Full Access direct execution for a Lead/Inbox Session;
+- Worker Session Full Access forcing Seatbelt confinement and blocking another Project's files;
+- per-Session/Project workspace resolution and scoped path containment;
 - non-zero exit codes and the output budget;
 - process-group cleanup with a descendant that would write a marker after a timeout or a
   cooperative cancellation.

@@ -1,8 +1,9 @@
 # Project and Session architecture baseline
 
-Status: Phase 1 architecture contract (#216), aligned 2026-12-29. This is the baseline for Soma's
-life-first personal workspace. It separates persistent projects, isolated Sessions, controlled
-Worker handoff, user questions, and project tasks before UI/runtime implementation.
+Status: Phase 1 architecture contract (#216), aligned 2026-12-29; storage/migration (#217) and
+Project workspace isolation (#218) implemented. This is the baseline for Soma's life-first
+personal workspace. It separates persistent projects, isolated Sessions, controlled Worker
+handoff, user questions, and project tasks before UI/runtime implementation.
 
 ## Terminology and ownership
 
@@ -50,11 +51,15 @@ Worker handoff, user questions, and project tasks before UI/runtime implementati
    declined, expired, or cancelled. Its answer is delivered once to the originating Session's
    next Turn and is not broadcast to other Sessions. External-action confirmation
    (`ActionConfirmation`) is a separate, stronger contract.
-9. **Workspace isolation is enforced at execution.** Each Project binds a validated workspace
-   folder; identical/nested roots across Projects are rejected. Tools resolve the target
-   Session/Project directory in the host. Cross-Project file references require explicit user
-   selection. Background Worker execution must use restricted workspace boundaries; Full Access
-   cannot be treated as cross-Project isolation.
+9. **Workspace isolation is enforced at execution.** Each Project binds a validated existing
+   absolute workspace folder or a unique host-managed `projects/<project_id>` folder under app
+   data; identical/nested roots across Projects are rejected at bind time (`workspace_overlap`).
+   `write_file`, `run_script`, terminal creation, and scoped workspace reads resolve the target
+   Session's Project root in the host (Inbox uses the default configured workspace); missing or
+   removed Project roots fail with `workspace_unavailable` rather than falling back across
+   Projects. Cross-Project file references require explicit user selection. Worker Sessions
+   force Seatbelt Workspace Write confinement for scripts and terminals even under Full Access;
+   Full Access for Lead Sessions cannot be treated as a cross-Project isolation boundary.
 10. **Blocks stay a projection.** Phase 1 does not rewrite the existing `blocks`/reasoning
     storage. `AssistantBlock` remains a display projection over committed facts; reasoning
     retention/privacy decisions stay tracked in #213. Project/Session migration only adds ownership
@@ -78,6 +83,15 @@ Schema v5 adds:
 
 `ProjectStore` lives in `agent-core`; SQLite implements it in `agent-infra`. Existing
 `ConversationStore` and `MemoryStore` contracts remain unchanged for this slice.
+
+Project binding is host-mediated: create/update validates explicit existing folders or allocates
+the managed per-Project directory, checks overlap against every Project for the Agent (including
+the default Project), and never deletes workspace files when a Project is deleted. `ToolContext`
+carries the `ConversationScope`, and workspace executors resolve the Project root per call; a
+Project switch or focus change never rebuilds host state. Integration tests cover cross-Project
+write/read isolation, Inbox default behavior, overlap rejection, symlink escapes, missing roots,
+and Worker Full Access sandbox enforcement; security boundaries are recorded in
+[desktop security](desktop-security.md).
 
 ## AskQuestion contract (Phase 1 scope)
 

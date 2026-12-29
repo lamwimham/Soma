@@ -12,10 +12,11 @@ use std::process::Stdio;
 
 use agent_app::{
     Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, OUTPUT_TOO_LARGE, PERMISSION_DENIED,
-    TOOL_FAILED,
+    TOOL_FAILED, WORKSPACE_UNAVAILABLE,
 };
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
+use agent_core::project::SessionRole;
 use agent_core::security::PermissionMode;
 use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
@@ -23,7 +24,7 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::sandbox::{apply_environment, sandbox_profile, RunDirectory, SANDBOX_EXEC};
-use crate::workspace::validate_relative_path;
+use crate::workspace::{validate_relative_path, WorkspaceResolver};
 
 pub(crate) const RUN_SCRIPT_TOOL: &str = "run_script";
 pub(crate) const RUN_SCRIPT_ACTION: &str = "workspace.script";
@@ -68,19 +69,19 @@ pub(crate) fn run_script_definition() -> ModelToolDefinition {
 }
 
 pub(crate) struct ScriptExecutor {
-    root: PathBuf,
+    workspace: WorkspaceResolver,
     permission_mode: agent_core::security::PermissionModeHandle,
     max_output: usize,
 }
 
 impl ScriptExecutor {
     pub(crate) fn new(
-        root: PathBuf,
+        workspace: WorkspaceResolver,
         permission_mode: agent_core::security::PermissionModeHandle,
         max_output: usize,
     ) -> Self {
         Self {
-            root,
+            workspace,
             permission_mode,
             max_output,
         }
@@ -106,7 +107,7 @@ impl ToolExecutor for ScriptExecutor {
 
     async fn execute(
         &self,
-        _context: &ToolContext<'_>,
+        context: &ToolContext<'_>,
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
@@ -116,10 +117,23 @@ impl ToolExecutor for ScriptExecutor {
         if name != RUN_SCRIPT_TOOL {
             return error(TOOL_FAILED);
         }
-        let mode = self.permission_mode.get();
-        if mode == PermissionMode::ReadOnly {
+        let workspace = match self.workspace.resolve(context.scope).await {
+            Ok(workspace) => workspace,
+            Err(_) => return error(WORKSPACE_UNAVAILABLE),
+        };
+        let root = workspace.root;
+        let requested_mode = self.permission_mode.get();
+        if requested_mode == PermissionMode::ReadOnly {
             return error(PERMISSION_DENIED);
         }
+        // Worker 在 Full Access 下也强制使用 Seatbelt 工作区限制，避免背景执行跨项目访问。
+        let mode = if workspace.role == SessionRole::Worker
+            && requested_mode == PermissionMode::FullAccess
+        {
+            PermissionMode::WorkspaceWrite
+        } else {
+            requested_mode
+        };
         let parsed = match parse_arguments(arguments) {
             Ok(parsed) => parsed,
             Err(code) => return error(code),
@@ -128,7 +142,7 @@ impl ToolExecutor for ScriptExecutor {
             Some(interpreter) => interpreter,
             None => return error(INVALID_ARGUMENTS),
         };
-        let script = match resolve_script(&self.root, &parsed.relative) {
+        let script = match resolve_script(&root, &parsed.relative) {
             Ok(script) => script,
             Err(code) => return error(code),
         };
@@ -138,7 +152,7 @@ impl ToolExecutor for ScriptExecutor {
         };
 
         let profile = if mode == PermissionMode::WorkspaceWrite {
-            match sandbox_profile(&self.root, run_directory.path()) {
+            match sandbox_profile(&root, run_directory.path()) {
                 Ok(profile) => Some(profile),
                 Err(code) => return error(code),
             }
@@ -160,7 +174,7 @@ impl ToolExecutor for ScriptExecutor {
             command
         };
         command
-            .current_dir(&self.root)
+            .current_dir(&root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
