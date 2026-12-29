@@ -49,6 +49,7 @@ use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
 };
 use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
+use agent_core::project::ProjectStoreError;
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
 use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
@@ -85,6 +86,8 @@ type StoreClock = Box<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
 pub enum HostError {
     #[error(transparent)]
     Conversation(#[from] ConversationStoreError),
+    #[error(transparent)]
+    Project(#[from] ProjectStoreError),
     #[error(transparent)]
     Loop(#[from] agent_app::agent::AgentLoopError),
     #[error(transparent)]
@@ -280,6 +283,15 @@ impl DesktopHost {
         let recovery_clock = clock();
         let now = recovery_clock.ok_or(HostError::InvalidConfig)?;
         store.recover_interrupted_blocking(now)?;
+        let default_workspace = config
+            .workspace_root
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        store.ensure_default_project_blocking(
+            &config.agent_did,
+            default_workspace.as_deref(),
+            now,
+        )?;
         let audit = Arc::new(SqliteAuditLog::open(
             &config.audit_database,
             store_clock(&clock),

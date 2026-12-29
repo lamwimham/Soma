@@ -1,0 +1,102 @@
+# Project and Session architecture baseline
+
+Status: Phase 1 architecture contract (#216), aligned 2026-12-29. This is the baseline for Soma's
+life-first personal workspace. It separates persistent projects, isolated Sessions, controlled
+Worker handoff, user questions, and project tasks before UI/runtime implementation.
+
+## Terminology and ownership
+
+| Concept | Meaning | Ownership boundary |
+| --- | --- | --- |
+| **Project** | A durable life or work initiative such as a family trip or a presentation deck. | `agent_did` + `project_id`; owns workspace binding, summary, ProjectTasks, artifacts, and default settings. |
+| **Inbox** | A Session not assigned to a Project (`project_id = NULL`). | Same Session isolation; can later be assigned/upgraded to a Project. |
+| **Session** | One independent conversation. Reuses the existing `agent_did + conversation_id` identity and message history. | Owns its Turns, model context, drafts, and active execution. A Session is a Lead or a Worker. |
+| **Lead** | The Session the user talks to for a Project. | Coordinates the Project and may create controlled Workers in Phase 2. |
+| **Worker** | A persistent child Session created by a Lead under the same Project (Phase 2). | Own Session history and execution; does not inherit Lead context unless explicitly forked. |
+| **Turn** | One admitted user input, linked to the existing task/input-message relationship. Retrying creates a new Execution for the same Turn. | Immutable input association; per-Session serial admission. |
+| **Execution** | One attempt for a Turn with revision, state, and terminal outcome. | Mutable only through its execution state machine; one running execution per Session. |
+| **Message / ToolCall** | Committed conversation facts. | Append-only after commit; display projections such as blocks never become model context implicitly. |
+| **AskQuestion** | A persisted user clarification request originating from a Session/Turn. | Separate lifecycle and directed answer delivery; distinct from external-action confirmation. |
+| **ProjectTask** | A lightweight project todo/checklist item with optional owner and dependencies. | Separate from Turn/Execution task correlation rows. |
+| **Artifact** | A workspace file or bound output produced by a Session/tool. | Stored by file reference; content stays in the Project workspace. |
+
+## Invariants
+
+1. **Session identity is stable.** A Session continues to use `agent_did + conversation_id`.
+   Adding Project membership must not rewrite message, tool-call, or execution identity. Historical
+   references remain valid across migration.
+2. **Project membership is optional and validated.** A Session has at most one Project; `NULL`
+   means Inbox. A Project and its Sessions must share the same `agent_did`; archived Projects
+   reject new Session assignments. Deleting a Project detaches its Sessions to Inbox rather than
+   deleting conversation history.
+3. **Execution scope is bound at Turn admission.** A Project switch changes UI focus only. It
+   never cancels, migrates, or redirects an execution that is already running. Sending, retrying,
+   cancelling, and file operations target an explicit Session/Project.
+4. **One host, one startup recovery.** The desktop application keeps one host/runtime and performs
+   interrupted-execution recovery once at startup. Project switching must not rebuild the host or
+   mark live executions interrupted.
+5. **Correlation is explicit.** Stream events and final IPC responses carry the target
+   `project_id`, `session_id`, and `request_id` once the multi-Session runtime is wired. Late
+   events/responses from another Session cannot overwrite the active UI state.
+6. **Derived lifecycle.** Persisted Session state is limited to archive/delete lifecycle. Session
+   `running`, `failed`, `cancelled`, and `attention` states are derived from active executions,
+   latest execution outcomes, and pending notifications/questions rather than duplicated columns.
+7. **Context is whitelist-assembled.** Model context for a Session includes only that Session's
+   committed history (bounded/compacted), the active Project brief, selected Skills, retrieved
+   personal memory, and the current input. Other Projects/Sessions, reasoning display blocks, raw
+   tool logs, and unrelated memory are excluded. Worker handoff uses a bounded `SubagentResult`
+   summary and artifact/task references.
+8. **AskQuestion is directed.** A question belongs to one Session/Turn and can be answered,
+   declined, expired, or cancelled. Its answer is delivered once to the originating Session's
+   next Turn and is not broadcast to other Sessions. External-action confirmation
+   (`ActionConfirmation`) is a separate, stronger contract.
+9. **Workspace isolation is enforced at execution.** Each Project binds a validated workspace
+   folder; identical/nested roots across Projects are rejected. Tools resolve the target
+   Session/Project directory in the host. Cross-Project file references require explicit user
+   selection. Background Worker execution must use restricted workspace boundaries; Full Access
+   cannot be treated as cross-Project isolation.
+10. **Blocks stay a projection.** Phase 1 does not rewrite the existing `blocks`/reasoning
+    storage. `AssistantBlock` remains a display projection over committed facts; reasoning
+    retention/privacy decisions stay tracked in #213. Project/Session migration only adds ownership
+    and role metadata.
+
+## Storage model
+
+Schema v5 adds:
+
+- `projects(agent_did, project_id, name, aliases, summary, workspace_root, status, is_default,
+  created_at, updated_at)` with `status` in `draft|active|archived` and at most one default
+  Project per Agent. Deleting a Project removes its record and detaches Sessions to Inbox; no
+  persisted `deleted` status is kept because Project history remains discoverable through Session
+  history and audit.
+- `conversations.project_id` (nullable; `NULL` is Inbox) and `conversations.role`
+  (`lead|worker`, default `lead`) while preserving existing primary keys and foreign keys.
+- A v4→v5 additive migration creates a default Project for each Agent with existing conversations
+  and assigns those legacy conversations to it. The desktop host binds the configured workspace
+  root to that default Project and creates a default Project on a fresh app database. New
+  unassigned Sessions remain Inbox until explicitly assigned.
+
+`ProjectStore` lives in `agent-core`; SQLite implements it in `agent-infra`. Existing
+`ConversationStore` and `MemoryStore` contracts remain unchanged for this slice.
+
+## AskQuestion contract (Phase 1 scope)
+
+- Fields: `project_id`, `session_id`, `turn_id?`, `source` (`lead|worker|system`), `kind`
+  (`clarification|choice`), prompt, bounded options, free-text flag, blocking flag, status
+  (`pending|answered|declined|expired|cancelled`), answer, timestamps.
+- Answers are delivered once to the originating Session; stale answers after cancellation or
+  expiry are rejected. Pending questions are project attention metadata, not automatically
+  injected into every Session.
+- `ActionConfirmation` for bookings, payments, sends, or other external side effects is a
+  separate contract with exact scope binding, expiry, single-use consumption, explicit user
+  confirmation, and audit. Existing automatic app-signed evidence never satisfies it.
+
+## Compatibility and rollout
+
+- Existing single-Session desktop conversation stays a Lead Session under the default Project;
+  existing conversation IDs, messages, executions, and workspace file references remain valid.
+- Phase 1 delivery order: architecture contract (#216), Project/Inbox storage and migration
+  (#217), per-Project workspace isolation (#218), per-Session execution correlation (#219),
+  AskQuestion (#220), Project chip/switcher/Control Center UI (#221).
+- Worker runtime/handoff (#222–#225), routing (#226), life/work templates (#227), and
+  ActionConfirmation (#228) follow only after Phase 1 isolation is verified.
