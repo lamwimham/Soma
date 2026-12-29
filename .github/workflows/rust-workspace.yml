@@ -30,6 +30,7 @@ jobs:
           node scripts/test-markdown.mjs
           node scripts/test-conversation-model.mjs
           node scripts/test-conversation.mjs
+          node scripts/test-session-state.mjs
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Check the locked workspace
