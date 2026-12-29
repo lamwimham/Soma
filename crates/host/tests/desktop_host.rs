@@ -3706,3 +3706,128 @@ async fn archiving_a_project_cancels_pending_questions() {
         ))
     ));
 }
+
+#[tokio::test]
+async fn ensure_lead_session_restores_project_and_inbox_sessions() {
+    let directory = TempDirectory::new("project-sessions");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let project_workspace = directory.path().join("project");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&project_workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let default = host.default_project().await.unwrap().unwrap();
+    let legacy = scope_with(501);
+    host.assign_session(&legacy, Some(default.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    assert_eq!(
+        host.ensure_lead_session(Some(default.project_id))
+            .await
+            .unwrap(),
+        legacy
+    );
+
+    let project = create_project(&host, "Trip", Some(project_workspace)).await;
+    let first = host
+        .ensure_lead_session(Some(project.project_id))
+        .await
+        .unwrap();
+    let second = host
+        .ensure_lead_session(Some(project.project_id))
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_ne!(first.conversation_id, legacy.conversation_id);
+    let inbox = host.ensure_lead_session(None).await.unwrap();
+    assert_ne!(inbox.conversation_id, first.conversation_id);
+    assert_eq!(host.ensure_lead_session(None).await.unwrap(), inbox);
+
+    let archived = host.project(project.project_id).await.unwrap();
+    host.update_project(
+        project.project_id,
+        ProjectDraft {
+            name: archived.name.clone(),
+            summary: archived.summary.clone(),
+            aliases: archived.aliases.clone(),
+            workspace_root: archived.workspace_root.as_ref().map(PathBuf::from),
+            status: ProjectStatus::Archived,
+        },
+    )
+    .await
+    .unwrap();
+    let new_archived = create_project(&host, "Archived", None).await;
+    let archived_now = host.project(new_archived.project_id).await.unwrap();
+    host.update_project(
+        new_archived.project_id,
+        ProjectDraft {
+            name: archived_now.name.clone(),
+            summary: archived_now.summary.clone(),
+            aliases: archived_now.aliases.clone(),
+            workspace_root: archived_now.workspace_root.as_ref().map(PathBuf::from),
+            status: ProjectStatus::Archived,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        host.ensure_lead_session(Some(new_archived.project_id))
+            .await,
+        Err(HostError::Project(
+            agent_core::project::ProjectStoreError::Archived
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn merging_projects_moves_sessions_and_archives_source() {
+    let directory = TempDirectory::new("project-merge");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let source_workspace = directory.path().join("source");
+    let target_workspace = directory.path().join("target");
+    for path in [&workspace, &source_workspace, &target_workspace] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call("call_merge_q", "Pending?"))),
+        Ok(text_response("Asked.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let source = create_project(&host, "Source", Some(source_workspace)).await;
+    let target = create_project(&host, "Target", Some(target_workspace)).await;
+    let scope = scope_with(511);
+    host.assign_session(&scope, Some(source.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    run_turn_for(&host, &scope, TurnInput::UserMessage("Plan.".to_owned()))
+        .await
+        .unwrap();
+    let merged = host
+        .merge_projects(source.project_id, target.project_id)
+        .await
+        .unwrap();
+    assert_eq!(merged.project_id, target.project_id);
+    assert_eq!(
+        host.project(source.project_id).await.unwrap().status,
+        ProjectStatus::Archived
+    );
+    assert_eq!(
+        host.session_assignment(&scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .project_id,
+        Some(target.project_id)
+    );
+    assert_eq!(
+        host.questions(&scope, true).await.unwrap()[0].status,
+        QuestionStatus::Cancelled
+    );
+}

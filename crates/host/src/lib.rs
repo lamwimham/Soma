@@ -1075,6 +1075,107 @@ impl DesktopHost {
             .await?)
     }
 
+    pub async fn default_project(&self) -> Result<Option<Project>, HostError> {
+        Ok(self.store.default_project(&self.config.agent_did).await?)
+    }
+
+    /// 为 Project（或 Inbox）取得/创建一个 Lead Session；归档项目拒绝新会话。
+    pub async fn ensure_lead_session(
+        &self,
+        project_id: Option<ProjectId>,
+    ) -> Result<ConversationScope, HostError> {
+        let now = self.now()?;
+        let filter = match project_id {
+            Some(project_id) => {
+                let project = self
+                    .store
+                    .get_project(&self.config.agent_did, project_id)
+                    .await?;
+                if project.status == ProjectStatus::Archived {
+                    return Err(ProjectStoreError::Archived.into());
+                }
+                SessionFilter::Project(project_id)
+            }
+            None => SessionFilter::Inbox,
+        };
+        let sessions = self
+            .store
+            .list_sessions(&self.config.agent_did, filter)
+            .await?;
+        if let Some(session) = sessions
+            .into_iter()
+            .find(|session| session.role == SessionRole::Lead)
+        {
+            return Ok(ConversationScope {
+                agent_did: self.config.agent_did.clone(),
+                conversation_id: session.conversation_id,
+            });
+        }
+        let scope = ConversationScope {
+            agent_did: self.config.agent_did.clone(),
+            conversation_id: ConversationId::from(Uuid::now_v7()),
+        };
+        self.store
+            .assign_session(&scope, project_id, SessionRole::Lead, now)
+            .await?;
+        Ok(scope)
+    }
+
+    /// 把 source 项目的 Session 迁移到 target 并归档 source；不移动磁盘文件。
+    pub async fn merge_projects(
+        &self,
+        source_id: ProjectId,
+        target_id: ProjectId,
+    ) -> Result<Project, HostError> {
+        if source_id == target_id {
+            return Err(ProjectStoreError::InvalidInput.into());
+        }
+        let now = self.now()?;
+        let source = self
+            .store
+            .get_project(&self.config.agent_did, source_id)
+            .await?;
+        let target = self
+            .store
+            .get_project(&self.config.agent_did, target_id)
+            .await?;
+        if target.status == ProjectStatus::Archived {
+            return Err(ProjectStoreError::Archived.into());
+        }
+        if self
+            .store
+            .default_project(&self.config.agent_did)
+            .await?
+            .is_some_and(|project| project.project_id == source_id)
+        {
+            return Err(ProjectStoreError::InvalidInput.into());
+        }
+        let sessions = self
+            .store
+            .list_sessions(&self.config.agent_did, SessionFilter::Project(source_id))
+            .await?;
+        for session in sessions {
+            let scope = ConversationScope {
+                agent_did: self.config.agent_did.clone(),
+                conversation_id: session.conversation_id,
+            };
+            self.store
+                .assign_session(&scope, Some(target_id), session.role, now)
+                .await?;
+        }
+        self.store
+            .cancel_questions_for_project(&self.config.agent_did, source_id, now)
+            .await?;
+        let mut archived = source;
+        archived.status = ProjectStatus::Archived;
+        archived.updated_at = now;
+        self.store.update_project(archived).await?;
+        Ok(self
+            .store
+            .get_project(&self.config.agent_did, target_id)
+            .await?)
+    }
+
     pub async fn create_project(&self, draft: ProjectDraft) -> Result<Project, HostError> {
         let now = self.now()?;
         let mut project = Project::new(

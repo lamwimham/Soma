@@ -38,7 +38,7 @@ started and is out of scope until a separate product decision.
 | M6 Plugin ecosystem | Provenance, review, updates, revocation | Deferred; no concrete issues | — | Revisit later |
 | M7 Distributed compute | Compute routing, budgets, settlement | Deferred; no concrete issues | — | Revisit after M5/M6 |
 | Post-MVP | Optional platform and client follow-ups | Workspace script execution (#151) implemented for macOS; other items not started | Windows x64 (#113); MCP connection editing and credential references (#149); distribution/notarization; Voice room, compact window, full deliverables model | Tracked for later; none blocks the local macOS MVP |
-| Personal Workspace Foundation (#13) | Life-first Project/Session isolation, explicit Project switching, AskQuestion, workspace binding | Active. #216 architecture baseline, #217 Project/Inbox storage and v5 migration, #218 Project workspace isolation, #219 per-Session execution isolation/event correlation, and #220 AskQuestion persistence/Lead UI are complete; #221 Project chip/switcher UI remains | #216–#221 | Complete Phase 1 before Workers/routing |
+| Personal Workspace Foundation (#13) | Life-first Project/Session isolation, explicit Project switching, AskQuestion, workspace binding | Active. Complete. #216 architecture baseline, #217 Project/Inbox storage and v5 migration, #218 Project workspace isolation, #219 per-Session execution isolation/event correlation, #220 AskQuestion persistence/Lead UI, and #221 Project chip/switcher/Control Center management are complete | #216–#221 | Closed; ready for Workers/routing |
 | Workers & Project Tasks (#14) | Explicit one-level Worker runtime, structured handoff, Worker attention, Workers column, lightweight tasks | Planned | #222–#225; #160 closed as superseded | Phase 2; requires Phase 1 isolation |
 | Smart Routing & Life Experience (#15) | Explicit/suggested routing, life/work templates and deliverables, ActionConfirmation | Planned | #226–#228 | Phase 3; depends on stable explicit switching |
 
@@ -62,7 +62,7 @@ started and is out of scope until a separate product decision.
 | --- | --- | --- |
 | #1 Development roadmap | — | Open tracker; status updated for the life-first workspace plan |
 | #213 Architecture: reasoning retention and privacy boundaries | — | Open design record; blocks/layering moved to #216; revisit before M4/sync/private reasoning providers |
-| #216–#221 Personal Workspace Foundation issues | Personal Workspace Foundation (#13) | #216/#217/#218/#219/#220 closed; #221 Project switcher UI open |
+| #216–#221 Personal Workspace Foundation issues | Personal Workspace Foundation (#13) | All closed: Project/Session foundation, AskQuestion, and Project switcher/Control Center management complete |
 | #222–#225 Worker runtime/handoff, Worker AskQuestion/attention, Workers column, ProjectTask | Workers & Project Tasks (#14) | Planned Phase 2; #160 closed as superseded |
 | #226–#228 explicit/suggested routing, life/work templates and deliverables, ActionConfirmation | Smart Routing & Life Experience (#15) | Planned Phase 3 |
 | #163 Embedded Browser tab with origin policy and isolation | Desktop IA (#11) | Open; design-gated by Tauri 2 embedding/origin-isolation ADR/spike |
@@ -74,11 +74,11 @@ started and is out of scope until a separate product decision.
 
 ## Proposed next increments
 
-1. **Personal Workspace Foundation (#13) — current focus.** #216 architecture contract, #217
+1. **Personal Workspace Foundation (#13) — complete.** #216 architecture contract, #217
    Project/Inbox persistence with additive v4→v5 migration, #218 per-Project workspace isolation,
-   #219 per-Session runtime isolation plus event/response correlation, and #220 AskQuestion are
-   complete. Next is #221 explicit Project chip/switcher and Control Center UI.
-2. **Workers & Project Tasks (#14) — planned.** Explicit one-level Worker runtime with structured
+   #219 per-Session runtime isolation plus event/response correlation, #220 AskQuestion, and #221
+   explicit Project chip/switcher and Control Center UI are complete.
+2. **Workers & Project Tasks (#14) — next.** Explicit one-level Worker runtime with structured
    handoff (#222), Worker AskQuestion/attention (#223), Workers column UI (#224), and lightweight
    ProjectTask board (#225). No automatic delegation in the first Worker slice.
 3. **Smart Routing & Life Experience (#15) — planned.** Explicit `@project`/suggestion routing

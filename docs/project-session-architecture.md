@@ -1,10 +1,10 @@
 # Project and Session architecture baseline
 
-Status: Phase 1 architecture contract (#216), aligned 2026-12-29; storage/migration (#217),
-Project workspace isolation (#218), per-Session runtime isolation/event correlation (#219), and
-AskQuestion persistence/Lead interaction (#220) are implemented. This is the baseline for Soma's
-life-first personal workspace. It separates persistent projects, isolated Sessions, controlled
-Worker handoff, user questions, and project tasks before UI/runtime implementation.
+Status: Phase 1 complete (#216–#221), aligned 2026-12-29. Storage/migration, Project workspace
+isolation, per-Session runtime isolation/event correlation, AskQuestion, and explicit Project
+switching/management are implemented. This is the baseline for Soma's life-first personal
+workspace. It separates persistent projects, isolated Sessions, controlled Worker handoff, user
+questions, and project tasks before Worker/routing implementation.
 
 ## Terminology and ownership
 
@@ -121,7 +121,13 @@ and Worker Full Access sandbox enforcement; security boundaries are recorded in
 - Existing single-Session desktop conversation stays a Lead Session under the default Project;
   existing conversation IDs, messages, executions, and workspace file references remain valid.
 - Phase 1 delivery order: architecture contract (#216), Project/Inbox storage and migration
-  (#217), per-Project workspace isolation (#218), per-Session execution correlation (#219), and
-  AskQuestion (#220) are complete; Project chip/switcher/Control Center UI (#221) remains.
+  (#217), per-Project workspace isolation (#218), per-Session execution correlation (#219),
+  AskQuestion (#220), and explicit Project chip/switcher/Control Center UI (#221) are complete.
+  The workspace header shows the active Project or Inbox; its switcher supports search,
+  pinned/recent Projects, and New Project. Control Center Projects supports rename, aliases,
+  archive/restore, duplicate, merge into another Project (moving Sessions and archiving the
+  source while leaving workspace files in place), and delete. Switching restores that Session's
+  drafts, scroll, questions, and Workbench dock layout without cancelling other running Sessions;
+  routing stays explicit with no automatic Project switching.
 - Worker runtime/handoff (#222–#225), routing (#226), life/work templates (#227), and
   ActionConfirmation (#228) follow only after Phase 1 isolation is verified.
