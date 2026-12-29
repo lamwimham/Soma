@@ -599,8 +599,6 @@ body.has-messages .thread-wrap { display: block; }
 .tool-line .tool-name { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); }
 .working-row { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; line-height: 20px; }
 .spin { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--border-l4); border-top-color: var(--blue); animation: spin 1s linear infinite; flex: none; }
-.stop-btn { border: 0; background: transparent; color: var(--ink-2); border-radius: var(--radius-sm); padding: 2px 6px; font-size: 12px; cursor: pointer; }
-.stop-btn:hover { background: var(--interactive); color: var(--ink); }
 .note-text { max-width: 620px; margin: 0; color: var(--ink-2); font-size: 13px; line-height: 20px; }
 .note-stats { color: var(--ink-3); font-size: 12px; }
 .error-card {
@@ -753,6 +751,11 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .send-btn:hover:not(:disabled) { background: var(--blue-hover); }
 .send-btn:disabled { opacity: 0.4; cursor: default; }
 .send-btn svg { width: 16px; height: 16px; }
+.send-btn .stop-icon { display: none; }
+.send-btn.is-stop { background: var(--ink); }
+.send-btn.is-stop:hover:not(:disabled) { background: #2b3038; }
+.send-btn.is-stop .send-icon { display: none; }
+.send-btn.is-stop .stop-icon { display: block; }
 
 /* right Workbench dock */
 .rightbar-col { position: relative; min-width: 0; min-height: 0; display: flex; }

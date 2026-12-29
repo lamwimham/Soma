@@ -319,9 +319,32 @@ const state = {
   }
 
   function updateComposer() {
-    const disabled = state.busy || !state.providerReady || hasBlockingQuestion();
-    $('composerInput').disabled = disabled;
-    $('sendBtn').disabled = disabled;
+    const blocking = hasBlockingQuestion();
+    const inputDisabled = state.busy || !state.providerReady || blocking;
+    $('composerInput').disabled = inputDisabled;
+    const send = $('sendBtn');
+    if (send) {
+      send.classList.toggle('is-stop', state.busy);
+      send.disabled = state.busy
+        ? state.cancelRequested
+        : !state.providerReady || blocking;
+      const aria = text(
+        state.busy
+          ? state.cancelRequested
+            ? 'ui.turn.stopping'
+            : 'a11y.stop'
+          : 'a11y.send',
+      );
+      const title = text(
+        state.busy
+          ? state.cancelRequested
+            ? 'ui.turn.stopping'
+            : 'action.stop'
+          : 'action.send',
+      );
+      send.setAttribute('aria-label', aria);
+      send.title = title;
+    }
     const permissions = $('permissionMode');
     if (permissions) permissions.disabled = state.busy;
     const modelSubmit = $('modelSubmit');
@@ -709,18 +732,31 @@ const state = {
     document.querySelectorAll('.turn-optimistic').forEach((row) => row.remove());
   }
 
+  function workingLabelKey(phase) {
+    if (phase === 'stopping') return 'ui.turn.stopping';
+    if (phase === 'tool') return 'ui.conversation.status.tool';
+    if (phase === 'answering') return 'ui.conversation.status.answering';
+    return 'ui.conversation.status.thinking';
+  }
+
+  function setWorkingPhase(phase) {
+    const label = document.querySelector('.working .working-label');
+    if (label) label.textContent = text(workingLabelKey(phase));
+  }
+
   function appendWorking() {
     const row = create('div', 'msg assistant working');
     row.append(create('span', 'assistant-label', text('app.title', 'Soma')));
     const line = create('div', 'working-row');
     const spin = create('span', 'spin');
     spin.setAttribute('aria-hidden', 'true');
-    const label = create('span', '', text('status.thinking'));
-    const stop = create('button', 'stop-btn', text('action.stop'));
-    stop.type = 'button';
-    stop.setAttribute('aria-label', text('a11y.stop'));
-    stop.addEventListener('click', requestCancel);
-    line.append(spin, label, stop);
+    const label = create(
+      'span',
+      'working-label',
+      text(workingLabelKey(state.cancelRequested ? 'stopping' : 'thinking')),
+    );
+    label.setAttribute('role', 'status');
+    line.append(spin, label);
     row.append(line);
     $('thread').append(row);
     state.workingEl = row;
@@ -771,6 +807,7 @@ const state = {
     if (!requestId) return;
     if (payload.kind === 'reset') {
       setActiveStreamId(requestId);
+      setWorkingPhase('thinking');
       flushStreamingDraftToProcess();
       if (state.liveProcess) state.liveProcess.beginRound();
       return;
@@ -778,6 +815,7 @@ const state = {
     if (!state.activeStreamId || requestId !== state.activeStreamId) return;
     if (payload.kind === 'reasoning_delta') {
       if (typeof payload.text === 'string' && payload.text) {
+        setWorkingPhase('thinking');
         flushStreamingDraftToProcess();
         ensureLiveProcess().reasoningDelta(payload.text);
         scrollThread();
@@ -786,6 +824,7 @@ const state = {
     }
     if (payload.kind === 'tool_started') {
       if (typeof payload.call_id === 'string' && payload.call_id) {
+        setWorkingPhase('tool');
         flushStreamingDraftToProcess();
         ensureLiveProcess().toolStarted(payload.call_id, payload.name);
         scrollThread();
@@ -794,12 +833,14 @@ const state = {
     }
     if (payload.kind === 'tool_finished') {
       if (typeof payload.call_id === 'string' && payload.call_id) {
+        setWorkingPhase('thinking');
         ensureLiveProcess().toolFinished(payload);
         scrollThread();
       }
       return;
     }
     if (payload.kind !== 'delta' || typeof payload.text !== 'string' || !payload.text) return;
+    setWorkingPhase('answering');
     if (state.liveProcess) state.liveProcess.endReasoning();
     const row = ensureStreamingDraft();
     state.streamText += payload.text;
@@ -3656,11 +3697,8 @@ const state = {
     if (!state.busy || state.cancelRequested) return;
     const target = sessionTarget();
     setCancelRequested(true);
-    const stop = document.querySelector('.working .stop-btn');
-    if (stop) {
-      stop.disabled = true;
-      stop.textContent = text('ui.turn.stopping');
-    }
+    setWorkingPhase('stopping');
+    updateComposer();
     // 发送与取消命令可能并发；若本轮尚未安装取消句柄，短暂重试而不是静默失败。
     for (let attempt = 0; attempt < 20 && state.busy && isActiveTarget(target); attempt += 1) {
       try {
@@ -3671,13 +3709,10 @@ const state = {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     if (state.busy && isActiveTarget(target)) {
-      // 无法安装取消句柄时恢复按钮，允许再次尝试并继续显示后续输出。
+      // 无法安装取消句柄时恢复发送按钮和思考状态，允许再次尝试并继续显示后续输出。
       setCancelRequested(false);
-      const retry = document.querySelector('.working .stop-btn');
-      if (retry) {
-        retry.disabled = false;
-        retry.textContent = text('action.stop');
-      }
+      setWorkingPhase('thinking');
+      updateComposer();
     }
   }
 
@@ -3899,6 +3934,13 @@ const state = {
   function bindEvents() {
     $('setupForm').addEventListener('submit', configureProvider);
     $('setupEcho').addEventListener('click', useDevelopmentProvider);
+    $('sendBtn').addEventListener('click', () => {
+      if (state.busy) {
+        requestCancel();
+        return;
+      }
+      $('composerForm').requestSubmit();
+    });
     $('composerForm').addEventListener('submit', (event) => {
       event.preventDefault();
       if (state.busy || !state.providerReady) return;
