@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use agent_core::conversation::{
-    Admission, ConversationScope, ConversationStore, ExecutionState, MessageBody, TurnInput,
-    TurnUpdate,
+    Admission, ConversationScope, ConversationStore, ConversationStoreError, ExecutionState,
+    MessageBody, TurnInput, TurnUpdate,
 };
 use agent_core::identity::{AgentDid, ConversationId};
 use agent_core::project::{
@@ -60,6 +60,7 @@ async fn persists_projects_and_isolates_project_and_inbox_sessions() {
         agent(),
         "Tokyo Trip",
         Some("family itinerary"),
+        vec!["tokyo".into(), "japan trip".into()],
         Some("/tmp/tokyo"),
         ProjectStatus::Active,
         now(),
@@ -69,6 +70,7 @@ async fn persists_projects_and_isolates_project_and_inbox_sessions() {
         agent(),
         "Q4 Deck",
         None,
+        Vec::new(),
         Some("/tmp/deck"),
         ProjectStatus::Draft,
         now(),
@@ -77,10 +79,9 @@ async fn persists_projects_and_isolates_project_and_inbox_sessions() {
     store.create_project(trip.clone()).await.unwrap();
     store.create_project(deck.clone()).await.unwrap();
 
-    assert_eq!(
-        store.get_project(&agent(), trip.project_id).await.unwrap(),
-        trip
-    );
+    let loaded_trip = store.get_project(&agent(), trip.project_id).await.unwrap();
+    assert_eq!(loaded_trip, trip);
+    assert_eq!(loaded_trip.aliases, vec!["tokyo", "japan trip"]);
     assert_eq!(store.list_projects(&agent()).await.unwrap().len(), 2);
 
     let trip_lead = scope(1);
@@ -335,4 +336,78 @@ async fn migrates_v4_conversations_into_a_default_project_without_losing_history
         rebound.workspace_root.as_deref(),
         Some("/tmp/legacy-workspace")
     );
+}
+
+#[tokio::test]
+async fn rolls_back_a_failed_v4_to_v5_migration() {
+    let db = Database::new();
+    let scope = scope(100);
+    {
+        let store = db.open();
+        let Admission::Started(execution) = store
+            .admit(
+                &scope,
+                Uuid::now_v7(),
+                TurnInput::UserMessage("legacy plan".into()),
+                now(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected started execution");
+        };
+        store
+            .commit(
+                &scope,
+                execution.execution_id,
+                0,
+                TurnUpdate::Complete {
+                    reply: "legacy reply".into(),
+                    reasoning: None,
+                },
+                now(),
+            )
+            .await
+            .unwrap();
+    }
+    {
+        let connection = Connection::open(db.path()).unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE projects;
+                 DROP INDEX conversations_by_project;
+                 ALTER TABLE conversations DROP COLUMN role;
+                 ALTER TABLE conversations DROP COLUMN project_id;
+                 CREATE VIEW projects AS SELECT 1 AS blocked;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+    }
+
+    assert_eq!(
+        SqliteAgentStore::open(&db.path()).err(),
+        Some(ConversationStoreError::Unavailable)
+    );
+
+    let connection = Connection::open(db.path()).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+    let mut statement = connection
+        .prepare("PRAGMA table_info(conversations)")
+        .unwrap();
+    let columns = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(!columns.iter().any(|column| column == "project_id"));
+    assert!(!columns.iter().any(|column| column == "role"));
+    let messages: i64 = connection
+        .query_row("SELECT COUNT(*) FROM conversation_messages", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(messages, 2);
 }

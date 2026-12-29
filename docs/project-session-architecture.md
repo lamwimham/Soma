@@ -64,9 +64,11 @@ Worker handoff, user questions, and project tasks before UI/runtime implementati
 
 Schema v5 adds:
 
-- `projects(agent_did, project_id, name, summary, workspace_root, status, is_default,
+- `projects(agent_did, project_id, name, aliases, summary, workspace_root, status, is_default,
   created_at, updated_at)` with `status` in `draft|active|archived` and at most one default
-  Project per Agent.
+  Project per Agent. Deleting a Project removes its record and detaches Sessions to Inbox; no
+  persisted `deleted` status is kept because Project history remains discoverable through Session
+  history and audit.
 - `conversations.project_id` (nullable; `NULL` is Inbox) and `conversations.role`
   (`lead|worker`, default `lead`) while preserving existing primary keys and foreign keys.
 - A v4→v5 additive migration creates a default Project for each Agent with existing conversations

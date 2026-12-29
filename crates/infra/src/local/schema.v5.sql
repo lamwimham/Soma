@@ -2,6 +2,7 @@ CREATE TABLE projects (
     agent_did TEXT NOT NULL,
     project_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    aliases TEXT NOT NULL DEFAULT '[]' CHECK (json_type(aliases) = 'array'),
     summary TEXT NOT NULL DEFAULT '',
     workspace_root TEXT,
     status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'archived')),
@@ -23,13 +24,14 @@ CREATE INDEX conversations_by_project
 
 -- 旧库中已有的会话迁入每个 Agent 的默认项目；原有会话、消息和执行身份保持不变。
 INSERT INTO projects
-    (agent_did, project_id, name, summary, workspace_root, status, is_default, created_at, updated_at)
+    (agent_did, project_id, name, aliases, summary, workspace_root, status, is_default,
+     created_at, updated_at)
 SELECT agent_did,
        lower(
            hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-' || hex(randomblob(2)) || '-' ||
            hex(randomblob(2)) || '-' || hex(randomblob(6))
        ),
-       'Default Project', '', NULL, 'active', 1,
+       'Default Project', '[]', '', NULL, 'active', 1,
        COALESCE(MIN(started_at), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
        COALESCE(MAX(started_at), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 FROM conversations

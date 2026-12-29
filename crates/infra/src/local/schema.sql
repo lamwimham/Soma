@@ -2,6 +2,7 @@ CREATE TABLE projects (
     agent_did TEXT NOT NULL,
     project_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    aliases TEXT NOT NULL DEFAULT '[]' CHECK (json_type(aliases) = 'array'),
     summary TEXT NOT NULL DEFAULT '',
     workspace_root TEXT,
     status TEXT NOT NULL CHECK (status IN ('draft', 'active', 'archived')),

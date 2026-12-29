@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::SqliteAgentStore;
 
 const PROJECT_COLUMNS: &str =
-    "agent_did, project_id, name, summary, workspace_root, status, created_at, updated_at";
+    "agent_did, project_id, name, aliases, summary, workspace_root, status, created_at, updated_at";
 
 #[async_trait]
 impl ProjectStore for SqliteAgentStore {
@@ -21,7 +21,7 @@ impl ProjectStore for SqliteAgentStore {
         self.run(unavailable, move |connection| {
             let mut statement = connection
                 .prepare_cached(
-                    "SELECT agent_did, project_id, name, summary, workspace_root, status,
+                    "SELECT agent_did, project_id, name, aliases, summary, workspace_root, status,
                             created_at, updated_at
                      FROM projects
                      WHERE agent_did = ?1
@@ -66,26 +66,7 @@ impl ProjectStore for SqliteAgentStore {
         let project = project.clone();
         self.run(unavailable, move |connection| {
             write(connection, |tx| {
-                let changed = tx
-                    .execute(
-                        "UPDATE projects
-                         SET name = ?3, summary = ?4, workspace_root = ?5, status = ?6,
-                             updated_at = ?7
-                         WHERE agent_did = ?1 AND project_id = ?2",
-                        params![
-                            project.agent_did.as_str(),
-                            Uuid::from(project.project_id).to_string(),
-                            project.name,
-                            project.summary,
-                            project.workspace_root,
-                            project.status.as_str(),
-                            project.updated_at.to_rfc3339(),
-                        ],
-                    )
-                    .map_err(|_| unavailable())?;
-                if changed == 0 {
-                    return Err(ProjectStoreError::NotFound);
-                }
+                update_project_row(tx, &project)?;
                 Ok(project)
             })
         })
@@ -306,6 +287,7 @@ fn ensure_default_project_in(
             agent_did.clone(),
             "Default Project",
             None,
+            Vec::new(),
             workspace_root,
             ProjectStatus::Active,
             now,
@@ -332,16 +314,18 @@ fn insert_project(
     project: &Project,
     is_default: bool,
 ) -> Result<(), ProjectStoreError> {
+    let aliases = aliases_json(project)?;
     connection
         .execute(
             "INSERT INTO projects
-                 (agent_did, project_id, name, summary, workspace_root, status, is_default,
-                  created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (agent_did, project_id, name, aliases, summary, workspace_root, status,
+                  is_default, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 project.agent_did.as_str(),
                 Uuid::from(project.project_id).to_string(),
                 project.name,
+                aliases,
                 project.summary,
                 project.workspace_root,
                 project.status.as_str(),
@@ -355,15 +339,18 @@ fn insert_project(
 }
 
 fn update_project_row(connection: &Connection, project: &Project) -> Result<(), ProjectStoreError> {
+    let aliases = aliases_json(project)?;
     let changed = connection
         .execute(
             "UPDATE projects
-             SET name = ?3, summary = ?4, workspace_root = ?5, status = ?6, updated_at = ?7
+             SET name = ?3, aliases = ?4, summary = ?5, workspace_root = ?6, status = ?7,
+                 updated_at = ?8
              WHERE agent_did = ?1 AND project_id = ?2",
             params![
                 project.agent_did.as_str(),
                 Uuid::from(project.project_id).to_string(),
                 project.name,
+                aliases,
                 project.summary,
                 project.workspace_root,
                 project.status.as_str(),
@@ -415,21 +402,27 @@ fn default_project(
 fn read_project(row: &Row<'_>) -> rusqlite::Result<Project> {
     let agent: String = row.get(0)?;
     let project_id: String = row.get(1)?;
-    let status: String = row.get(5)?;
-    let created_at: String = row.get(6)?;
-    let updated_at: String = row.get(7)?;
+    let aliases: String = row.get(3)?;
+    let status: String = row.get(6)?;
+    let created_at: String = row.get(7)?;
+    let updated_at: String = row.get(8)?;
     Ok(Project {
         agent_did: AgentDid::try_from(agent).map_err(|_| rusqlite::Error::InvalidQuery)?,
         project_id: Uuid::parse_str(&project_id)
             .map(ProjectId::from)
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
         name: row.get(2)?,
-        summary: row.get(3)?,
-        workspace_root: row.get(4)?,
+        aliases: serde_json::from_str(&aliases).map_err(|_| rusqlite::Error::InvalidQuery)?,
+        summary: row.get(4)?,
+        workspace_root: row.get(5)?,
         status: ProjectStatus::parse(&status).ok_or(rusqlite::Error::InvalidQuery)?,
         created_at: parse_rfc3339(&created_at)?,
         updated_at: parse_rfc3339(&updated_at)?,
     })
+}
+
+fn aliases_json(project: &Project) -> Result<String, ProjectStoreError> {
+    serde_json::to_string(&project.aliases).map_err(|_| ProjectStoreError::InvalidInput)
 }
 
 fn parse_rfc3339(value: &str) -> rusqlite::Result<DateTime<Utc>> {

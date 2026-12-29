@@ -8,6 +8,8 @@ use crate::conversation::ConversationScope;
 use crate::identity::{AgentDid, ConversationId, ProjectId};
 
 pub const MAX_PROJECT_NAME_BYTES: usize = 120;
+pub const MAX_PROJECT_ALIASES: usize = 16;
+pub const MAX_PROJECT_ALIAS_BYTES: usize = 120;
 pub const MAX_PROJECT_SUMMARY_BYTES: usize = 4096;
 pub const MAX_PROJECT_WORKSPACE_BYTES: usize = 4096;
 
@@ -44,6 +46,7 @@ pub struct Project {
     pub project_id: ProjectId,
     pub agent_did: AgentDid,
     pub name: String,
+    pub aliases: Vec<String>,
     pub summary: String,
     pub workspace_root: Option<String>,
     pub status: ProjectStatus,
@@ -56,6 +59,7 @@ impl Project {
         agent_did: AgentDid,
         name: impl Into<String>,
         summary: Option<&str>,
+        aliases: Vec<String>,
         workspace_root: Option<&str>,
         status: ProjectStatus,
         now: DateTime<Utc>,
@@ -64,6 +68,10 @@ impl Project {
             project_id: ProjectId::from(Uuid::now_v7()),
             agent_did,
             name: name.into().trim().to_owned(),
+            aliases: aliases
+                .into_iter()
+                .map(|alias| alias.trim().to_owned())
+                .collect(),
             summary: summary.unwrap_or_default().trim().to_owned(),
             workspace_root: workspace_root.map(str::to_owned),
             status,
@@ -79,6 +87,16 @@ impl Project {
         if name.is_empty()
             || name.len() > MAX_PROJECT_NAME_BYTES
             || name.chars().any(char::is_control)
+        {
+            return Err(ProjectStoreError::InvalidInput);
+        }
+        if self.aliases.len() > MAX_PROJECT_ALIASES
+            || self.aliases.iter().any(|alias| {
+                let alias = alias.trim();
+                alias.is_empty()
+                    || alias.len() > MAX_PROJECT_ALIAS_BYTES
+                    || alias.chars().any(char::is_control)
+            })
         {
             return Err(ProjectStoreError::InvalidInput);
         }
@@ -227,19 +245,29 @@ mod tests {
             agent.clone(),
             "  Tokyo Trip  ",
             Some("family"),
+            vec!["  tokyo ".into(), "japan".into()],
             Some("/tmp/tokyo"),
             ProjectStatus::Active,
             time(),
         )
         .unwrap();
         assert_eq!(project.name, "Tokyo Trip");
-        assert!(
-            Project::new(agent.clone(), " ", None, None, ProjectStatus::Draft, time()).is_err()
-        );
+        assert_eq!(project.aliases, vec!["tokyo", "japan"]);
+        assert!(Project::new(
+            agent.clone(),
+            " ",
+            None,
+            Vec::new(),
+            None,
+            ProjectStatus::Draft,
+            time()
+        )
+        .is_err());
         assert!(Project::new(
             agent.clone(),
             "bad\nname",
             None,
+            Vec::new(),
             None,
             ProjectStatus::Draft,
             time()
@@ -249,7 +277,18 @@ mod tests {
             agent.clone(),
             "ok",
             None,
+            Vec::new(),
             Some(" "),
+            ProjectStatus::Draft,
+            time()
+        )
+        .is_err());
+        assert!(Project::new(
+            agent,
+            "ok",
+            None,
+            vec!["".into()],
+            None,
             ProjectStatus::Draft,
             time()
         )
