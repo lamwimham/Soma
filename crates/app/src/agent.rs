@@ -3,7 +3,7 @@
 //! 循环只通过端口访问模型、存储、记忆、技能和授权；供应商协议、SQLite 与策略实现都在
 //! 适配器边界。上下文按确定性字节预算裁剪，工具结果先提交再进入下一轮模型请求。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1065,7 +1065,15 @@ impl<'a> AgentLoop<'a> {
             }
             state.used_call_ids.insert(call.call_id.clone());
             let fingerprint = tool_call_fingerprint(&call.name, &call.arguments);
-            if !state.allows_tool_call(&fingerprint, self.config.max_duplicate_tool_retries) {
+            let consecutive = state
+                .tool_call_guard
+                .as_ref()
+                .is_some_and(|guard| guard.fingerprint == fingerprint);
+            if consecutive
+                && !state.tool_call_guard.as_ref().is_some_and(|guard| {
+                    guard.history.allows(self.config.max_duplicate_tool_retries)
+                })
+            {
                 self.finish_tool_call(
                     call,
                     crate::tools::error(tools::DUPLICATE_TOOL_CALL),
@@ -1075,6 +1083,12 @@ impl<'a> AgentLoop<'a> {
                     None,
                 );
                 continue;
+            }
+            if !consecutive {
+                state.tool_call_guard = Some(ToolCallGuard {
+                    fingerprint: fingerprint.clone(),
+                    history: ToolCallHistory::default(),
+                });
             }
             if let Some(observer) = self.model_stream {
                 observer.on_tool_started(&call.call_id, &call.name);
@@ -1426,10 +1440,16 @@ fn classify_tool_outcome(outcome: &ToolOutcome) -> ToolCallDisposition {
     }
 }
 
+struct ToolCallGuard {
+    fingerprint: String,
+    history: ToolCallHistory,
+}
+
 #[derive(Default)]
 struct LoopState {
     used_call_ids: HashSet<String>,
-    tool_call_history: HashMap<String, ToolCallHistory>,
+    /// 仅记录最近连续的工具调用；其他工具介入会重置防呆计数，因为状态可能已改变。
+    tool_call_guard: Option<ToolCallGuard>,
     dispatched_calls: u32,
     accumulated: Vec<ToolCallRecord>,
     dropped_segments: u32,
@@ -1441,17 +1461,12 @@ struct LoopState {
 }
 
 impl LoopState {
-    fn allows_tool_call(&self, fingerprint: &str, max_retries: u32) -> bool {
-        self.tool_call_history
-            .get(fingerprint)
-            .is_none_or(|history| history.allows(max_retries))
-    }
-
     fn record_tool_call_outcome(&mut self, fingerprint: &str, outcome: &ToolOutcome) {
-        self.tool_call_history
-            .entry(fingerprint.to_owned())
-            .or_default()
-            .record(outcome);
+        if let Some(guard) = self.tool_call_guard.as_mut() {
+            if guard.fingerprint == fingerprint {
+                guard.history.record(outcome);
+            }
+        }
     }
 }
 

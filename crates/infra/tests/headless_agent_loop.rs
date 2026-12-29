@@ -1656,7 +1656,7 @@ async fn duplicate_tool_call_default_retry_limit_is_three() {
 }
 
 #[tokio::test]
-async fn successful_tool_call_blocks_same_call_later_in_execution() {
+async fn intervening_tool_call_resets_consecutive_duplicate_guard() {
     let db = Database::new();
     let store = db.open();
     let provider = ScriptedProvider::new(vec![
@@ -1687,19 +1687,56 @@ async fn successful_tool_call_blocks_same_call_later_in_execution() {
     .unwrap();
 
     assert_eq!(outcome.execution.state, ExecutionState::Completed);
-    assert_eq!(memory.searches(), 2);
-    assert_eq!(authorizer.tool_calls(), 2);
+    assert_eq!(outcome.reply.as_deref(), Some("Done."));
+    assert_eq!(memory.searches(), 3);
+    assert_eq!(authorizer.tool_calls(), 3);
     assert_eq!(outcome.tool_calls.len(), 3);
+    assert!(outcome
+        .tool_calls
+        .iter()
+        .all(|call| matches!(call.outcome, ToolOutcome::Result { .. })));
+}
+
+#[tokio::test]
+async fn consecutive_successful_tool_call_is_blocked_immediately() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![memory_search_call("call_1", "tea")]),
+        tool_response(vec![memory_search_call("call_2", "tea")]),
+        text_response("Done."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Repeat immediately.".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(memory.searches(), 1);
+    assert_eq!(authorizer.tool_calls(), 1);
+    assert_eq!(outcome.tool_calls.len(), 2);
     assert!(matches!(
         outcome.tool_calls[0].outcome,
         ToolOutcome::Result { .. }
     ));
-    assert!(matches!(
-        outcome.tool_calls[1].outcome,
-        ToolOutcome::Result { .. }
-    ));
     assert_eq!(
-        outcome.tool_calls[2].outcome,
+        outcome.tool_calls[1].outcome,
         ToolOutcome::Error {
             code: "duplicate_tool_call".to_owned()
         }
