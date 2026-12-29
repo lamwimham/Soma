@@ -304,6 +304,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("tool.file_written", "File written: {path}"),
     ("tool.result", "Tool completed."),
     ("tool.error", "Tool failed: {code}"),
+    ("tool.duplicate_call", "Duplicate request skipped."),
     ("timeline.tool_call", "Tool call: {tool}"),
     ("timeline.tool_result", "Tool result: {outcome}"),
     ("timeline.status.cancelled", "Cancelled"),

@@ -1131,10 +1131,14 @@ async fn denied_unknown_malformed_expired_and_revoked_calls_never_dispatch() {
     let provider = ScriptedProvider::new(vec![
         tool_response(vec![
             tool_call("call_malformed", "memory_search", json!({"limit": 2})),
-            tool_call("call_denied", "memory_search", json!({"query": "tea"})),
-            memory_search_call("call_expired", "tea"),
-            memory_search_call("call_revoked", "tea"),
-            memory_search_call("call_unavailable", "tea"),
+            tool_call(
+                "call_denied",
+                "memory_search",
+                json!({"query": "tea-denied"}),
+            ),
+            memory_search_call("call_expired", "tea-expired"),
+            memory_search_call("call_revoked", "tea-revoked"),
+            memory_search_call("call_unavailable", "tea-unavailable"),
             tool_call("call_unknown", "shell", json!({"command": "ls"})),
         ]),
         text_response("Nothing was executed."),
@@ -1453,6 +1457,148 @@ async fn duplicate_call_ids_across_rounds_fail_safely() {
         &history[1].body,
         MessageBody::Assistant { tool_calls, .. } if tool_calls.len() == 1
     ));
+}
+
+#[tokio::test]
+async fn duplicate_tool_calls_with_identical_arguments_are_blocked_without_reexecution() {
+    let db = Database::new();
+    let store = db.open();
+    let second_args: Value = serde_json::from_str(r#"{ "limit": 2, "query": "tea" }"#).unwrap();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![tool_call(
+            "call_1",
+            "memory_search",
+            json!({"query": "tea", "limit": 2}),
+        )]),
+        tool_response(vec![tool_call("call_2", "memory_search", second_args)]),
+        text_response("Done."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Search the same thing twice.".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(outcome.reply.as_deref(), Some("Done."));
+    assert_eq!(provider.calls(), 3);
+    assert_eq!(memory.searches(), 1);
+    assert_eq!(outcome.tool_calls.len(), 2);
+    assert!(matches!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert_eq!(
+        outcome.tool_calls[1].outcome,
+        ToolOutcome::Error {
+            code: "duplicate_tool_call".to_owned()
+        }
+    );
+    assert_eq!(authorizer.tool_calls(), 1);
+}
+
+#[tokio::test]
+async fn identical_tool_calls_in_one_batch_are_blocked_after_the_first() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![
+            memory_search_call("call_1", "tea"),
+            memory_search_call("call_2", "tea"),
+        ]),
+        text_response("Done."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Batch duplicates.".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(memory.searches(), 1);
+    assert_eq!(outcome.tool_calls.len(), 2);
+    assert!(matches!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert_eq!(
+        outcome.tool_calls[1].outcome,
+        ToolOutcome::Error {
+            code: "duplicate_tool_call".to_owned()
+        }
+    );
+    assert_eq!(authorizer.tool_calls(), 1);
+}
+
+#[tokio::test]
+async fn different_arguments_for_the_same_tool_are_not_blocked() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![memory_search_call("call_1", "tea")]),
+        tool_response(vec![memory_search_call("call_2", "coffee")]),
+        text_response("Done."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Search two things.".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(outcome.reply.as_deref(), Some("Done."));
+    assert_eq!(memory.searches(), 2);
+    assert_eq!(outcome.tool_calls.len(), 2);
+    assert!(outcome
+        .tool_calls
+        .iter()
+        .all(|call| matches!(call.outcome, ToolOutcome::Result { .. })));
+    assert_eq!(authorizer.tool_calls(), 2);
 }
 
 // ---------------------------------------------------------------------------

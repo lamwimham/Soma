@@ -1061,6 +1061,16 @@ impl<'a> AgentLoop<'a> {
                 break;
             }
             state.used_call_ids.insert(call.call_id.clone());
+            let fingerprint = tool_call_fingerprint(&call.name, &call.arguments);
+            if !state.seen_tool_calls.insert(fingerprint) {
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(tools::DUPLICATE_TOOL_CALL),
+                    None,
+                    &mut calls,
+                );
+                continue;
+            }
             if let Some(observer) = self.model_stream {
                 observer.on_tool_started(&call.call_id, &call.name);
             }
@@ -1279,9 +1289,57 @@ struct TurnFacts<'a> {
     instructions: &'a str,
 }
 
+fn tool_call_fingerprint(name: &str, arguments: &serde_json::Value) -> String {
+    let mut canonical = String::new();
+    canonical_json(arguments, &mut canonical);
+    format!("{name}\u{0}{canonical}")
+}
+
+fn canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+        serde_json::Value::Number(value) => out.push_str(&value.to_string()),
+        serde_json::Value::String(value) => {
+            if let Ok(encoded) = serde_json::to_string(value) {
+                out.push_str(&encoded);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            out.push('[');
+            for (index, item) in values.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(values) => {
+            out.push('{');
+            let mut keys = values.keys().collect::<Vec<_>>();
+            keys.sort_unstable();
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                if let Ok(encoded) = serde_json::to_string(key) {
+                    out.push_str(&encoded);
+                }
+                out.push(':');
+                if let Some(item) = values.get(key) {
+                    canonical_json(item, out);
+                }
+            }
+            out.push('}');
+        }
+    }
+}
+
 #[derive(Default)]
 struct LoopState {
     used_call_ids: HashSet<String>,
+    seen_tool_calls: HashSet<String>,
     dispatched_calls: u32,
     accumulated: Vec<ToolCallRecord>,
     dropped_segments: u32,

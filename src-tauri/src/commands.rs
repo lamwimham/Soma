@@ -2646,6 +2646,9 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
             "ask_question" => translator.translate("tool.question_asked", &[]),
             _ => translator.translate("tool.result", &[]),
         },
+        ToolOutcome::Error { code } if code == agent_app::DUPLICATE_TOOL_CALL => {
+            translator.translate("tool.duplicate_call", &[])
+        }
         ToolOutcome::Error { code } => {
             translator.translate("tool.error", &[("code", code.as_str())])
         }
@@ -2861,6 +2864,16 @@ mod tests {
                 }
             ),
             "Tool failed: permission_denied"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "memory_search",
+                &ToolOutcome::Error {
+                    code: agent_app::DUPLICATE_TOOL_CALL.to_owned(),
+                }
+            ),
+            "Duplicate request skipped."
         );
     }
 
