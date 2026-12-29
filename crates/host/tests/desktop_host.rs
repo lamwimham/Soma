@@ -7,7 +7,8 @@ use agent_app::agent::{AgentLoopError, Cancellation, TurnOutcome};
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
 use agent_core::conversation::{
-    Admission, ConversationScope, ConversationStore, ExecutionState, ExecutionStop, TurnInput,
+    Admission, ConversationScope, ConversationStore, ExecutionState, ExecutionStop, ToolOutcome,
+    TurnInput,
 };
 use agent_core::credentials::{
     CredentialError, CredentialProviderId, CredentialProxy, CredentialReference,
@@ -21,7 +22,7 @@ use agent_core::model::{
     ModelStopReason, ModelToolCall,
 };
 use agent_core::project::{Project, ProjectStatus, SessionRole};
-use agent_core::question::{QuestionAnswer, QuestionStatus};
+use agent_core::question::{QuestionAnswer, QuestionResolution, QuestionStatus};
 use agent_core::security::approval::{
     ApprovalError, ApprovalVerifier, VerificationFailure, VerifiedApproval,
 };
@@ -3501,6 +3502,219 @@ async fn ask_question_persists_project_question_and_delivers_answer_once() {
     assert_eq!(questions[0].options.len(), 2);
     assert!(questions[0].turn_id.is_some());
 
+    let continued = run_turn_for(
+        &host,
+        &scope,
+        TurnInput::QuestionReply {
+            question_id,
+            resolution: QuestionResolution::Answer(QuestionAnswer {
+                option_id: Some("kyoto".to_owned()),
+                text: Some("Near the station".to_owned()),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(continued.reply.as_deref(), Some("Kyoto works."));
+    assert!(run_turn_for(
+        &host,
+        &scope,
+        TurnInput::QuestionReply {
+            question_id,
+            resolution: QuestionResolution::Skip,
+        },
+    )
+    .await
+    .is_err());
+    let second_turn = requests.requests();
+    assert_eq!(second_turn.len(), 3);
+    let delivered = second_turn[2].messages.last().unwrap();
+    assert_eq!(delivered.role, ModelRole::User);
+    let reply: serde_json::Value = serde_json::from_str(&delivered.text).unwrap();
+    assert_eq!(reply["source"], "user-question-reply");
+    assert_eq!(reply["question_id"], Uuid::from(question_id).to_string());
+    assert_eq!(reply["status"], "answered");
+    assert_eq!(reply["answer"]["option_id"], "kyoto");
+    assert_eq!(reply["answer"]["text"], "Near the station");
+    assert!(!second_turn[2].messages[0].text.contains("Near the station"));
+    let consumed = host.questions(&scope, true).await.unwrap();
+    assert_eq!(consumed[0].status, QuestionStatus::Answered);
+    assert!(consumed[0].consumed_at.is_some());
+}
+
+#[tokio::test]
+async fn skipping_a_question_continues_its_origin_session() {
+    let directory = TempDirectory::new("skip-question");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call("skip_call", "Which city?"))),
+        Ok(text_response("Please choose.")),
+        Ok(text_response("I will propose both cities.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let scope = scope();
+    run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Plan a trip.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let question = host.questions(&scope, true).await.unwrap().remove(0);
+    let input = TurnInput::QuestionReply {
+        question_id: question.question_id,
+        resolution: QuestionResolution::Skip,
+    };
+    assert!(run_turn_for(&host, &scope_with(512), input.clone())
+        .await
+        .is_err());
+    assert_eq!(
+        host.questions(&scope, true).await.unwrap()[0].status,
+        QuestionStatus::Pending
+    );
+    let result = run_turn_for(&host, &scope, input).await.unwrap();
+    assert_eq!(result.reply.as_deref(), Some("I will propose both cities."));
+    let model_requests = requests.requests();
+    assert_eq!(model_requests.len(), 3);
+    let delivered = model_requests[2].messages.last().unwrap();
+    assert_eq!(delivered.role, ModelRole::User);
+    let reply: serde_json::Value = serde_json::from_str(&delivered.text).unwrap();
+    assert_eq!(reply["status"], "skipped");
+    assert!(reply.get("answer").is_none());
+    let consumed = host.questions(&scope, true).await.unwrap();
+    assert_eq!(consumed[0].status, QuestionStatus::Declined);
+    assert!(consumed[0].consumed_at.is_some());
+}
+
+#[tokio::test]
+async fn saved_question_answer_can_be_delivered_after_provider_failure() {
+    let directory = TempDirectory::new("question-retry");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "retry_call",
+            "Which city?",
+        ))),
+        Ok(text_response("Please choose.")),
+        Err(ModelProviderError::ProviderUnavailable),
+        Ok(text_response("Back online.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let scope = scope();
+    run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Plan a trip.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let question = host.questions(&scope, true).await.unwrap().remove(0);
+    assert!(run_turn_for(
+        &host,
+        &scope,
+        TurnInput::QuestionReply {
+            question_id: question.question_id,
+            resolution: QuestionResolution::Answer(QuestionAnswer {
+                option_id: Some("kyoto".to_owned()),
+                text: None,
+            }),
+        },
+    )
+    .await
+    .is_err());
+    let failed = host.latest_execution(&scope).await.unwrap();
+    let result = run_turn_for(&host, &scope, TurnInput::Retry(failed.execution_id))
+        .await
+        .unwrap();
+    assert_eq!(result.reply.as_deref(), Some("Back online."));
+    let requests = requests.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[2].messages.last(), requests[3].messages.last());
+}
+
+#[tokio::test]
+async fn a_worker_cannot_ask_a_user_question() {
+    let directory = TempDirectory::new("worker-question");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "worker_ask",
+            "Which city?",
+        ))),
+        Ok(text_response("I need a city from the Lead.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let scope = scope_with(519);
+    let project = create_project(&host, "Worker Project", None).await;
+    host.assign_session(&scope, Some(project.project_id), SessionRole::Worker)
+        .await
+        .unwrap();
+
+    let result = run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Plan a trip.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(requests
+        .requests()
+        .iter()
+        .all(|request| request.tools.iter().all(|tool| tool.name != "ask_question")));
+    assert!(matches!(
+        &result.tool_calls[0].outcome,
+        ToolOutcome::Error { .. }
+    ));
+    assert!(host.questions(&scope, true).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn legacy_answer_is_delivered_in_the_next_turn() {
+    let directory = TempDirectory::new("legacy-answer");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "legacy_call",
+            "Where in Japan?",
+        ))),
+        Ok(text_response("Please choose.")),
+        Ok(text_response("Kyoto works.")),
+        Ok(text_response("Next turn.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let scope = scope();
+    run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Plan Japan.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let question_id = host.questions(&scope, true).await.unwrap()[0].question_id;
     let answered = host
         .answer_question(
             &scope,
@@ -3524,7 +3738,14 @@ async fn ask_question_persists_project_question_and_delivers_answer_once() {
     .unwrap();
     let second_turn = requests.requests();
     assert_eq!(second_turn.len(), 3);
-    let delivered = &second_turn[2].messages[0].text;
+    let delivered = &second_turn[2]
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == ModelRole::User && message.text.contains("user-question-reply")
+        })
+        .unwrap()
+        .text;
     assert!(delivered.contains("Where in Japan?"));
     assert!(delivered.contains("Kyoto"));
     assert!(!second_turn[1].messages[0].text.contains("Where in Japan?"));
@@ -3535,7 +3756,16 @@ async fn ask_question_persists_project_question_and_delivers_answer_once() {
     let third_turn = requests.requests();
     assert_eq!(third_turn.len(), 4);
     assert!(!third_turn[3].messages[0].text.contains("Where in Japan?"));
-    assert!(!third_turn[3].messages[0].text.contains("Kyoto"));
+    assert_eq!(
+        third_turn[3]
+            .messages
+            .iter()
+            .filter(|message| {
+                message.role == ModelRole::User && message.text.contains("user-question-reply")
+            })
+            .count(),
+        1
+    );
     let consumed = host.questions(&scope, true).await.unwrap();
     assert!(consumed[0].consumed_at.is_some());
 }
@@ -3626,10 +3856,12 @@ async fn question_answers_stay_in_origin_session_and_survive_restart() {
     )
     .await
     .unwrap();
-    assert!(requests.requests()[1].messages[0]
-        .text
-        .contains("Pick a city?"));
-    assert!(requests.requests()[1].messages[0].text.contains("Tokyo"));
+    assert!(requests.requests()[1].messages.iter().any(|message| {
+        message.role == ModelRole::User
+            && message.text.contains("user-question-reply")
+            && message.text.contains("Pick a city?")
+            && message.text.contains("Tokyo")
+    }));
 
     run_turn_for(&host, &scope_a, TurnInput::UserMessage("Again.".to_owned()))
         .await

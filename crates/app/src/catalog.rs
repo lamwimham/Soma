@@ -911,7 +911,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.question.status.expired", "Expired"),
     ("ui.question.status.cancelled", "Cancelled"),
     ("ui.question.status.pending", "Waiting for you"),
-    ("ui.question.sending", "Saving…"),
+    ("ui.question.continuing", "Continuing…"),
     ("ui.question.unavailable", "Questions are unavailable right now."),
     ("a11y.question_panel", "Questions in this conversation"),
     ("a11y.question_card", "Question: {prompt}"),

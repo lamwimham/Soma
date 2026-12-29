@@ -12,7 +12,7 @@ mod project;
 mod question;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Clone)]
 pub struct SqliteAgentStore {
@@ -52,58 +52,20 @@ impl SqliteAgentStore {
                     .map_err(conversation_unavailable)?;
             }
             (APPLICATION_ID, SCHEMA_VERSION) => (),
-            // v1 -> v6: additive dispatch journal, compaction checkpoints, message blocks/timing, and projects.
-            (APPLICATION_ID, 1) => {
-                tx.execute_batch(include_str!("schema.v2.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v3.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v4.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v5.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v6.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .map_err(conversation_unavailable)?;
-            }
-            // v2 -> v6: additive compaction checkpoints, message blocks, timing, and projects.
-            (APPLICATION_ID, 2) => {
-                tx.execute_batch(include_str!("schema.v3.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v4.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v5.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v6.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .map_err(conversation_unavailable)?;
-            }
-            // v3 -> v6: additive ordered message blocks, tool durations, and projects.
-            (APPLICATION_ID, 3) => {
-                tx.execute_batch(include_str!("schema.v4.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v5.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v6.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .map_err(conversation_unavailable)?;
-            }
-            // v4 -> v6: additive projects, Session assignment, and persistent user questions.
-            (APPLICATION_ID, 4) => {
-                tx.execute_batch(include_str!("schema.v5.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.execute_batch(include_str!("schema.v6.sql"))
-                    .map_err(conversation_unavailable)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .map_err(conversation_unavailable)?;
-            }
-            // v5 -> v6: additive persistent user questions.
-            (APPLICATION_ID, 5) => {
-                tx.execute_batch(include_str!("schema.v6.sql"))
-                    .map_err(conversation_unavailable)?;
+            (APPLICATION_ID, version @ 1..SCHEMA_VERSION) => {
+                // 每个迁移对应其起始版本，全部成功后才推进版本号。
+                let migrations = [
+                    include_str!("schema.v2.sql"),
+                    include_str!("schema.v3.sql"),
+                    include_str!("schema.v4.sql"),
+                    include_str!("schema.v5.sql"),
+                    include_str!("schema.v6.sql"),
+                    include_str!("schema.v7.sql"),
+                ];
+                for migration in &migrations[version as usize - 1..] {
+                    tx.execute_batch(migration)
+                        .map_err(conversation_unavailable)?;
+                }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(conversation_unavailable)?;
             }

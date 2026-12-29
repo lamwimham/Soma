@@ -285,7 +285,8 @@ async fn migrates_a_v2_database_to_checkpoint_schema() {
         let connection = Connection::open(db.path()).unwrap();
         connection
             .execute_batch(
-                "DROP TABLE user_questions;
+                "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE user_questions;
                  DROP TABLE compaction_checkpoints;
                  DROP TABLE projects;
                  DROP INDEX conversations_by_project;
@@ -313,7 +314,7 @@ async fn migrates_a_v2_database_to_checkpoint_schema() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     let exists: i64 = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'compaction_checkpoints')",

@@ -180,7 +180,11 @@ fn build_plan(
     let protected_from_message_id = history
         .iter()
         .filter(|message| {
-            message.message_id != input_message_id && matches!(message.body, MessageBody::User(_))
+            message.message_id != input_message_id
+                && matches!(
+                    message.body,
+                    MessageBody::User(_) | MessageBody::QuestionReply(_)
+                )
         })
         .map(|message| message.message_id)
         .next_back();
@@ -342,6 +346,7 @@ failed.
 Clarification rule:
 - When completing the task requires a critical user preference, missing information, or a choice between options, and this request provides a tool that asks the user a clarification or choice question, call that tool before proceeding instead of guessing or asking only in plain text.
 - Ask only for details that are actually needed; keep the prompt concise, use bounded options when the choice is discrete, and allow free text when useful. After asking, wait for the user's answer instead of continuing with assumptions. If no such tool is available, state what is missing and ask in plain text rather than guessing.
+- A user-question-reply message resolves the question it references. Use the answer to continue. If the user skipped it, make useful progress where possible and explain any essential detail that remains unresolved.
 
 Final-answer rules:
 - If the context already contains everything needed to complete the task, do not call any tool.
@@ -363,6 +368,10 @@ pub(crate) fn expand_message(
 ) -> Vec<ModelMessage> {
     match &message.body {
         MessageBody::User(text) => vec![text_message(ModelRole::User, text.clone())],
+        MessageBody::QuestionReply(reply) => vec![text_message(
+            ModelRole::User,
+            serde_json::to_string(reply).expect("question reply contains only serializable values"),
+        )],
         MessageBody::Assistant {
             text, tool_calls, ..
         } => {

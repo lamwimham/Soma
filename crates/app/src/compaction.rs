@@ -201,9 +201,11 @@ fn render_transcript(messages: &[ConversationMessage], tool_limit: usize) -> Str
     let mut transcript = String::new();
     for message in messages {
         match &message.body {
-            MessageBody::User(text) => {
+            MessageBody::User(_) | MessageBody::QuestionReply(_) => {
                 transcript.push_str("[User]\n");
-                transcript.push_str(text);
+                for part in expand_message(message, false) {
+                    transcript.push_str(&part.text);
+                }
                 transcript.push_str("\n\n");
             }
             MessageBody::Assistant {

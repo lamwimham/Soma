@@ -1,8 +1,9 @@
 use agent_core::conversation::ConversationScope;
 use agent_core::identity::{AgentDid, ConversationId, ProjectId, QuestionId, TaskId};
 use agent_core::question::{
-    QuestionAnswer, QuestionKind, QuestionOption, QuestionSource, QuestionStatus, QuestionStore,
-    QuestionStoreError, UserQuestion,
+    QuestionAnswer, QuestionKind, QuestionOption, QuestionReply, QuestionReplyOutcome,
+    QuestionResolution, QuestionSource, QuestionStatus, QuestionStore, QuestionStoreError,
+    UserQuestion,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -113,13 +114,8 @@ impl QuestionStore for SqliteAgentStore {
                 tx.commit().map_err(|_| unavailable())?;
                 return Err(QuestionStoreError::Expired);
             }
-            let answer = normalize_answer(answer);
-            question.validate_answer(&answer)?;
             let mut answered = question;
-            answered.status = QuestionStatus::Answered;
-            answered.answer = Some(answer);
-            answered.updated_at = now;
-            answered.answered_at = Some(now);
+            apply_resolution(&mut answered, QuestionResolution::Answer(answer), now)?;
             update_question(&tx, &answered)?;
             tx.commit().map_err(|_| unavailable())?;
             Ok(answered)
@@ -149,8 +145,7 @@ impl QuestionStore for SqliteAgentStore {
                 tx.commit().map_err(|_| unavailable())?;
                 return Err(QuestionStoreError::Expired);
             }
-            question.status = QuestionStatus::Declined;
-            question.updated_at = now;
+            apply_resolution(&mut question, QuestionResolution::Skip, now)?;
             update_question(&tx, &question)?;
             tx.commit().map_err(|_| unavailable())?;
             Ok(question)
@@ -273,34 +268,7 @@ impl QuestionStore for SqliteAgentStore {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| unavailable())?;
-            expire_questions_in(&tx, &scope.agent_did, now)?;
-            let mut statement = tx
-                .prepare(
-                    "SELECT agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at
-                     FROM user_questions
-                     WHERE agent_did = ?1 AND conversation_id = ?2
-                       AND status = 'answered' AND consumed_at IS NULL
-                     ORDER BY created_at, seq",
-                )
-                .map_err(|_| unavailable())?;
-            let rows = statement
-                .query_map(
-                    params![
-                        scope.agent_did.as_str(),
-                        Uuid::from(scope.conversation_id).to_string()
-                    ],
-                    read_question,
-                )
-                .map_err(|_| unavailable())?;
-            let mut questions = rows
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| unavailable())?;
-            drop(statement);
-            for question in &mut questions {
-                question.consumed_at = Some(now);
-                question.updated_at = now;
-                update_question(&tx, question)?;
-            }
+            let questions = consume_answered_in(&tx, &scope, now, i64::MAX)?;
             tx.commit().map_err(|_| unavailable())?;
             Ok(questions)
         })
@@ -308,7 +276,133 @@ impl QuestionStore for SqliteAgentStore {
     }
 }
 
-fn normalize_answer(mut answer: QuestionAnswer) -> QuestionAnswer {
+pub(super) fn resolve_for_turn(
+    tx: &Connection,
+    scope: &ConversationScope,
+    question_id: QuestionId,
+    resolution: &QuestionResolution,
+    now: DateTime<Utc>,
+) -> Result<QuestionReply, QuestionStoreError> {
+    let mut question = get_question_in(tx, &scope.agent_did, question_id)?;
+    if question.conversation_id != scope.conversation_id
+        || question.source == QuestionSource::Worker
+    {
+        return Err(QuestionStoreError::NotFound);
+    }
+    let available: bool = tx
+        .query_row(
+            "SELECT EXISTS(
+            SELECT 1 FROM conversations c
+            LEFT JOIN projects p ON p.agent_did = c.agent_did AND p.project_id = c.project_id
+            WHERE c.agent_did = ?1 AND c.conversation_id = ?2 AND c.role = 'lead'
+              AND c.project_id IS ?3 AND (c.project_id IS NULL OR p.status <> 'archived')
+        )",
+            params![
+                scope.agent_did.as_str(),
+                Uuid::from(scope.conversation_id).to_string(),
+                question.project_id.map(|id| Uuid::from(id).to_string())
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|_| unavailable())?;
+    if !available {
+        return Err(QuestionStoreError::NotFound);
+    }
+    match question.status {
+        QuestionStatus::Expired => return Err(QuestionStoreError::Expired),
+        QuestionStatus::Pending if question.is_expired(now) => {
+            return Err(QuestionStoreError::Expired)
+        }
+        QuestionStatus::Pending => {}
+        _ => return Err(QuestionStoreError::NotPending),
+    }
+
+    apply_resolution(&mut question, resolution.clone(), now)?;
+    question.consumed_at = Some(now);
+    update_question(tx, &question)?;
+    reply_for(question)
+}
+
+pub(super) fn consume_answered_in(
+    tx: &Connection,
+    scope: &ConversationScope,
+    now: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<UserQuestion>, QuestionStoreError> {
+    let mut statement = tx
+        .prepare(&format!(
+            "SELECT {QUESTION_COLUMNS} FROM user_questions
+             WHERE agent_did = ?1 AND conversation_id = ?2
+               AND status = 'answered' AND consumed_at IS NULL
+             ORDER BY created_at, seq LIMIT ?3"
+        ))
+        .map_err(|_| unavailable())?;
+    let mut questions = statement
+        .query_map(
+            params![
+                scope.agent_did.as_str(),
+                Uuid::from(scope.conversation_id).to_string(),
+                limit
+            ],
+            read_question,
+        )
+        .map_err(|_| unavailable())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| unavailable())?;
+    for question in &mut questions {
+        question.consumed_at = Some(now);
+        question.updated_at = now;
+        update_question(tx, question)?;
+    }
+    Ok(questions)
+}
+
+pub(super) fn reply_for(question: UserQuestion) -> Result<QuestionReply, QuestionStoreError> {
+    let outcome = match (question.status, question.answer) {
+        (QuestionStatus::Answered, Some(answer)) => {
+            let option_label = answer.option_id.as_deref().and_then(|id| {
+                question
+                    .options
+                    .iter()
+                    .find(|option| option.id == id)
+                    .map(|option| option.label.clone())
+            });
+            QuestionReplyOutcome::Answered {
+                answer,
+                option_label,
+            }
+        }
+        (QuestionStatus::Declined, None) => QuestionReplyOutcome::Skipped,
+        _ => return Err(QuestionStoreError::Unavailable),
+    };
+    Ok(QuestionReply {
+        question_id: question.question_id,
+        origin_turn_id: question.turn_id,
+        prompt: question.prompt,
+        outcome,
+    })
+}
+
+fn apply_resolution(
+    question: &mut UserQuestion,
+    resolution: QuestionResolution,
+    now: DateTime<Utc>,
+) -> Result<(), QuestionStoreError> {
+    match resolution {
+        QuestionResolution::Answer(answer) => {
+            let answer = normalize_answer(answer);
+            question.validate_answer(&answer)?;
+            question.status = QuestionStatus::Answered;
+            question.answer = Some(answer);
+            question.answered_at = Some(now);
+        }
+        QuestionResolution::Skip => question.status = QuestionStatus::Declined,
+    }
+    question.updated_at = now;
+    Ok(())
+}
+
+pub(super) fn normalize_answer(mut answer: QuestionAnswer) -> QuestionAnswer {
     answer.option_id = answer
         .option_id
         .map(|value| value.trim().to_owned())
