@@ -22,7 +22,7 @@ pub(crate) const LOAD_SKILL: &str = "load_skill";
 
 pub const UNKNOWN_TOOL: &str = "unknown_tool";
 pub const INVALID_ARGUMENTS: &str = "invalid_arguments";
-/// 同一执行内相同工具与参数的重复调用会被拦截，不再派发。
+/// 同一执行内相同工具+参数的重复调用超出重试预算或成功后再次调用会被拦截，不再派发。
 pub const DUPLICATE_TOOL_CALL: &str = "duplicate_tool_call";
 // 重复调用 ID 的批次无法持久化（执行内唯一），循环会在提交前安全停止；该码保留在稳定
 // 词汇表中供宿主日志与后续执行时间线使用。
