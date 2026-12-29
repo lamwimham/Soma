@@ -450,4 +450,23 @@ for (const marker of ['renderQuestionCard', 'renderQuestions', 'loadQuestions', 
 }
 assert.ok(read('ui/style.css').includes('.question-card') && read('ui/style.css').includes('.question-option'), 'question card styles must exist');
 
+// 14. Project chip, switcher, and Control Center Projects (#221).
+const projectModelSource = read('ui/project-model.js');
+for (const marker of ['parseAliases', 'orderProjects', 'resolveInitialProjectId', 'mergeTargets']) {
+  assert.ok(projectModelSource.includes(`export function ${marker}`), `project-model.js must export ${marker}`);
+}
+const indexHtml = read('ui/index.html');
+assert.ok(indexHtml.includes('id="projectChip"') && indexHtml.includes('aria-haspopup="dialog"') && indexHtml.includes('id="projectSwitcher"') && indexHtml.includes('id="projectSearchInput"'), 'header must expose an accessible Project switcher');
+assert.ok(indexHtml.includes('data-control-section="projects"') && indexHtml.includes('data-control-pane="projects"') && indexHtml.includes('id="projectsControlList"'), 'Control Center must include the Projects management page');
+assert.ok(read('ui/shell.js').includes("'projects'"), 'Control Center sections must include projects');
+for (const marker of ['projects_overview', 'project_session', 'create_project', 'update_project', 'delete_project', 'duplicate_project', 'merge_projects']) {
+  assert.ok(commands.includes(`pub async fn ${marker}`), `Tauri must expose ${marker}`);
+  assert.ok(app.includes(marker), `app.js must call ${marker}`);
+}
+for (const marker of ['renderProjectSwitcher', 'openProjectSwitcher', 'closeProjectSwitcher', 'activateProject', 'renderProjectsControl', 'fallbackProjectAfterRemoval', 'ui.project.pinned', 'ui.project.recent', 'ui.project.merge', 'aria-expanded', 'aria-current']) {
+  assert.ok(app.includes(marker), `app.js must wire project UI marker ${marker}`);
+}
+assert.ok(read('crates/app/src/catalog.rs').includes('ui.project.inbox') && read('crates/app/src/catalog.rs').includes('error.project_archived') && read('crates/app/src/catalog.rs').includes('a11y.project_chip'), 'project copy and accessibility labels must live in the catalog');
+assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/test-project-model.mjs'), 'CI must run project-model checks');
+
 console.log('UI contract checks passed');

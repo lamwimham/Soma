@@ -18,10 +18,11 @@ use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
+use agent_core::project::{Project, ProjectStatus, ProjectStoreError};
 use agent_core::question::{QuestionAnswer, QuestionStoreError, UserQuestion};
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
-use agent_host::{DesktopHost, HostError, TerminalError, TerminalSnapshot};
+use agent_host::{DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot};
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
     McpResourceContent, McpResourceItem,
@@ -45,6 +46,50 @@ const UI_KEYS: &[&str] = &[
     "action.hide",
     "conversation.empty",
     "conversation.restarted",
+    "ui.project.inbox",
+    "ui.project.switch",
+    "ui.project.switcher_title",
+    "ui.project.search_placeholder",
+    "ui.project.new",
+    "ui.project.new_name",
+    "ui.project.pinned",
+    "ui.project.recent",
+    "ui.project.pin",
+    "ui.project.unpin",
+    "ui.project.duplicate_name",
+    "ui.project.manage",
+    "ui.project.name",
+    "ui.project.aliases",
+    "ui.project.summary",
+    "ui.project.save",
+    "ui.project.saved",
+    "ui.project.archive",
+    "ui.project.restore",
+    "ui.project.duplicate",
+    "ui.project.duplicated",
+    "ui.project.delete",
+    "ui.project.deleted",
+    "ui.project.created",
+    "ui.project.archived",
+    "ui.project.default",
+    "ui.project.confirm_delete",
+    "ui.project.merge",
+    "ui.project.merge_into",
+    "ui.project.confirm_merge",
+    "ui.project.merged",
+    "ui.project.empty",
+    "ui.project.aliases_placeholder",
+    "ui.project.name_placeholder",
+    "ui.project.summary_placeholder",
+    "ui.control.nav.projects",
+    "ui.control.projects.eyebrow",
+    "ui.control.projects.title",
+    "ui.control.projects.subtitle",
+    "a11y.project_chip",
+    "a11y.project_switcher",
+    "a11y.project_search",
+    "a11y.project_list",
+    "a11y.project_pin",
     "ui.question.title",
     "ui.question.free_text_placeholder",
     "ui.question.submit",
@@ -390,6 +435,10 @@ const UI_KEYS: &[&str] = &[
     "error.question_not_found",
     "error.question_not_pending",
     "error.question_expired",
+    "error.project_not_found",
+    "error.project_archived",
+    "error.project_invalid",
+    "error.project_unavailable",
     "ui.control.filter",
     "ui.error.open_settings",
     "ui.workspace.label",
@@ -740,6 +789,51 @@ fn question_view(question: UserQuestion) -> QuestionView {
 fn parse_question_id(state: &AppState, question_id: &str) -> Result<QuestionId, UiError> {
     Uuid::parse_str(question_id.trim())
         .map(QuestionId::from)
+        .map_err(|_| invalid_input(state))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectView {
+    pub project_id: String,
+    pub name: String,
+    pub summary: String,
+    pub aliases: Vec<String>,
+    pub workspace_root: Option<String>,
+    pub status: String,
+    pub is_default: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectOverviewView {
+    pub projects: Vec<ProjectView>,
+    pub default_project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectSessionView {
+    pub project_id: Option<String>,
+    pub session_id: String,
+}
+
+fn project_view(project: Project, default_project_id: Option<ProjectId>) -> ProjectView {
+    ProjectView {
+        project_id: Uuid::from(project.project_id).to_string(),
+        name: project.name,
+        summary: project.summary,
+        aliases: project.aliases,
+        workspace_root: project.workspace_root,
+        status: project.status.as_str().to_owned(),
+        is_default: default_project_id == Some(project.project_id),
+        created_at: project.created_at.to_rfc3339(),
+        updated_at: project.updated_at.to_rfc3339(),
+    }
+}
+
+fn parse_project_uuid(state: &AppState, project_id: &str) -> Result<ProjectId, UiError> {
+    Uuid::parse_str(project_id.trim())
+        .map(ProjectId::from)
         .map_err(|_| invalid_input(state))
 }
 
@@ -1535,6 +1629,186 @@ pub async fn decline_question(
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(question_view(question))
+}
+
+#[tauri::command]
+pub async fn projects_overview(state: State<'_, AppState>) -> Result<ProjectOverviewView, UiError> {
+    let host = state.host();
+    let projects = host
+        .projects()
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let default_project_id = host
+        .default_project()
+        .await
+        .map_err(|error| ui_error(&state, &error))?
+        .map(|project| project.project_id);
+    Ok(ProjectOverviewView {
+        projects: projects
+            .into_iter()
+            .map(|project| project_view(project, default_project_id))
+            .collect(),
+        default_project_id: default_project_id.map(|id| Uuid::from(id).to_string()),
+    })
+}
+
+#[tauri::command]
+pub async fn project_session(
+    state: State<'_, AppState>,
+    project_id: Option<String>,
+) -> Result<ProjectSessionView, UiError> {
+    let project_id = project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| parse_project_uuid(&state, value))
+        .transpose()?;
+    let scope = state
+        .host()
+        .ensure_lead_session(project_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(ProjectSessionView {
+        project_id: project_id.map(|id| Uuid::from(id).to_string()),
+        session_id: Uuid::from(scope.conversation_id).to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn create_project(
+    state: State<'_, AppState>,
+    name: String,
+    summary: Option<String>,
+    aliases: Option<Vec<String>>,
+) -> Result<ProjectView, UiError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid_input(&state));
+    }
+    let host = state.host();
+    let project = host
+        .create_project(ProjectDraft {
+            name: name.to_owned(),
+            summary: summary.unwrap_or_default(),
+            aliases: aliases.unwrap_or_default(),
+            workspace_root: None,
+            status: ProjectStatus::Active,
+        })
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let default_project_id = host
+        .default_project()
+        .await
+        .map_err(|error| ui_error(&state, &error))?
+        .map(|project| project.project_id);
+    Ok(project_view(project, default_project_id))
+}
+
+#[tauri::command]
+pub async fn update_project(
+    state: State<'_, AppState>,
+    project_id: String,
+    name: String,
+    summary: Option<String>,
+    aliases: Option<Vec<String>>,
+    status: Option<String>,
+) -> Result<ProjectView, UiError> {
+    let project_id = parse_project_uuid(&state, &project_id)?;
+    let host = state.host();
+    let existing = host
+        .project(project_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let status = match status.as_deref() {
+        Some("draft") => ProjectStatus::Draft,
+        Some("active") => ProjectStatus::Active,
+        Some("archived") => ProjectStatus::Archived,
+        Some(_) => return Err(invalid_input(&state)),
+        None => existing.status,
+    };
+    let updated = host
+        .update_project(
+            project_id,
+            ProjectDraft {
+                name,
+                summary: summary.unwrap_or(existing.summary),
+                aliases: aliases.unwrap_or(existing.aliases),
+                workspace_root: None,
+                status,
+            },
+        )
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let default_project_id = host
+        .default_project()
+        .await
+        .map_err(|error| ui_error(&state, &error))?
+        .map(|project| project.project_id);
+    Ok(project_view(updated, default_project_id))
+}
+
+#[tauri::command]
+pub async fn delete_project(state: State<'_, AppState>, project_id: String) -> Result<(), UiError> {
+    let project_id = parse_project_uuid(&state, &project_id)?;
+    state
+        .host()
+        .delete_project(project_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub async fn duplicate_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<ProjectView, UiError> {
+    let project_id = parse_project_uuid(&state, &project_id)?;
+    let host = state.host();
+    let existing = host
+        .project(project_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let name = state.translator.translate(
+        "ui.project.duplicate_name",
+        &[("name", existing.name.as_str())],
+    );
+    let created = host
+        .create_project(ProjectDraft {
+            name,
+            summary: existing.summary,
+            aliases: existing.aliases,
+            workspace_root: None,
+            status: ProjectStatus::Active,
+        })
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let default_project_id = host
+        .default_project()
+        .await
+        .map_err(|error| ui_error(&state, &error))?
+        .map(|project| project.project_id);
+    Ok(project_view(created, default_project_id))
+}
+
+#[tauri::command]
+pub async fn merge_projects(
+    state: State<'_, AppState>,
+    source_id: String,
+    target_id: String,
+) -> Result<ProjectView, UiError> {
+    let source_id = parse_project_uuid(&state, &source_id)?;
+    let target_id = parse_project_uuid(&state, &target_id)?;
+    let host = state.host();
+    let merged = host
+        .merge_projects(source_id, target_id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    let default_project_id = host
+        .default_project()
+        .await
+        .map_err(|error| ui_error(&state, &error))?
+        .map(|project| project.project_id);
+    Ok(project_view(merged, default_project_id))
 }
 
 fn terminal_snapshot_view(snapshot: TerminalSnapshot) -> TerminalSnapshotView {
@@ -2480,6 +2754,18 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         }
         HostError::Question(QuestionStoreError::Unavailable) => {
             ("storage_unavailable", "error.storage_unavailable")
+        }
+        HostError::Project(ProjectStoreError::NotFound) => {
+            ("project_not_found", "error.project_not_found")
+        }
+        HostError::Project(ProjectStoreError::InvalidInput) => {
+            ("project_invalid", "error.project_invalid")
+        }
+        HostError::Project(ProjectStoreError::Archived) => {
+            ("project_archived", "error.project_archived")
+        }
+        HostError::Project(ProjectStoreError::Unavailable) => {
+            ("project_unavailable", "error.project_unavailable")
         }
         _ => ("generic", "error.generic"),
     };

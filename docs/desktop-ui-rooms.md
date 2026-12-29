@@ -511,6 +511,13 @@ New or extended Tauri commands:
 | `workspace_read` | `path`, `sessionId?`, `projectId?` | Bounded read-only UTF-8 text preview (128 KiB cap) or binary metadata for a workspace-relative file in the target Session/Project workspace. |
 | `open_workspace_file` | `path`, `sessionId?`, `projectId?` | Resolves a workspace file in the target Session/Project workspace and opens it with the macOS default application through `/usr/bin/open`; stable workspace errors. |
 | `open_workspace_file_with` | `path`, `application`, `sessionId?`, `projectId?` | Validates an absolute `.app` bundle and opens the target workspace file with it; stable workspace errors. |
+| `projects_overview` | — | Lists Projects with name, summary, aliases, workspace root, status, default flag, timestamps, plus the default Project id; archived Projects remain visible for management. |
+| `project_session` | `projectId?` | Returns/creates the Lead Session for a Project, or an Inbox Lead Session when `projectId` is omitted; archived Projects reject new sessions. |
+| `create_project` | `name`, `summary?`, `aliases?` | Creates an active Project with a host-managed unique workspace folder and returns its view. |
+| `update_project` | `projectId`, `name`, `summary?`, `aliases?`, `status?` | Renames, edits aliases/summary, or archives/restores a Project; archiving cancels pending/undelivered questions. |
+| `delete_project` | `projectId` | Deletes a Project, moves its Sessions to Inbox, cancels questions, and keeps workspace files. |
+| `duplicate_project` | `projectId` | Creates a copy with localized `{name} copy` name, same summary/aliases, and a new managed workspace. |
+| `merge_projects` | `sourceId`, `targetId` | Moves source Sessions to target, archives source, cancels source questions, and keeps files in each workspace; the default Project cannot be the source. |
 | `questions` | `sessionId?`, `projectId?`, `includeResolved?` | Lists session-scoped AskQuestion cards (prompt, options, flags, status, answer, timestamps); pending/resolved questions survive reload/restart. |
 | `answer_question` | `questionId`, `optionId?`, `text?`, `sessionId?`, `projectId?` | Validates option/free-text answer and atomically transitions a pending question to `answered`; rejects expired/resolved questions with stable `question_*` errors. |
 | `decline_question` | `questionId`, `sessionId?`, `projectId?` | Marks a pending question `declined` (UI Skip); stale questions return `question_not_pending`. |
@@ -570,6 +577,7 @@ no shell, filesystem, or network plugin is installed for the webview.
 - Interface icons are vendor-selected **Lucide** 1.96.0 (ISC) line SVGs with **Phosphor** 2.1.1 (MIT)
   filled folder/file glyphs, stored in `ui/icons.js` and static header/setup markup; see
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The app/Dock icon is unchanged.
+- Project chip/switcher: the conversation header shows the active Project or Inbox in a compact chip; clicking opens a dialog popover with search, pinned/recent Projects, Inbox entry, and New Project. Search and arrow-key navigation work with the keyboard; Escape closes and returns focus to the chip; each Project can be pinned. Switching activates that Project's Lead Session, restores drafts, scroll, questions, and its Workbench dock layout, and leaves background Sessions running. Control Center → Projects provides rename, aliases/summary editing, archive/restore, duplicate, merge-into, pin, and delete with inline errors and confirmations. Project switching remains explicit; no permanent project sidebar or automatic routing is added.
 - AskQuestion inline cards: the conversation column shows pending and resolved question cards in a labelled region (`a11y.question_panel`); pending cards expose option buttons with `aria-pressed`, an optionally labelled free-text input, Answer/Skip/Later actions, and literal-text prompts/answers. Skip persists `declined`; Later hides only the local card; answers persist and are rendered as resolved cards after reload/restart. All copy and labels come from the catalog.
 - Accessibility: labelled composer, send, Stop, Results toggle/drawer, Memory/Skills/MCP drawers,
   preview dialog, and setup dialog; focus returns to the preview trigger when it closes;

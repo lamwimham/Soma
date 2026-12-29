@@ -12,6 +12,13 @@ import {
 } from './conversation.js';
 import { updateMarkdown } from './markdown.js';
 import {
+  activeProjects,
+  mergeTargets,
+  orderProjects,
+  parseAliases,
+  resolveInitialProjectId,
+} from './project-model.js';
+import {
   createSessionStore,
   eventMatchesTarget,
   responseMatchesTarget,
@@ -75,6 +82,12 @@ const state = {
     questions: [],
     questionDrafts: {},
     hiddenQuestions: new Set(),
+    projects: [],
+    defaultProjectId: null,
+    activeProjectId: null,
+    pinnedProjects: [],
+    projectSwitcherOpen: false,
+    projectSearchQuery: '',
   };
 
   const sessionStore = createSessionStore();
@@ -1139,6 +1152,561 @@ const state = {
     const artifacts = collectArtifacts(tools);
     resultsContainers.forEach((container) => renderResultsInto(container, artifacts));
     activityContainers.forEach((container) => renderActivityInto(container));
+  }
+
+  /* ---------- project chip, switcher, and Control Center management ---------- */
+
+  const ACTIVE_PROJECT_KEY = 'soma.activeProject.v1';
+  const PINNED_PROJECTS_KEY = 'soma.pinnedProjects.v1';
+
+  function readStoredJson(key, fallback) {
+    try {
+      const raw = window.localStorage ? window.localStorage.getItem(key) : null;
+      if (!raw) return fallback;
+      return JSON.parse(raw);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeStoredJson(key, value) {
+    try {
+      if (window.localStorage) window.localStorage.setItem(key, JSON.stringify(value));
+    } catch (_) {
+      /* Storage can be unavailable; project state remains usable in memory. */
+    }
+  }
+
+  function readProjectPreference() {
+    try {
+      const raw = window.localStorage ? window.localStorage.getItem(ACTIVE_PROJECT_KEY) : null;
+      if (raw === null) return { present: false, projectId: null };
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.projectId === null) return { present: true, projectId: null };
+      if (parsed && typeof parsed.projectId === 'string' && parsed.projectId) {
+        return { present: true, projectId: parsed.projectId };
+      }
+    } catch (_) {
+      /* fall through to default selection */
+    }
+    return { present: false, projectId: null };
+  }
+
+  function writeProjectPreference(projectId) {
+    writeStoredJson(ACTIVE_PROJECT_KEY, { projectId: projectId || null });
+  }
+
+  function loadPinnedProjects() {
+    const raw = readStoredJson(PINNED_PROJECTS_KEY, []);
+    return Array.isArray(raw)
+      ? raw.filter((id) => typeof id === 'string' && id.length > 0)
+      : [];
+  }
+
+  function persistPinnedProjects() {
+    writeStoredJson(PINNED_PROJECTS_KEY, state.pinnedProjects);
+  }
+
+  function togglePinnedProject(projectId) {
+    const pinned = new Set(state.pinnedProjects);
+    if (pinned.has(projectId)) pinned.delete(projectId);
+    else pinned.add(projectId);
+    state.pinnedProjects = Array.from(pinned);
+    persistPinnedProjects();
+    if (state.projectSwitcherOpen) renderProjectSwitcher();
+    if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
+      renderProjectsControl();
+    }
+  }
+
+  function projectErrorMessage(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text('error.generic');
+  }
+
+  function activeProject() {
+    return (
+      state.projects.find((project) => project.project_id === state.activeProjectId) || null
+    );
+  }
+
+  function updateProjectChip() {
+    const chip = $('projectChip');
+    const label = $('projectChipLabel');
+    if (!chip || !label) return;
+    const project = activeProject();
+    const name = project ? project.name : text('ui.project.inbox');
+    label.textContent = name;
+    chip.setAttribute(
+      'aria-label',
+      formatText('a11y.project_chip', { name }),
+    );
+    chip.title = text('ui.project.switch');
+  }
+
+  function projectMeta(project) {
+    if (!project) return '';
+    if (Array.isArray(project.aliases) && project.aliases.length) {
+      return project.aliases.join(', ');
+    }
+    return typeof project.summary === 'string' ? project.summary : '';
+  }
+
+  function projectSwitcherRow(project, inbox) {
+    const row = create('div', 'project-switcher-row');
+    row.setAttribute('role', 'listitem');
+    const option = create('button', 'project-switcher-option');
+    option.type = 'button';
+    const isActive = inbox
+      ? state.activeProjectId === null
+      : state.activeProjectId === project.project_id;
+    if (isActive) {
+      option.classList.add('is-active');
+      option.setAttribute('aria-current', 'true');
+    }
+    option.append(
+      create(
+        'span',
+        'project-switcher-name',
+        inbox ? text('ui.project.inbox') : project.name,
+      ),
+    );
+    const meta = inbox ? '' : projectMeta(project);
+    if (meta) option.append(create('span', 'project-switcher-meta', meta));
+    option.addEventListener('click', () => switchProject(inbox ? null : project.project_id));
+    row.append(option);
+    if (!inbox) {
+      const pinned = state.pinnedProjects.includes(project.project_id);
+      const pin = create(
+        'button',
+        'project-pin-btn',
+        text(pinned ? 'ui.project.unpin' : 'ui.project.pin'),
+      );
+      pin.type = 'button';
+      pin.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+      pin.title = text(pinned ? 'ui.project.unpin' : 'ui.project.pin');
+      pin.setAttribute('aria-label', pin.title);
+      pin.addEventListener('click', (event) => {
+        event.stopPropagation();
+        togglePinnedProject(project.project_id);
+      });
+      row.append(pin);
+    }
+    return row;
+  }
+
+  function renderProjectSwitcher() {
+    const list = $('projectSwitcherList');
+    if (!list) return;
+    list.replaceChildren();
+    const query = state.projectSearchQuery || '';
+    const inboxLabel = text('ui.project.inbox');
+    const inboxVisible =
+      !query.trim() || inboxLabel.toLowerCase().includes(query.trim().toLowerCase());
+    if (inboxVisible) {
+      list.append(projectSwitcherRow(null, true));
+    }
+    const { pinned, recent } = orderProjects(
+      activeProjects(state.projects),
+      state.pinnedProjects,
+      query,
+    );
+    const addSection = (headingKey, projects) => {
+      if (!projects.length) return;
+      list.append(create('p', 'project-switcher-section', text(headingKey)));
+      projects.forEach((project) => list.append(projectSwitcherRow(project, false)));
+    };
+    addSection('ui.project.pinned', pinned);
+    addSection('ui.project.recent', recent);
+    if (!list.children.length) {
+      list.append(create('p', 'project-switcher-empty', text('ui.project.empty')));
+    }
+  }
+
+  function openProjectSwitcher() {
+    const panel = $('projectSwitcher');
+    const chip = $('projectChip');
+    if (!panel || !chip) return;
+    state.projectSwitcherOpen = true;
+    state.projectSearchQuery = '';
+    panel.hidden = false;
+    chip.setAttribute('aria-expanded', 'true');
+    const search = $('projectSearchInput');
+    if (search) search.value = '';
+    renderProjectSwitcher();
+    if (search) search.focus({ preventScroll: true });
+  }
+
+  function closeProjectSwitcher(options = {}) {
+    const { restoreFocus = true } = options;
+    if (!state.projectSwitcherOpen) return;
+    state.projectSwitcherOpen = false;
+    const panel = $('projectSwitcher');
+    const chip = $('projectChip');
+    if (panel) panel.hidden = true;
+    if (chip) {
+      chip.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) chip.focus({ preventScroll: true });
+    }
+  }
+
+  function toggleProjectSwitcher() {
+    if (state.projectSwitcherOpen) closeProjectSwitcher();
+    else openProjectSwitcher();
+  }
+
+  function syncStateFromActiveSession() {
+    const session = sessionStore.current();
+    state.busy = !!session.busy;
+    state.cancelRequested = !!session.cancelRequested;
+    state.activeStreamId = session.activeStreamId || null;
+    state.serverMessages = Array.isArray(session.messages) ? session.messages.slice() : [];
+    state.turnMeta =
+      session.turnMeta && typeof session.turnMeta === 'object' ? { ...session.turnMeta } : {};
+    const composer = $('composerInput');
+    if (composer) composer.value = session.draft || '';
+  }
+
+  async function activateProject(projectId, options = {}) {
+    const normalized = typeof projectId === 'string' && projectId ? projectId : null;
+    const composer = $('composerInput');
+    if (composer && sessionTarget().sessionId) sessionStore.setDraft(composer.value);
+    const wrap = $('threadWrap');
+    if (wrap && sessionTarget().sessionId) sessionStore.setScrollTop(wrap.scrollTop);
+    const session = await invoke('project_session', { projectId: normalized });
+    const target = {
+      sessionId: session.session_id,
+      projectId: session.project_id || null,
+    };
+    state.activeProjectId = target.projectId;
+    writeProjectPreference(target.projectId);
+    sessionStore.activate(target);
+    state.workingEl = null;
+    state.liveProcess = null;
+    state.streamEl = null;
+    state.streamText = '';
+    state.questions = [];
+    state.questionDrafts = {};
+    state.hiddenQuestions = new Set();
+    state.contextCheckpoint = null;
+    state.contextError = '';
+    state.compactedExpanded = false;
+    resetConversation($('thread'));
+    $('thread').replaceChildren();
+    renderQuestions();
+    shell.useSession(target.sessionId);
+    syncStateFromActiveSession();
+    updateProjectChip();
+    updateComposer();
+    document.body.classList.remove('has-messages');
+    await loadHistory();
+    await loadQuestions();
+    const threadWrap = $('threadWrap');
+    if (threadWrap) threadWrap.scrollTop = sessionStore.scrollTop();
+    if (state.busy) appendWorking();
+    updateEmptyState();
+    updateContextViews();
+    updateWorkbenchViews();
+    updateComposer();
+    if (options.focus) focusComposer();
+  }
+
+  async function switchProject(projectId) {
+    const normalized = typeof projectId === 'string' && projectId ? projectId : null;
+    closeProjectSwitcher({ restoreFocus: false });
+    try {
+      await activateProject(normalized, { focus: true });
+    } catch (error) {
+      showWorkspaceToast(projectErrorMessage(error));
+    }
+  }
+
+  async function loadProjectOverview() {
+    try {
+      const overview = await invoke('projects_overview');
+      state.projects = Array.isArray(overview && overview.projects) ? overview.projects : [];
+      state.defaultProjectId =
+        overview && typeof overview.default_project_id === 'string'
+          ? overview.default_project_id
+          : null;
+    } catch (_) {
+      /* keep previous overview when the host is temporarily unavailable */
+    }
+    state.pinnedProjects = state.pinnedProjects.filter((id) =>
+      state.projects.some((project) => project.project_id === id),
+    );
+    updateProjectChip();
+    if (state.projectSwitcherOpen) renderProjectSwitcher();
+    if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
+      renderProjectsControl();
+    }
+  }
+
+  async function createProjectAndSwitch() {
+    showProjectsError('');
+    showProjectsStatus('');
+    try {
+      const created = await invoke('create_project', {
+        name: text('ui.project.new_name'),
+        summary: null,
+        aliases: [],
+      });
+      await loadProjectOverview();
+      await switchProject(created.project_id);
+      showWorkspaceToast(text('ui.project.created'));
+      if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
+        renderProjectsControl();
+        showProjectsStatus(text('ui.project.created'));
+      }
+      return created;
+    } catch (error) {
+      const message = projectErrorMessage(error);
+      showWorkspaceToast(message);
+      if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
+        showProjectsError(message);
+      }
+      return null;
+    }
+  }
+
+  function showProjectsStatus(message) {
+    const node = $('projectsStatus');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function showProjectsError(message) {
+    const node = $('projectsError');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  async function fallbackProjectAfterRemoval(removedProjectId) {
+    const overview = await invoke('projects_overview').catch(() => null);
+    if (overview) {
+      state.projects = Array.isArray(overview.projects) ? overview.projects : [];
+      state.defaultProjectId =
+        overview && typeof overview.default_project_id === 'string'
+          ? overview.default_project_id
+          : null;
+      updateProjectChip();
+    }
+    const fallback = resolveInitialProjectId(
+      { present: false, projectId: null },
+      state.projects.filter((project) => project.project_id !== removedProjectId),
+    );
+    await activateProject(fallback, { focus: false });
+  }
+
+  async function saveProjectCard(project, fields, overrides = {}) {
+    const name = fields.nameInput.value.trim();
+    if (!name) {
+      fields.error.hidden = false;
+      fields.error.textContent = text('error.invalid_input');
+      return null;
+    }
+    const status = overrides.status || project.status;
+    try {
+      const updated = await invoke('update_project', {
+        projectId: project.project_id,
+        name,
+        summary: fields.summaryInput.value.trim(),
+        aliases: parseAliases(fields.aliasesInput.value),
+        status,
+      });
+      await loadProjectOverview();
+      if (status === 'archived' && state.activeProjectId === project.project_id) {
+        await fallbackProjectAfterRemoval(project.project_id);
+      }
+      renderProjectsControl();
+      showProjectsStatus(
+        text(overrides.statusMessage || (status === 'archived' ? 'ui.project.archived' : 'ui.project.saved')),
+      );
+      return updated;
+    } catch (error) {
+      fields.error.hidden = false;
+      fields.error.textContent = projectErrorMessage(error);
+      return null;
+    }
+  }
+
+  async function deleteProjectFromControl(project) {
+    const confirmed = window.confirm(text('ui.project.confirm_delete'));
+    if (!confirmed) return;
+    showProjectsError('');
+    showProjectsStatus('');
+    const wasActive = state.activeProjectId === project.project_id;
+    try {
+      await invoke('delete_project', { projectId: project.project_id });
+      await loadProjectOverview();
+      if (wasActive) await fallbackProjectAfterRemoval(project.project_id);
+      renderProjectsControl();
+      showProjectsStatus(text('ui.project.deleted'));
+    } catch (error) {
+      showProjectsError(projectErrorMessage(error));
+    }
+  }
+
+  async function duplicateProjectFromControl(project) {
+    showProjectsError('');
+    showProjectsStatus('');
+    try {
+      await invoke('duplicate_project', { projectId: project.project_id });
+      await loadProjectOverview();
+      renderProjectsControl();
+      showProjectsStatus(text('ui.project.duplicated'));
+    } catch (error) {
+      showProjectsError(projectErrorMessage(error));
+    }
+  }
+
+  async function mergeProjectFromControl(project, select) {
+    const targetId = select.value;
+    const target = state.projects.find((item) => item.project_id === targetId);
+    if (!target) return;
+    const confirmed = window.confirm(
+      formatText('ui.project.confirm_merge', {
+        source: project.name,
+        target: target.name,
+      }),
+    );
+    if (!confirmed) return;
+    showProjectsError('');
+    showProjectsStatus('');
+    try {
+      await invoke('merge_projects', {
+        sourceId: project.project_id,
+        targetId,
+      });
+      const wasActive = state.activeProjectId === project.project_id;
+      await loadProjectOverview();
+      if (wasActive) await activateProject(targetId, { focus: false });
+      renderProjectsControl();
+      showProjectsStatus(text('ui.project.merged'));
+    } catch (error) {
+      showProjectsError(projectErrorMessage(error));
+    }
+  }
+
+  function renderProjectControlCard(project) {
+    const card = create('article', 'project-control-card');
+    if (project.status === 'archived') card.classList.add('archived');
+    const head = create('div', 'project-control-head');
+    head.append(create('strong', '', project.name));
+    if (project.is_default) {
+      head.append(create('span', 'project-badge', text('ui.project.default')));
+    }
+    if (project.status === 'archived') {
+      head.append(create('span', 'project-badge archived', text('ui.project.archived')));
+    }
+    card.append(head);
+    const fields = create('div', 'project-control-fields');
+    const nameLabel = create('label', '');
+    nameLabel.append(create('span', '', text('ui.project.name')));
+    const nameInput = create('input');
+    nameInput.type = 'text';
+    nameInput.value = project.name;
+    nameInput.placeholder = text('ui.project.name_placeholder');
+    nameInput.setAttribute('aria-label', text('ui.project.name'));
+    nameLabel.append(nameInput);
+    const aliasesLabel = create('label', '');
+    aliasesLabel.append(create('span', '', text('ui.project.aliases')));
+    const aliasesInput = create('input');
+    aliasesInput.type = 'text';
+    aliasesInput.value = (project.aliases || []).join(', ');
+    aliasesInput.placeholder = text('ui.project.aliases_placeholder');
+    aliasesInput.setAttribute('aria-label', text('ui.project.aliases'));
+    aliasesLabel.append(aliasesInput);
+    const summaryLabel = create('label', 'wide');
+    summaryLabel.append(create('span', '', text('ui.project.summary')));
+    const summaryInput = create('input');
+    summaryInput.type = 'text';
+    summaryInput.value = project.summary || '';
+    summaryInput.placeholder = text('ui.project.summary_placeholder');
+    summaryInput.setAttribute('aria-label', text('ui.project.summary'));
+    summaryLabel.append(summaryInput);
+    fields.append(nameLabel, aliasesLabel, summaryLabel);
+    card.append(fields);
+    const error = create('p', 'project-control-error');
+    error.hidden = true;
+    card.append(error);
+    const actions = create('div', 'project-control-actions');
+    const fieldRefs = { nameInput, aliasesInput, summaryInput, error };
+
+    const save = create('button', '', text('ui.project.save'));
+    save.type = 'button';
+    save.addEventListener('click', () => saveProjectCard(project, fieldRefs));
+    actions.append(save);
+
+    const toggleArchive = create(
+      'button',
+      '',
+      text(project.status === 'archived' ? 'ui.project.restore' : 'ui.project.archive'),
+    );
+    toggleArchive.type = 'button';
+    toggleArchive.addEventListener('click', () =>
+      saveProjectCard(project, fieldRefs, {
+        status: project.status === 'archived' ? 'active' : 'archived',
+        statusMessage:
+          project.status === 'archived' ? 'ui.project.saved' : 'ui.project.archived',
+      }),
+    );
+    actions.append(toggleArchive);
+
+    const duplicate = create('button', '', text('ui.project.duplicate'));
+    duplicate.type = 'button';
+    duplicate.addEventListener('click', () => duplicateProjectFromControl(project));
+    actions.append(duplicate);
+
+    const pinned = state.pinnedProjects.includes(project.project_id);
+    const pin = create('button', '', text(pinned ? 'ui.project.unpin' : 'ui.project.pin'));
+    pin.type = 'button';
+    pin.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    pin.addEventListener('click', () => togglePinnedProject(project.project_id));
+    actions.append(pin);
+
+    const targets = mergeTargets(state.projects, project.project_id);
+    if (!project.is_default && project.status !== 'archived' && targets.length) {
+      const select = create('select');
+      select.setAttribute(
+        'aria-label',
+        formatText('ui.project.merge_into', { name: project.name }),
+      );
+      targets.forEach((target) => {
+        const option = create('option', '', target.name);
+        option.value = target.project_id;
+        select.append(option);
+      });
+      const merge = create('button', '', text('ui.project.merge'));
+      merge.type = 'button';
+      merge.addEventListener('click', () => mergeProjectFromControl(project, select));
+      actions.append(select, merge);
+    }
+
+    const remove = create('button', 'danger', text('ui.project.delete'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => deleteProjectFromControl(project));
+    actions.append(remove);
+    card.append(actions);
+    return card;
+  }
+
+  function renderProjectsControl() {
+    const list = $('projectsControlList');
+    if (!list) return;
+    list.replaceChildren();
+    const sorted = [...state.projects].sort(
+      (left, right) =>
+        String(right.updated_at || '').localeCompare(String(left.updated_at || '')) ||
+        String(left.name || '').localeCompare(String(right.name || '')),
+    );
+    if (!sorted.length) {
+      list.append(create('p', 'project-switcher-empty', text('ui.project.empty')));
+      return;
+    }
+    sorted.forEach((project) => list.append(renderProjectControlCard(project)));
   }
 
   /* ---------- context checkpoint and compacted-history boundary ---------- */
@@ -2226,7 +2794,9 @@ const state = {
       });
       applyBootstrap(bootstrap);
       await renderProvider();
+      await loadProjectOverview();
       await loadHistory();
+      await loadQuestions();
       populateModelForm();
       setModelStatus(text('ui.control.model.updated'));
     } catch (_) {
@@ -2248,7 +2818,12 @@ const state = {
   }
 
   function activateControlSection(section) {
-    if (section === 'memory') {
+    if (section === 'projects') {
+      showProjectsStatus('');
+      showProjectsError('');
+      renderProjectsControl();
+      loadProjectOverview();
+    } else if (section === 'memory') {
       renderMemoryList();
       const input = $('memorySearchInput');
       if (input) input.focus({ preventScroll: true });
@@ -3219,10 +3794,6 @@ const state = {
     applyStaticCopy();
     renderPermissionMode();
     updateWorkspaceChip();
-    const sessionId = bootstrap && bootstrap.conversation_id ? bootstrap.conversation_id : null;
-    const projectId = bootstrap && typeof bootstrap.project_id === 'string' ? bootstrap.project_id : null;
-    sessionStore.activate({ sessionId, projectId });
-    shell.useSession(sessionId);
     document.body.classList.remove('booting');
   }
 
@@ -3305,16 +3876,11 @@ const state = {
     $('thread').replaceChildren();
     document.body.classList.remove('has-messages');
     setBusy(false);
-    const composer = $('composerInput');
-    if (composer) composer.value = sessionStore.draft();
     await renderProvider();
-    await loadHistory();
-    await loadQuestions();
-    const wrap = $('threadWrap');
-    if (wrap) wrap.scrollTop = sessionStore.scrollTop();
-    updateWorkbenchViews();
-    setBusy(false);
-    focusComposer();
+    await loadProjectOverview();
+    const preference = readProjectPreference();
+    const initialProjectId = resolveInitialProjectId(preference, state.projects);
+    await activateProject(initialProjectId, { focus: true });
   }
 
   async function showBootError() {
@@ -3354,6 +3920,52 @@ const state = {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
       event.preventDefault();
       $('composerForm').requestSubmit();
+    });
+    $('projectChip').addEventListener('click', toggleProjectSwitcher);
+    $('projectSearchInput').addEventListener('input', (event) => {
+      state.projectSearchQuery = event.target.value || '';
+      renderProjectSwitcher();
+    });
+    $('projectSearchInput').addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowDown') return;
+      const first = $('projectSwitcherList').querySelector('.project-switcher-option');
+      if (first) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    $('projectSwitcherList').addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const options = Array.from(
+        $('projectSwitcherList').querySelectorAll('.project-switcher-option'),
+      );
+      if (!options.length) return;
+      event.preventDefault();
+      const current = options.indexOf(document.activeElement);
+      const offset = event.key === 'ArrowDown' ? 1 : -1;
+      const next =
+        current < 0
+          ? offset > 0
+            ? 0
+            : options.length - 1
+          : (current + offset + options.length) % options.length;
+      options[next].focus();
+    });
+    $('projectSwitcherNewBtn').addEventListener('click', () => createProjectAndSwitch());
+    if ($('projectsCreateBtn')) {
+      $('projectsCreateBtn').addEventListener('click', () => createProjectAndSwitch());
+    }
+    document.addEventListener('click', (event) => {
+      if (!state.projectSwitcherOpen) return;
+      const panel = $('projectSwitcher');
+      const chip = $('projectChip');
+      if (
+        (panel && panel.contains(event.target)) ||
+        (chip && chip.contains(event.target))
+      ) {
+        return;
+      }
+      closeProjectSwitcher({ restoreFocus: false });
     });
     $('memorySearchForm').addEventListener('submit', searchMemory);
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
@@ -3397,6 +4009,8 @@ const state = {
         closeOpenWithDialog();
       } else if (!$('previewModal').hidden) {
         closePreview();
+      } else if (state.projectSwitcherOpen) {
+        closeProjectSwitcher();
       } else {
         shell.handleEscape();
       }
@@ -3404,6 +4018,7 @@ const state = {
   }
 
   async function boot() {
+    state.pinnedProjects = loadPinnedProjects();
     shell.bind();
     bindEvents();
     try {
