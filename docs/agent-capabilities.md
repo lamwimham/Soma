@@ -50,7 +50,19 @@ explained plainly; raw error codes or diagnostics appear only when the user asks
 them for their own code. Technical terms, file names, commands, and sources remain available when
 required by the user's request or domain, named naturally. Concrete tool names, descriptions, and
 schemas stay only in the request's `tools` field and are never duplicated into the system prompt.
-[Agent application contracts](../crates/app/README.md)
+
+When tools are available, the tool-use policy also constrains the model's loop behavior: it
+follows a Reason → Act → Observe cycle using only structured tool calls (never text-encoded calls,
+JSON, or XML-like tags in message content), emits each tool-call batch atomically with valid JSON
+arguments limited to minimal control parameters, avoids repeating an identical successful call,
+and ends the turn with a non-empty natural-language final answer once no tool call is needed. When
+a critical user preference, missing fact, or option choice is required and a clarification/choice
+question tool is available, the model calls that tool before proceeding instead of guessing or
+only asking in plain text, waits for the answer, and keeps questions concise with bounded options
+and optional free text. If no such tool is available, it states what is missing rather than
+guessing. If a gap cannot be resolved with further tool calls, the model answers with the best
+response the available information supports and states what could not be confirmed. [Agent
+application contracts](../crates/app/README.md)
 
 ## Memory
 
@@ -79,7 +91,7 @@ schemas stay only in the request's `tools` field and are never duplicated into t
 - M2 implements the bounded loop for built-in memory and Skill tools. M3 adds sandboxed Wasm and configured MCP tools to the same dispatcher. Bound model rounds, total tool count, execution time and outputs by policy/configuration. Cancellation stops outstanding calls. Defaults are configurable rather than embedded in handlers.
 - M2 executes built-in tool calls deterministically. M3 serializes side-effecting L2 calls through approval. Parallel execution is limited to explicitly classified independent operations after their policy checks.
 - The desktop host registers `write_file` and resolves the target Session's workspace root: a Project Session uses its validated Project workspace folder (unique and non-overlapping across Projects), while Inbox uses the configured default root. It accepts only relative UTF-8 text targets, rejects absolute paths, traversal, symlinks, directories, and non-file targets, and writes through a temporary file in the destination directory. The tool is side-effecting and records a `workspace.write` action; it does not add read, list, delete, or arbitrary filesystem access. Full Access is not a cross-Project isolation boundary for Lead Sessions; Worker Sessions force Seatbelt Workspace Write for scripts and terminals. See [desktop security](desktop-security.md).
-- The `ask_question` tool persists a bounded clarification or choice question for the current Session/Turn; its answer is delivered once into the originating Session's next Turn context, never broadcast to other Sessions, and expired/cancelled/resolved answers are rejected. This is separate from external-action confirmation.
+- The `ask_question` tool persists a bounded clarification or choice question for the current Session/Turn; Answer and Skip each admit a new Turn with structured user input in the originating Lead Session. Expired, cancelled, and resolved questions reject further submissions. Workers cannot invoke the question tool. This is separate from external-action confirmation.
 - Unknown tools, malformed arguments, tool timeouts, invalid output, provider failures, and interrupted turns produce explicit outcomes. An uncertain external side effect must not be blindly repeated by retrying the model loop.
 
 ## MCP integration

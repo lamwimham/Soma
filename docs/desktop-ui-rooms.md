@@ -31,6 +31,12 @@ content model and the Control Center remain.
   the Control Center settings button and the corner Workbench expand button; below it a single
   active Chat view tab underlined in blue. A 68px inline inset inside the 20px header padding
   puts the title 88px from the window edge, clear of the traffic lights.
+- **Project switcher:** the open dialog keeps the project list from the moment it opened.
+  Background refreshes update the catalog for the next opening so a press and release
+  reach the same button. Search and pinning update the open list immediately. Only the
+  latest selection can activate a session. A failed switch leaves the current session
+  active. History, questions, and context updates belong to the visit that requested them,
+  even when the user returns to the same project. [Regression checks](../scripts/test-project-switcher.mjs)
 - **Conversation column:** centered hero (leaf mark and `What's on your mind?` headline),
   workspace folder chip above the composer, right-aligned light-blue user bubbles, full-width
   assistant replies, compact tool rows, and a DSH-style rounded composer card (28px radius, soft
@@ -526,8 +532,8 @@ New or extended Tauri commands:
 | `duplicate_project` | `projectId` | Creates a copy with localized `{name} copy` name, same summary/aliases, and a new managed workspace. |
 | `merge_projects` | `sourceId`, `targetId` | Moves source Sessions to target, archives source, cancels source questions, and keeps files in each workspace; the default Project cannot be the source. |
 | `questions` | `sessionId?`, `projectId?`, `includeResolved?` | Lists session-scoped AskQuestion cards (prompt, options, flags, status, answer, timestamps); pending/resolved questions survive reload/restart. |
-| `answer_question` | `questionId`, `optionId?`, `text?`, `sessionId?`, `projectId?` | Validates option/free-text answer and atomically transitions a pending question to `answered`; rejects expired/resolved questions with stable `question_*` errors. |
-| `decline_question` | `questionId`, `sessionId?`, `projectId?` | Marks a pending question `declined` (UI Skip); stale questions return `question_not_pending`. |
+| `answer_question` | `questionId`, `optionId?`, `text?`, `sessionId?`, `projectId?` | Atomically saves the option or free-text reply and starts a streaming Turn in the same Session. Returns the correlated Turn view. |
+| `decline_question` | `questionId`, `sessionId?`, `projectId?` | Atomically records Skip and starts the same Session continuation with a structured skip reply. Returns the correlated Turn view. |
 | `list_open_with_applications` | — | Lists installed `.app` bundles (Applications/System Applications/~/Applications), sorted, deduped and bounded. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
@@ -585,7 +591,7 @@ no shell, filesystem, or network plugin is installed for the webview.
   filled folder/file glyphs, stored in `ui/icons.js` and static header/setup markup; see
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The app/Dock icon is unchanged.
 - Project chip/switcher: the conversation header shows the active Project or Inbox in a compact chip; clicking opens a dialog popover with search, pinned/recent Projects, Inbox entry, and New Project. Search and arrow-key navigation work with the keyboard; Escape closes and returns focus to the chip; each Project can be pinned. Switching activates that Project's Lead Session, restores drafts, scroll, questions, and its Workbench dock layout, and leaves background Sessions running. Control Center → Projects provides rename, aliases/summary editing, archive/restore, duplicate, merge-into, pin, and delete with inline errors and confirmations. Project switching remains explicit; no permanent project sidebar or automatic routing is added.
-- AskQuestion inline cards: the conversation column shows pending and resolved question cards in a labelled region (`a11y.question_panel`); pending cards expose option buttons with `aria-pressed`, an optionally labelled free-text input, Answer/Skip/Later actions, and literal-text prompts/answers. Skip persists `declined`; Later hides only the local card; answers persist and are rendered as resolved cards after reload/restart. All copy and labels come from the catalog.
+- AskQuestion inline cards: the conversation column shows pending and resolved question cards in a labelled region (`a11y.question_panel`); pending cards expose option buttons with `aria-pressed`, an optionally labelled free-text input, Answer/Skip/Later actions, and literal-text prompts/answers. Answer and Skip show continuation progress and stream the follow-up in the originating Session. Later hides the local card. Resolved cards survive reload and restart. All copy and labels come from the catalog.
 - Accessibility: labelled composer, send, Stop, Results toggle/drawer, Memory/Skills/MCP drawers,
   preview dialog, and setup dialog; focus returns to the preview trigger when it closes;
   `Escape` closes preview then the active

@@ -5,7 +5,8 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::identity::{AgentDid, ConversationId, ExecutionId, TaskId};
+use crate::identity::{AgentDid, ConversationId, ExecutionId, QuestionId, TaskId};
+use crate::question::{QuestionReply, QuestionResolution, QuestionStoreError};
 
 pub const MAX_HISTORY_PAGE: u32 = 100;
 /// 存储层对单个 checkpoint 摘要的硬上限；应用层配置通常更小。
@@ -20,6 +21,10 @@ pub struct ConversationScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnInput {
     UserMessage(String),
+    QuestionReply {
+        question_id: QuestionId,
+        resolution: QuestionResolution,
+    },
     Retry(ExecutionId),
 }
 
@@ -113,6 +118,7 @@ pub fn assistant_blocks(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageBody {
     User(String),
+    QuestionReply(QuestionReply),
     Assistant {
         text: Option<String>,
         tool_calls: Vec<ToolCallRecord>,
@@ -197,6 +203,8 @@ pub enum ConversationStoreError {
     InvalidCompaction,
     #[error("local conversation storage is unavailable")]
     Unavailable,
+    #[error(transparent)]
+    Question(#[from] QuestionStoreError),
 }
 
 #[async_trait]

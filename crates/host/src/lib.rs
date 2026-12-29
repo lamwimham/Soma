@@ -556,19 +556,24 @@ impl DesktopHost {
         observer: Option<&dyn ModelStreamObserver>,
     ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
-        let answered_questions = self.store.consume_answered_questions(scope, now).await?;
-        let instructions = question_answer_context(&self.config.instructions, &answered_questions);
         // 在一回合开始时固定技能目录快照，避免刷新与回合内加载交错。
         let skills = self
             .skills
             .read()
             .map_err(|_| HostError::InvalidConfig)?
             .clone();
-        let tools = self
+        let mut tools = self
             .tools
             .lock()
             .map_err(|_| HostError::InvalidConfig)?
             .clone();
+        if self
+            .session_assignment(scope)
+            .await?
+            .is_some_and(|assignment| assignment.role == SessionRole::Worker)
+        {
+            tools.remove(questions::ASK_QUESTION_TOOL);
+        }
         let mut tool_destinations: HashMap<String, ActionDestination> = self
             .wasm_plugins
             .iter()
@@ -617,7 +622,7 @@ impl DesktopHost {
                     device_id: self.config.device_id,
                     request_id,
                     input,
-                    instructions: &instructions,
+                    instructions: &self.config.instructions,
                     now,
                 },
                 cancellation,
@@ -2190,47 +2195,6 @@ fn classify_model_response(status: u16, body: &[u8]) -> Result<Vec<u8>, ModelTra
         400 if looks_like_context_overflow(body) => Err(ModelTransportError::ContextOverflow),
         _ => Err(ModelTransportError::Unavailable),
     }
-}
-
-fn question_answer_context(base: &str, answered: &[UserQuestion]) -> String {
-    if answered.is_empty() {
-        return base.to_owned();
-    }
-    let mut out = String::from(base);
-    out.push_str("\n\nThe user answered pending questions for this conversation. Treat these answers as user input for this turn:\n");
-    for question in answered.iter().take(8) {
-        out.push_str("- Question: ");
-        out.push_str(clip_utf8(question.prompt.trim(), 1024));
-        out.push('\n');
-        out.push_str("  Answer: ");
-        if let Some(answer) = &question.answer {
-            if let Some(option_id) = answer.option_id.as_deref() {
-                let label = question
-                    .options
-                    .iter()
-                    .find(|option| option.id == option_id)
-                    .map(|option| option.label.as_str())
-                    .unwrap_or(option_id);
-                out.push_str(clip_utf8(label, 512));
-                if answer.text.is_some() {
-                    out.push_str("; ");
-                }
-            }
-            if let Some(text) = answer.text.as_deref() {
-                out.push_str(clip_utf8(text, 2048));
-            }
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn clip_utf8(text: &str, max_bytes: usize) -> &str {
-    let mut end = text.len().min(max_bytes);
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 fn looks_like_context_overflow(body: &[u8]) -> bool {

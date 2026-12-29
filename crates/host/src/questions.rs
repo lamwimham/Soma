@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use agent_app::agent::AgentLoopConfig;
-use agent_app::{Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, TOOL_FAILED};
+use agent_app::{
+    Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, PERMISSION_DENIED, TOOL_FAILED,
+};
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
 use agent_core::project::{ProjectStore, SessionRole};
@@ -222,17 +224,16 @@ impl ToolExecutor for AskQuestionExecutor {
             Ok(assignment) => assignment,
             Err(_) => return error(TOOL_FAILED),
         };
+        if assignment.is_some_and(|assignment| assignment.role == SessionRole::Worker) {
+            return error(PERMISSION_DENIED);
+        }
         let project_id = assignment.and_then(|assignment| assignment.project_id);
-        let source = match assignment.map(|assignment| assignment.role) {
-            Some(SessionRole::Worker) => QuestionSource::Worker,
-            _ => QuestionSource::Lead,
-        };
         let question = match UserQuestion::new(
             context.agent_did.clone(),
             project_id,
             context.scope.conversation_id,
             Some(context.task_id),
-            source,
+            QuestionSource::Lead,
             parsed.kind,
             parsed.prompt,
             parsed.options,
