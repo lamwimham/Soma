@@ -12,7 +12,8 @@ use agent_app::authorization::{
 };
 use agent_app::context::{insert_untrusted_context, ContextPlan};
 use agent_app::hooks::{
-    Hooks, ModelCallEvent, ModelPurpose, PromptSubmit, ToolResultEvent, ToolUseEvent,
+    CompactionEvent, CompactionOutcome, Hooks, ModelCallEvent, ModelPurpose, PromptSubmit,
+    StopEvent, ToolResultEvent, ToolUseEvent,
 };
 use agent_app::security::prepare_action;
 use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, SkillSource};
@@ -4488,4 +4489,339 @@ async fn context_assemble_injection_over_budget_is_rolled_back() {
     assert_eq!(run.name, "too-large");
     assert_eq!(run.outcome, HookOutcome::Failed);
     assert_eq!(run.decision_code.as_deref(), Some("hook_invalid_output"));
+}
+
+// ---------------------------------------------------------------------------
+// Hooks — PreCompact / PostCompact / Stop
+// ---------------------------------------------------------------------------
+
+struct RecordingCompactionObserver {
+    name: &'static str,
+    fail: bool,
+    seen: Arc<Mutex<Vec<CompactionEvent>>>,
+}
+
+#[async_trait]
+impl Observer<CompactionEvent> for RecordingCompactionObserver {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn observe(
+        &self,
+        _cx: &HookContext<'_>,
+        event: &CompactionEvent,
+    ) -> Result<(), HookError> {
+        self.seen.lock().unwrap().push(*event);
+        if self.fail {
+            Err(HookError::new("hook_failed", "compaction observer failed"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct RecordingStopObserver {
+    name: &'static str,
+    fail: bool,
+    seen: Arc<Mutex<Vec<StopEvent>>>,
+}
+
+#[async_trait]
+impl Observer<StopEvent> for RecordingStopObserver {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn observe(&self, _cx: &HookContext<'_>, event: &StopEvent) -> Result<(), HookError> {
+        self.seen.lock().unwrap().push(*event);
+        if self.fail {
+            Err(HookError::new("hook_failed", "stop observer failed"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn compaction_observers_see_started_then_compacted_in_order() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let first_question = format!("FIRST-UNIQUE {}", "alpha ".repeat(400));
+    let second_question = format!("SECOND-UNIQUE {}", "beta ".repeat(400));
+    let third_question = format!("THIRD-UNIQUE {}", "gamma ".repeat(400));
+    let provider = scripted_provider(vec![
+        Ok(text_response(&format!(
+            "first answer {}",
+            "x".repeat(2_400)
+        ))),
+        Ok(text_response(&format!(
+            "second answer {}",
+            "y".repeat(2_400)
+        ))),
+        Ok(text_response(
+            "## Objective\nThe user asked two long questions.",
+        )),
+        Ok(text_response("Compacted reply.")),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new()
+        .with_pre_compact(Arc::new(RecordingCompactionObserver {
+            name: "pre",
+            fail: false,
+            seen: Arc::clone(&seen),
+        }))
+        .with_post_compact(Arc::new(RecordingCompactionObserver {
+            name: "post",
+            fail: false,
+            seen: Arc::clone(&seen),
+        }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        compaction_config(),
+    )
+    .with_hooks(hooks);
+
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(first_question),
+        "",
+    )
+    .await
+    .unwrap();
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(second_question),
+        "",
+    )
+    .await
+    .unwrap();
+    let prior_events = seen.lock().unwrap().len();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(third_question),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Compacted reply."));
+    assert_eq!(outcome.stats.compactions, 1);
+    let events = seen.lock().unwrap()[prior_events..].to_vec();
+    assert_eq!(events.len() % 2, 0);
+    assert!(events.len() >= 2);
+    for pair in events.chunks(2) {
+        assert_eq!(pair[0].outcome, CompactionOutcome::Started);
+        assert_eq!(pair[0].trigger_round, pair[1].trigger_round);
+        assert!(pair[0].trigger_round >= 1);
+    }
+    // 首次压缩成功；同一轮后续再次触发时没有可压缩内容，记录为 Skipped。
+    assert_eq!(events[0].outcome, CompactionOutcome::Started);
+    assert_eq!(events[1].outcome, CompactionOutcome::Compacted);
+
+    let compaction_runs: Vec<_> = outcome
+        .hook_runs
+        .iter()
+        .filter(|run| matches!(run.point, HookPoint::PreCompact | HookPoint::PostCompact))
+        .collect();
+    assert_eq!(compaction_runs.len(), events.len());
+    for pair in compaction_runs.chunks(2) {
+        assert_eq!(pair[0].point, HookPoint::PreCompact);
+        assert_eq!(pair[0].name, "pre");
+        assert_eq!(pair[0].outcome, HookOutcome::Ok);
+        assert_eq!(pair[1].point, HookPoint::PostCompact);
+        assert_eq!(pair[1].name, "post");
+        assert_eq!(pair[1].outcome, HookOutcome::Ok);
+    }
+}
+
+#[tokio::test]
+async fn compaction_observers_record_skipped_when_nothing_to_compact() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let provider = ScriptedProvider::new(vec![text_response("Short reply.")]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new()
+        .with_pre_compact(Arc::new(RecordingCompactionObserver {
+            name: "pre",
+            fail: false,
+            seen: Arc::clone(&seen),
+        }))
+        .with_post_compact(Arc::new(RecordingCompactionObserver {
+            name: "post",
+            fail: false,
+            seen: Arc::clone(&seen),
+        }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        compaction_config(),
+    )
+    .with_hooks(hooks);
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(format!("Long first question {}", "alpha ".repeat(1_400))),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Short reply."));
+    assert_eq!(outcome.stats.compactions, 0);
+    let events = seen.lock().unwrap().clone();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].outcome, CompactionOutcome::Started);
+    assert_eq!(events[1].outcome, CompactionOutcome::Skipped);
+    assert_eq!(events[0].trigger_round, events[1].trigger_round);
+}
+
+#[tokio::test]
+async fn compaction_observers_record_failed_when_summary_provider_fails() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let provider = scripted_provider(vec![
+        Ok(text_response(&format!(
+            "first answer {}",
+            "x".repeat(2_400)
+        ))),
+        Ok(text_response(&format!(
+            "second answer {}",
+            "y".repeat(2_400)
+        ))),
+        Err(ModelProviderError::ProviderUnavailable),
+        Ok(text_response("Fallback reply.")),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new()
+        .with_pre_compact(Arc::new(RecordingCompactionObserver {
+            name: "pre",
+            fail: false,
+            seen: Arc::clone(&seen),
+        }))
+        .with_post_compact(Arc::new(RecordingCompactionObserver {
+            name: "post",
+            fail: false,
+            seen: Arc::clone(&seen),
+        }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        compaction_config(),
+    )
+    .with_hooks(hooks);
+    for question in [
+        format!("first question {}", "alpha ".repeat(400)),
+        format!("second question {}", "beta ".repeat(400)),
+    ] {
+        run_turn(&agent_loop, &scope, TurnInput::UserMessage(question), "")
+            .await
+            .unwrap();
+    }
+    let prior_events = seen.lock().unwrap().len();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(format!("third question {}", "gamma ".repeat(400))),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Fallback reply."));
+    assert_eq!(outcome.stats.compactions, 0);
+    let events = seen.lock().unwrap()[prior_events..].to_vec();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].outcome, CompactionOutcome::Started);
+    assert_eq!(events[1].outcome, CompactionOutcome::Failed);
+    assert_eq!(events[0].trigger_round, events[1].trigger_round);
+}
+
+#[tokio::test]
+async fn stop_observer_sees_final_facts_and_failures_do_not_change_outcome() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = HangingProvider::new();
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let config = AgentLoopConfig {
+        model_call_timeout: Duration::from_millis(10),
+        ..default_config()
+    };
+    let failing_seen = Arc::new(Mutex::new(Vec::new()));
+    let healthy_seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new()
+        .with_stop(Arc::new(RecordingStopObserver {
+            name: "broken",
+            fail: true,
+            seen: Arc::clone(&failing_seen),
+        }))
+        .with_stop(Arc::new(RecordingStopObserver {
+            name: "healthy",
+            fail: false,
+            seen: Arc::clone(&healthy_seen),
+        }));
+    let agent_loop =
+        AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config).with_hooks(hooks);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Hang.".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        outcome.execution.state,
+        ExecutionState::Stopped(ExecutionStop::TimedOut)
+    );
+    assert_eq!(outcome.reply, None);
+    let expected = StopEvent {
+        reason: ExecutionStop::TimedOut,
+        model_rounds: 1,
+        tool_calls: 0,
+        duration_ms: outcome.stats.duration_ms,
+    };
+    assert_eq!(*failing_seen.lock().unwrap(), vec![expected]);
+    assert_eq!(*healthy_seen.lock().unwrap(), vec![expected]);
+
+    let stop_runs: Vec<_> = outcome
+        .hook_runs
+        .iter()
+        .filter(|run| run.point == HookPoint::Stop)
+        .collect();
+    assert_eq!(stop_runs.len(), 2);
+    assert_eq!(stop_runs[0].name, "broken");
+    assert_eq!(stop_runs[0].outcome, HookOutcome::Failed);
+    assert_eq!(stop_runs[0].decision_code.as_deref(), Some("hook_failed"));
+    assert_eq!(stop_runs[1].name, "healthy");
+    assert_eq!(stop_runs[1].outcome, HookOutcome::Ok);
 }

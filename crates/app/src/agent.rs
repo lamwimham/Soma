@@ -36,7 +36,8 @@ use crate::authorization::{
 use crate::compaction::{self, PROMPT_VERSION};
 use crate::context::{ContextConfig, ContextError, ContextManager, ContextPlan};
 use crate::hooks::{
-    Hooks, ModelCallEvent, ModelPurpose, PromptSubmit, ToolResultEvent, ToolUseEvent,
+    CompactionEvent, CompactionOutcome, Hooks, ModelCallEvent, ModelPurpose, PromptSubmit,
+    StopEvent, ToolResultEvent, ToolUseEvent,
 };
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
@@ -422,6 +423,7 @@ impl<'a> AgentLoop<'a> {
                         ExecutionStop::Cancelled,
                         round,
                         started,
+                        cancellation,
                         state,
                     )
                     .await;
@@ -450,6 +452,7 @@ impl<'a> AgentLoop<'a> {
                             ExecutionStop::Cancelled,
                             round,
                             started,
+                            cancellation,
                             state,
                         )
                         .await;
@@ -494,6 +497,7 @@ impl<'a> AgentLoop<'a> {
                                         ExecutionStop::Cancelled,
                                         round,
                                         started,
+                                        cancellation,
                                         state,
                                     )
                                     .await;
@@ -506,6 +510,7 @@ impl<'a> AgentLoop<'a> {
                                         ExecutionStop::TimedOut,
                                         round,
                                         started,
+                                        cancellation,
                                         state,
                                     )
                                     .await;
@@ -566,6 +571,7 @@ impl<'a> AgentLoop<'a> {
                                     ExecutionStop::Cancelled,
                                     round,
                                     started,
+                                    cancellation,
                                     state,
                                 )
                                 .await;
@@ -578,6 +584,7 @@ impl<'a> AgentLoop<'a> {
                                     ExecutionStop::TimedOut,
                                     round,
                                     started,
+                                    cancellation,
                                     state,
                                 )
                                 .await;
@@ -682,6 +689,7 @@ impl<'a> AgentLoop<'a> {
                                 ExecutionStop::Cancelled,
                                 round,
                                 started,
+                                cancellation,
                                 state,
                             )
                             .await;
@@ -694,6 +702,7 @@ impl<'a> AgentLoop<'a> {
                                 ExecutionStop::TimedOut,
                                 round,
                                 started,
+                                cancellation,
                                 state,
                             )
                             .await;
@@ -707,6 +716,7 @@ impl<'a> AgentLoop<'a> {
                                     ExecutionStop::Cancelled,
                                     round,
                                     started,
+                                    cancellation,
                                     state,
                                 )
                                 .await;
@@ -746,6 +756,7 @@ impl<'a> AgentLoop<'a> {
                                             ExecutionStop::Cancelled,
                                             round,
                                             started,
+                                            cancellation,
                                             state,
                                         )
                                         .await;
@@ -758,6 +769,7 @@ impl<'a> AgentLoop<'a> {
                                             ExecutionStop::TimedOut,
                                             round,
                                             started,
+                                            cancellation,
                                             state,
                                         )
                                         .await;
@@ -805,6 +817,7 @@ impl<'a> AgentLoop<'a> {
                         ExecutionStop::Cancelled,
                         round,
                         started,
+                        cancellation,
                         state,
                     )
                     .await;
@@ -909,7 +922,15 @@ impl<'a> AgentLoop<'a> {
             }
             if let Some(reason) = batch.stop {
                 return self
-                    .stop_outcome(&facts, execution, reason, round, started, state)
+                    .stop_outcome(
+                        &facts,
+                        execution,
+                        reason,
+                        round,
+                        started,
+                        cancellation,
+                        state,
+                    )
                     .await;
             }
             if batch.tools_disabled {
@@ -924,6 +945,7 @@ impl<'a> AgentLoop<'a> {
                         ExecutionStop::Failed,
                         round,
                         started,
+                        cancellation,
                         state,
                     )
                     .await;
@@ -1001,6 +1023,7 @@ impl<'a> AgentLoop<'a> {
             .await?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stop_outcome(
         &self,
         facts: &TurnFacts<'_>,
@@ -1008,7 +1031,8 @@ impl<'a> AgentLoop<'a> {
         reason: ExecutionStop,
         model_rounds: u32,
         started: Instant,
-        state: LoopState,
+        cancellation: &Cancellation,
+        mut state: LoopState,
     ) -> Result<TurnOutcome, AgentLoopError> {
         let stats = turn_stats(
             model_rounds,
@@ -1016,6 +1040,22 @@ impl<'a> AgentLoop<'a> {
             elapsed_ms(started),
             &state,
         );
+        // Stop 观察器在终态提交前看到最终事实，不能修改即将提交的状态。
+        let hook_cx = HookContext {
+            scope: facts.scope,
+            execution_id: execution.execution_id,
+            now: facts.now,
+            cancel: cancellation,
+        };
+        let event = StopEvent {
+            reason,
+            model_rounds: stats.model_rounds,
+            tool_calls: stats.tool_calls,
+            duration_ms: stats.duration_ms,
+        };
+        self.hooks
+            .run_stop(&hook_cx, &event, &mut state.hook_log)
+            .await;
         let committed = self
             .store
             .commit(
@@ -1086,6 +1126,54 @@ impl<'a> AgentLoop<'a> {
     }
 
     async fn compact_context(
+        &self,
+        facts: &TurnFacts<'_>,
+        execution: &Execution,
+        cancellation: &Cancellation,
+        round: u32,
+        keep_tail_override: Option<usize>,
+        hook_log: &mut HookRunLog,
+    ) -> CompactionStep {
+        let hook_cx = HookContext {
+            scope: facts.scope,
+            execution_id: execution.execution_id,
+            now: facts.now,
+            cancel: cancellation,
+        };
+        self.hooks
+            .run_pre_compact(
+                &hook_cx,
+                &CompactionEvent {
+                    trigger_round: round,
+                    outcome: CompactionOutcome::Started,
+                },
+                hook_log,
+            )
+            .await;
+        let step = self
+            .compact_context_inner(
+                facts,
+                execution,
+                cancellation,
+                round,
+                keep_tail_override,
+                hook_log,
+            )
+            .await;
+        self.hooks
+            .run_post_compact(
+                &hook_cx,
+                &CompactionEvent {
+                    trigger_round: round,
+                    outcome: compaction_outcome(&step),
+                },
+                hook_log,
+            )
+            .await;
+        step
+    }
+
+    async fn compact_context_inner(
         &self,
         facts: &TurnFacts<'_>,
         execution: &Execution,
@@ -1760,6 +1848,17 @@ enum CompactionStep {
     Cancelled,
     TimedOut,
     Denied(HookDenial),
+}
+
+fn compaction_outcome(step: &CompactionStep) -> CompactionOutcome {
+    match step {
+        CompactionStep::Compacted(_) => CompactionOutcome::Compacted,
+        CompactionStep::Skipped => CompactionOutcome::Skipped,
+        CompactionStep::Failed => CompactionOutcome::Failed,
+        CompactionStep::Cancelled => CompactionOutcome::Cancelled,
+        CompactionStep::TimedOut => CompactionOutcome::TimedOut,
+        CompactionStep::Denied(_) => CompactionOutcome::Denied,
+    }
 }
 
 fn apply_compaction(state: &mut LoopState, applied: CompactionApplied) {
