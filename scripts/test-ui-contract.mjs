@@ -457,6 +457,13 @@ for (const marker of ['parseAliases', 'orderProjects', 'resolveInitialProjectId'
 }
 const indexHtml = read('ui/index.html');
 assert.ok(indexHtml.includes('id="projectChip"') && indexHtml.includes('aria-haspopup="dialog"') && indexHtml.includes('id="projectSwitcher"') && indexHtml.includes('id="projectSearchInput"'), 'header must expose an accessible Project switcher');
+assert.ok(/id="projectSwitcher"[^>]*data-tauri-drag-region="false"/.test(indexHtml), 'the switcher must opt out of the header drag region so clicks on non-button areas are not swallowed by window dragging');
+const tauriConfig = JSON.parse(read('src-tauri/tauri.conf.json'));
+assert.equal(
+  tauriConfig.app?.windows?.[0]?.acceptFirstMouse,
+  true,
+  'macOS must deliver the first click to an inactive WebView',
+);
 assert.ok(indexHtml.includes('data-control-section="projects"') && indexHtml.includes('data-control-pane="projects"') && indexHtml.includes('id="projectsControlList"'), 'Control Center must include the Projects management page');
 assert.ok(read('ui/shell.js').includes("'projects'"), 'Control Center sections must include projects');
 for (const marker of ['projects_overview', 'project_session', 'create_project', 'update_project', 'delete_project', 'duplicate_project', 'merge_projects']) {
