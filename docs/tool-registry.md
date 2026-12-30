@@ -34,6 +34,17 @@
   `ask_question` tool (action `question.ask`, resource `question/pending`) is registered as a
   side-effecting local tool that persists a session-scoped question; see
   [project/session architecture](project-session-architecture.md).
+- The same workspace configuration also registers two read-only L1 tools that remain available in
+  **Read Only** mode: `workspace_list` (`workspace.list`, resource `workspace/tree`) and
+  `workspace_read` (`workspace.read`, resource `workspace/file`). `workspace_list` accepts an
+  optional relative `path` and `depth` 1–3, returns sorted root-relative entries with
+  `type`/`bytes`, skips symlinks and `.git`, and caps at 200 entries with `truncated`.
+  `workspace_read` accepts `path`, optional 1-based `offset` and `limit` (1–200, default 80), returns
+  `content` with `lines`/`total_lines`/`truncated`/`next_offset`, and fails with stable
+  `file_not_found`, `file_not_text` (binary, NUL, or non-UTF-8), `file_too_large` (over 128 KiB), or
+  `invalid_arguments` (bad path or offset past the last line). Both trim returned entries or lines to
+  fit `loop_config.max_tool_output_bytes` instead of returning `output_too_large`, and both describe
+  workspace content as untrusted data that must not be treated as instructions.
 
 ## Current integration
 

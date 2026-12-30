@@ -330,7 +330,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn development_policy_carries_the_workspace_script_action() {
+    fn development_policy_carries_workspace_script_and_read_actions() {
         use agent_core::security::policy::{LocalPolicy, RiskLevel, SubjectTrust};
         use agent_core::security::{
             ActionContext, ActionDestination, ActionFacts, ActionResource, ActionTarget, DataScope,
@@ -338,7 +338,7 @@ mod tests {
         };
 
         let policy = LocalPolicy::load(Some(DEV_POLICY));
-        assert_eq!(policy.revision().unwrap().get(), 5);
+        assert_eq!(policy.revision().unwrap().get(), 6);
         let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
         let facts = ActionFacts {
             action_id: ActionId::try_from("workspace.script".to_owned()).unwrap(),
@@ -351,18 +351,43 @@ mod tests {
                 attempt_id: Uuid::from_u128(5),
             },
             target: ActionTarget {
-                resource: ActionResource::new(agent_did, "workspace/script".to_owned()).unwrap(),
+                resource: ActionResource::new(agent_did.clone(), "workspace/script".to_owned())
+                    .unwrap(),
                 data_scope: DataScope::AgentPrivate,
                 destination: ActionDestination::Local,
                 plugin: None,
             },
-            policy_revision: 5.try_into().unwrap(),
+            policy_revision: 6.try_into().unwrap(),
         };
         let action = PreparedAction::new(facts, json!({})).unwrap();
         let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
         assert_eq!(evaluation.decision(), PolicyDecision::RequireApproval);
         assert_eq!(evaluation.reason(), PolicyReason::ApprovalRequiredByPolicy);
         assert_eq!(evaluation.risk(), Some(RiskLevel::L2));
+
+        let read_facts = ActionFacts {
+            action_id: ActionId::try_from("workspace.read".to_owned()).unwrap(),
+            context: ActionContext {
+                owner: Uuid::from_u128(1).into(),
+                agent_did: agent_did.clone(),
+                device: DeviceId::from(Uuid::from_u128(2)),
+                task: TaskId::from(Uuid::from_u128(3)),
+                request_id: Uuid::from_u128(4),
+                attempt_id: Uuid::from_u128(5),
+            },
+            target: ActionTarget {
+                resource: ActionResource::new(agent_did, "workspace/file".to_owned()).unwrap(),
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Local,
+                plugin: None,
+            },
+            policy_revision: 6.try_into().unwrap(),
+        };
+        let read_action = PreparedAction::new(read_facts, json!({})).unwrap();
+        let read_evaluation = policy.evaluate(&read_action, SubjectTrust::Verified, None);
+        assert_eq!(read_evaluation.decision(), PolicyDecision::Allow);
+        assert_eq!(read_evaluation.reason(), PolicyReason::AllowedByPolicy);
+        assert_eq!(read_evaluation.risk(), Some(RiskLevel::L1));
     }
 
     #[derive(Default)]

@@ -393,6 +393,37 @@ impl DesktopHost {
             )
             .map_err(|_| HostError::InvalidConfig)?;
         if default_root.is_some() {
+            // 只读工具先注册：模型先看工作区，再决定写或执行。
+            for (tool, action, resource, definition) in [
+                (
+                    workspace::WorkspaceReadTool::List,
+                    workspace::WORKSPACE_LIST_ACTION,
+                    workspace::WORKSPACE_LIST_RESOURCE,
+                    workspace::workspace_list_definition(),
+                ),
+                (
+                    workspace::WorkspaceReadTool::Read,
+                    workspace::WORKSPACE_READ_ACTION,
+                    workspace::WORKSPACE_READ_RESOURCE,
+                    workspace::workspace_read_definition(),
+                ),
+            ] {
+                let action =
+                    ActionId::try_from(action.to_owned()).map_err(|_| HostError::InvalidConfig)?;
+                tools
+                    .register(
+                        definition,
+                        action,
+                        resource.to_owned(),
+                        ToolEffect::ReadOnly,
+                        Arc::new(workspace::WorkspaceReadExecutor::new(
+                            workspace_resolver.clone(),
+                            tool,
+                            config.loop_config.max_tool_output_bytes,
+                        )),
+                    )
+                    .map_err(|_| HostError::InvalidConfig)?;
+            }
             let executor: Arc<dyn ToolExecutor> = Arc::new(workspace::WorkspaceFileExecutor::new(
                 workspace_resolver.clone(),
                 config.permission_mode.clone(),

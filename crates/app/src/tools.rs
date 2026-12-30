@@ -40,6 +40,10 @@ pub const CANCELLED: &str = "cancelled";
 pub const NOT_EXECUTED: &str = "not_executed";
 pub const OUTPUT_TOO_LARGE: &str = "output_too_large";
 pub const WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
+/// 工作区读取工具的目标不存在、不是 UTF-8 文本或超过读取上限时的稳定错误码。
+pub const FILE_NOT_FOUND: &str = "file_not_found";
+pub const FILE_NOT_TEXT: &str = "file_not_text";
+pub const FILE_TOO_LARGE: &str = "file_too_large";
 pub const TOOL_FAILED: &str = "tool_failed";
 pub const SKILL_NOT_FOUND: &str = "skill_not_found";
 pub const SKILL_AMBIGUOUS: &str = "skill_ambiguous";
