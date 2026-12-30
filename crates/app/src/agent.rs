@@ -14,8 +14,8 @@ use agent_core::conversation::{
     ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
 use agent_core::hook::{
-    HookCancel, HookContext, HookDenial, HookRunLog, HookRunRecord, HOOK_DENIED, HOOK_FAILED,
-    HOOK_INVALID_OUTPUT, HOOK_TIMEOUT, HOOK_UNAVAILABLE,
+    HookCancel, HookContext, HookDenial, HookPoint, HookRunLog, HookRunRecord, HOOK_DENIED,
+    HOOK_FAILED, HOOK_INVALID_OUTPUT, HOOK_TIMEOUT, HOOK_UNAVAILABLE,
 };
 use agent_core::identity::DeviceId;
 use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
@@ -35,7 +35,9 @@ use crate::authorization::{
 };
 use crate::compaction::{self, PROMPT_VERSION};
 use crate::context::{ContextConfig, ContextError, ContextManager, ContextPlan};
-use crate::hooks::{Hooks, ToolResultEvent, ToolUseEvent};
+use crate::hooks::{
+    Hooks, ModelCallEvent, ModelPurpose, PromptSubmit, ToolResultEvent, ToolUseEvent,
+};
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
 use crate::tokens::estimate_text_tokens;
@@ -194,6 +196,13 @@ pub enum AgentLoopError {
     InvalidConfig,
     #[error("the previous execution has unresolved dispatches")]
     UnreconciledDispatch,
+    /// 拦截器在 fail-closed 点拒绝本轮；`code` 保持稳定 hook 错误码。
+    #[error("a {point} hook denied the turn")]
+    HookDenied {
+        point: HookPoint,
+        code: &'static str,
+        message: String,
+    },
 }
 
 impl From<ContextError> for AgentLoopError {
@@ -346,6 +355,10 @@ impl<'a> AgentLoop<'a> {
                 return Err(AgentLoopError::UnreconciledDispatch);
             }
         }
+        let prompt = match &turn.input {
+            TurnInput::UserMessage(text) => Some(text.clone()),
+            _ => None,
+        };
         let mut execution = match self
             .store
             .admit(scope, turn.request_id, turn.input, turn.now)
@@ -368,6 +381,35 @@ impl<'a> AgentLoop<'a> {
             instructions: turn.instructions,
         };
         let mut state = LoopState::default();
+
+        let prompt_cx = HookContext {
+            scope,
+            execution_id: execution.execution_id,
+            now: turn.now,
+            cancel: cancellation,
+        };
+        if let Err(denial) = self
+            .hooks
+            .run_prompt_submit(
+                &prompt_cx,
+                PromptSubmit {
+                    execution_id: execution.execution_id,
+                    input_message_id: execution.input_message_id,
+                    prompt,
+                },
+                &mut state.hook_log,
+            )
+            .await
+        {
+            self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                .await?;
+            return Err(AgentLoopError::HookDenied {
+                point: HookPoint::UserPromptSubmit,
+                code: denial.code,
+                message: denial.message,
+            });
+        }
+
         let mut round = 0u32;
 
         loop {
@@ -424,7 +466,14 @@ impl<'a> AgentLoop<'a> {
                         if state.compactions < self.config.max_compactions_per_turn =>
                     {
                         match self
-                            .compact_context(&facts, &execution, cancellation, None)
+                            .compact_context(
+                                &facts,
+                                &execution,
+                                cancellation,
+                                round,
+                                None,
+                                &mut state.hook_log,
+                            )
                             .await
                         {
                             CompactionStep::Compacted(applied) => {
@@ -455,6 +504,15 @@ impl<'a> AgentLoop<'a> {
                                     )
                                     .await;
                             }
+                            CompactionStep::Denied(denial) => {
+                                self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                    .await?;
+                                return Err(AgentLoopError::HookDenied {
+                                    point: HookPoint::PreModelCall,
+                                    code: denial.code,
+                                    message: denial.message,
+                                });
+                            }
                             CompactionStep::Skipped | CompactionStep::Failed => {
                                 self.commit_stop(&facts, &execution, ExecutionStop::Failed)
                                     .await?;
@@ -480,7 +538,14 @@ impl<'a> AgentLoop<'a> {
                         || plan.dropped_segments > 0);
                 if over_trigger && state.compactions < self.config.max_compactions_per_turn {
                     match self
-                        .compact_context(&facts, &execution, cancellation, None)
+                        .compact_context(
+                            &facts,
+                            &execution,
+                            cancellation,
+                            round,
+                            None,
+                            &mut state.hook_log,
+                        )
                         .await
                     {
                         CompactionStep::Compacted(applied) => {
@@ -511,6 +576,15 @@ impl<'a> AgentLoop<'a> {
                                 )
                                 .await;
                         }
+                        CompactionStep::Denied(denial) => {
+                            self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                .await?;
+                            return Err(AgentLoopError::HookDenied {
+                                point: HookPoint::PreModelCall,
+                                code: denial.code,
+                                message: denial.message,
+                            });
+                        }
                         CompactionStep::Skipped | CompactionStep::Failed => {
                             // 主动压缩不可用时退回确定性裁剪结果，不中断本轮。
                             tracing::warn!(
@@ -539,7 +613,37 @@ impl<'a> AgentLoop<'a> {
                     return Err(AgentLoopError::ModelDenied(error));
                 }
 
-                // 5. 模型调用：取消与超时都在等待时生效。
+                // 5. PreModelCall 在授权之后、供应商调用之前必须放行；拒绝不触达供应商。
+                let model_cx = HookContext {
+                    scope,
+                    execution_id: execution.execution_id,
+                    now: facts.now,
+                    cancel: cancellation,
+                };
+                if let Err(denial) = self
+                    .hooks
+                    .run_pre_model(
+                        &model_cx,
+                        ModelCallEvent {
+                            purpose: ModelPurpose::Turn,
+                            round,
+                            usage: None,
+                            stop_reason: None,
+                        },
+                        &mut state.hook_log,
+                    )
+                    .await
+                {
+                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                        .await?;
+                    return Err(AgentLoopError::HookDenied {
+                        point: HookPoint::PreModelCall,
+                        code: denial.code,
+                        message: denial.message,
+                    });
+                }
+
+                // 6. 模型调用：取消与超时都在等待时生效。
                 let model_stream = self.model_stream;
                 let call = tokio::select! {
                     biased;
@@ -614,7 +718,14 @@ impl<'a> AgentLoop<'a> {
                             // 供应商已拒绝请求：尽量只保留当前执行区间，确保压缩后能重试。
                             let keep_tail = Some(0);
                             match self
-                                .compact_context(&facts, &execution, cancellation, keep_tail)
+                                .compact_context(
+                                    &facts,
+                                    &execution,
+                                    cancellation,
+                                    round,
+                                    keep_tail,
+                                    &mut state.hook_log,
+                                )
                                 .await
                             {
                                 CompactionStep::Compacted(applied) => {
@@ -645,6 +756,15 @@ impl<'a> AgentLoop<'a> {
                                         )
                                         .await;
                                 }
+                                CompactionStep::Denied(denial) => {
+                                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                        .await?;
+                                    return Err(AgentLoopError::HookDenied {
+                                        point: HookPoint::PreModelCall,
+                                        code: denial.code,
+                                        message: denial.message,
+                                    });
+                                }
                                 CompactionStep::Skipped | CompactionStep::Failed => {
                                     self.commit_stop(&facts, &execution, ExecutionStop::Failed)
                                         .await?;
@@ -656,7 +776,18 @@ impl<'a> AgentLoop<'a> {
                             .await?;
                         return Err(AgentLoopError::Provider(error));
                     }
-                    Some(Ok(Ok(response))) => break 'attempts response,
+                    Some(Ok(Ok(response))) => {
+                        let post_event = ModelCallEvent {
+                            purpose: ModelPurpose::Turn,
+                            round,
+                            usage: response.usage,
+                            stop_reason: Some(response.stop_reason),
+                        };
+                        self.hooks
+                            .run_post_model(&model_cx, &post_event, &mut state.hook_log)
+                            .await;
+                        break 'attempts response;
+                    }
                 }
             };
             // 模型响应可能与取消竞态；取消已发出时以取消为准，不进入后续解析或工具派发。
@@ -941,7 +1072,9 @@ impl<'a> AgentLoop<'a> {
         facts: &TurnFacts<'_>,
         execution: &Execution,
         cancellation: &Cancellation,
+        round: u32,
         keep_tail_override: Option<usize>,
+        hook_log: &mut HookRunLog,
     ) -> CompactionStep {
         let scope = facts.scope;
         let active = match self.store.active_history(scope, MAX_HISTORY_PAGE).await {
@@ -987,6 +1120,28 @@ impl<'a> AgentLoop<'a> {
             {
                 return CompactionStep::Failed;
             }
+            let hook_cx = HookContext {
+                scope,
+                execution_id: execution.execution_id,
+                now: facts.now,
+                cancel: cancellation,
+            };
+            if let Err(denial) = self
+                .hooks
+                .run_pre_model(
+                    &hook_cx,
+                    ModelCallEvent {
+                        purpose: ModelPurpose::Compaction,
+                        round,
+                        usage: None,
+                        stop_reason: None,
+                    },
+                    hook_log,
+                )
+                .await
+            {
+                return CompactionStep::Denied(denial);
+            }
             let call = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => None,
@@ -1001,6 +1156,15 @@ impl<'a> AgentLoop<'a> {
                 Some(Ok(Err(_error))) => return CompactionStep::Failed,
                 Some(Ok(Ok(response))) => response,
             };
+            let post_event = ModelCallEvent {
+                purpose: ModelPurpose::Compaction,
+                round,
+                usage: response.usage,
+                stop_reason: Some(response.stop_reason),
+            };
+            self.hooks
+                .run_post_model(&hook_cx, &post_event, hook_log)
+                .await;
             if cancellation.is_cancelled() {
                 return CompactionStep::Cancelled;
             }
@@ -1577,6 +1741,7 @@ enum CompactionStep {
     Failed,
     Cancelled,
     TimedOut,
+    Denied(HookDenial),
 }
 
 fn apply_compaction(state: &mut LoopState, applied: CompactionApplied) {

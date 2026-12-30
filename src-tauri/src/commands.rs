@@ -240,6 +240,7 @@ const UI_KEYS: &[&str] = &[
     "error.unknown_outcome",
     "error.audit_unavailable",
     "error.model_denied",
+    "error.hook_denied",
     "error.execution_in_progress",
     "error.round_limit",
     "error.context_budget",
@@ -3053,6 +3054,7 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             ("storage_unavailable", "error.storage_unavailable")
         }
         HostError::Loop(AgentLoopError::ModelDenied(_)) => ("model_denied", "error.model_denied"),
+        HostError::Loop(AgentLoopError::HookDenied { code, .. }) => (*code, "error.hook_denied"),
         HostError::Denied => ("policy_denied", "error.policy_denied"),
         HostError::Terminal(error) => match error {
             TerminalError::PermissionDenied => ("permission_denied", "error.permission_denied"),

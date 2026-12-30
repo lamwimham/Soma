@@ -371,6 +371,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ),
     ("error.generic", "Something went wrong."),
     ("error.model_denied", "The model request was denied."),
+    ("error.hook_denied", "A hook denied the turn."),
     (
         "error.execution_in_progress",
         "Another response is still running.",

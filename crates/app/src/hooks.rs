@@ -11,6 +11,7 @@ use agent_core::hook::{
     HookPoint, HookRunLog, Interceptor, Observer,
 };
 use agent_core::identity::ExecutionId;
+use agent_core::model::{ModelStopReason, ModelUsage};
 use serde_json::Value;
 
 use crate::tools::ToolEffect;
@@ -35,9 +36,39 @@ pub struct ToolResultEvent {
     pub duration_ms: Option<u64>,
 }
 
+/// `UserPromptSubmit` 载荷：已接纳的新执行。重放同一请求（`Admission::Existing`）不会触发。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptSubmit {
+    pub execution_id: ExecutionId,
+    pub input_message_id: i64,
+    /// 用户提交的纯文本；问题回复、重试等非文本输入为 `None`。
+    pub prompt: Option<String>,
+}
+
+/// 触发模型调用的阶段：主循环回合或上下文压缩。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelPurpose {
+    Turn,
+    Compaction,
+}
+
+/// `PreModelCall` / `PostModelCall` 载荷。
+///
+/// 调用前 `usage` 与 `stop_reason` 为 `None`；响应被接受后记录供应商报告的用量与停止原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCallEvent {
+    pub purpose: ModelPurpose,
+    pub round: u32,
+    pub usage: Option<ModelUsage>,
+    pub stop_reason: Option<ModelStopReason>,
+}
+
 /// 挂载到 `AgentLoop` 的 hook 集合；`Default` 为空，即恒等行为。
 #[derive(Default, Clone)]
 pub struct Hooks {
+    pre_prompt: Vec<Arc<dyn Interceptor<PromptSubmit>>>,
+    pre_model: Vec<Arc<dyn Interceptor<ModelCallEvent>>>,
+    post_model: Vec<Arc<dyn Observer<ModelCallEvent>>>,
     pre_tool: Vec<Arc<dyn Interceptor<ToolUseEvent>>>,
     post_tool: Vec<Arc<dyn Observer<ToolResultEvent>>>,
 }
@@ -45,6 +76,27 @@ pub struct Hooks {
 impl Hooks {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 注册一个 `UserPromptSubmit` 拦截器。
+    pub fn with_pre_prompt(mut self, hook: Arc<dyn Interceptor<PromptSubmit>>) -> Self {
+        self.pre_prompt.push(hook);
+        self.pre_prompt = order_interceptors(std::mem::take(&mut self.pre_prompt));
+        self
+    }
+
+    /// 注册一个 `PreModelCall` 拦截器；对回合调用与压缩调用同样生效。
+    pub fn with_pre_model(mut self, hook: Arc<dyn Interceptor<ModelCallEvent>>) -> Self {
+        self.pre_model.push(hook);
+        self.pre_model = order_interceptors(std::mem::take(&mut self.pre_model));
+        self
+    }
+
+    /// 注册一个 `PostModelCall` 观察器。
+    pub fn with_post_model(mut self, hook: Arc<dyn Observer<ModelCallEvent>>) -> Self {
+        self.post_model.push(hook);
+        self.post_model = order_observers(std::mem::take(&mut self.post_model));
+        self
     }
 
     /// 注册一个 `PreToolUse` 拦截器；重排一次以维持 `(priority, 注册顺序)`。
@@ -61,12 +113,64 @@ impl Hooks {
         self
     }
 
+    pub fn pre_prompt(&self) -> &[Arc<dyn Interceptor<PromptSubmit>>] {
+        &self.pre_prompt
+    }
+
+    pub fn pre_model(&self) -> &[Arc<dyn Interceptor<ModelCallEvent>>] {
+        &self.pre_model
+    }
+
+    pub fn post_model(&self) -> &[Arc<dyn Observer<ModelCallEvent>>] {
+        &self.post_model
+    }
+
     pub fn pre_tool(&self) -> &[Arc<dyn Interceptor<ToolUseEvent>>] {
         &self.pre_tool
     }
 
     pub fn post_tool(&self) -> &[Arc<dyn Observer<ToolResultEvent>>] {
         &self.post_tool
+    }
+
+    /// 运行 `UserPromptSubmit` 链；拒绝时调用方以失败停止结束本次执行。
+    pub async fn run_prompt_submit(
+        &self,
+        cx: &HookContext<'_>,
+        event: PromptSubmit,
+        log: &mut HookRunLog,
+    ) -> Result<(), HookDenial> {
+        run_interceptors(
+            HookPoint::UserPromptSubmit,
+            &self.pre_prompt,
+            cx,
+            event,
+            log,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 运行 `PreModelCall` 链；拒绝时不得调用供应商。
+    pub async fn run_pre_model(
+        &self,
+        cx: &HookContext<'_>,
+        event: ModelCallEvent,
+        log: &mut HookRunLog,
+    ) -> Result<(), HookDenial> {
+        run_interceptors(HookPoint::PreModelCall, &self.pre_model, cx, event, log)
+            .await
+            .map(|_| ())
+    }
+
+    /// 运行 `PostModelCall` 观察器；失败只记录，不改变模型响应。
+    pub async fn run_post_model(
+        &self,
+        cx: &HookContext<'_>,
+        event: &ModelCallEvent,
+        log: &mut HookRunLog,
+    ) {
+        run_observers(HookPoint::PostModelCall, &self.post_model, cx, event, log).await;
     }
 
     /// 运行 `PreToolUse` 链；拒绝时调用方把拒绝码映射为工具错误结果。
@@ -179,6 +283,9 @@ mod tests {
     #[test]
     fn default_hooks_register_no_chains() {
         let hooks = Hooks::default();
+        assert!(hooks.pre_prompt().is_empty());
+        assert!(hooks.pre_model().is_empty());
+        assert!(hooks.post_model().is_empty());
         assert!(hooks.pre_tool().is_empty());
         assert!(hooks.post_tool().is_empty());
     }
