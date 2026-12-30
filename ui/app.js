@@ -11,6 +11,7 @@ import {
   revealConversationTool,
 } from './conversation.js';
 import { updateMarkdown } from './markdown.js';
+import { renderQuestionBatch } from './question-batch.js';
 import {
   activeProjects,
   mergeTargets,
@@ -81,6 +82,10 @@ const state = {
     workspaceChanging: false,
     questions: [],
     questionDrafts: {},
+    batchDrafts: new Map(),
+    batchSaves: new Set(),
+    batchErrors: new Map(),
+    questionLoad: 0,
     questionContinuations: new Map(),
     hiddenQuestions: new Set(),
     projects: [],
@@ -319,9 +324,9 @@ const state = {
     return questions.some(
       (question) =>
         question &&
-        question.status === 'pending' &&
+        isOpenQuestion(question) &&
         question.blocking &&
-        !state.hiddenQuestions.has(question.question_id),
+        !state.hiddenQuestions.has(questionKey(question)),
     );
   }
 
@@ -329,7 +334,7 @@ const state = {
     const blocking = hasBlockingQuestion();
     const inputDisabled = state.busy || !state.providerReady || blocking;
     $('composerInput').disabled = inputDisabled;
-    $('questionPanel')?.querySelectorAll('.question-submit, .question-skip').forEach((button) => {
+    $('thread').querySelectorAll('.question-submit, .question-card:not(.question-batch) .question-skip').forEach((button) => {
       button.disabled = state.busy || !state.providerReady;
     });
     const send = $('sendBtn');
@@ -504,14 +509,30 @@ const state = {
     state.liveProcess = null;
   }
 
-  function renderThread(projectedTurns) {
-    const turns =
-      projectedTurns ||
-      projectConversation(state.serverMessages, { turnMeta: state.turnMeta });
+  function questionKey(question) {
+    return question.batch_id || question.question_id;
+  }
+
+  function isOpenQuestion(question) {
+    return question.status === 'open' || question.status === 'pending';
+  }
+
+  function renderThread() {
+    const continuation = state.questionContinuations.get(sessionTarget().sessionId);
+    const questions = state.questions
+      .filter((question) => !state.hiddenQuestions.has(questionKey(question)))
+      .map((question) => ({
+        ...question,
+        continuing: continuation?.id === questionKey(question) && !continuation.streaming,
+        saving: state.batchSaves.has(questionKey(question)),
+        error: state.batchErrors.get(questionKey(question)),
+      }));
+    const turns = projectConversation(state.serverMessages, { turnMeta: state.turnMeta, questions });
     renderConversation($('thread'), turns, {
       labels: conversationLabels(),
       markdownLabels: markdownLabels(),
       actions: conversationActions(),
+      renderQuestion: (question) => question.batch_id ? renderBatchCard(question) : renderQuestionCard(question),
     });
     updateEmptyState();
     return turns;
@@ -566,17 +587,6 @@ const state = {
     card.append(create('p', 'question-title', text('ui.question.title')));
     card.append(create('p', 'question-prompt', question.prompt || ''));
 
-    const continuation = state.questionContinuations.get(sessionTarget().sessionId);
-    if (continuation?.questionId === question.question_id && !continuation.streaming) {
-      if (continuation.admitted) {
-        card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
-      }
-      const status = create('p', 'question-status', text('ui.question.continuing'));
-      status.setAttribute('role', 'status');
-      card.append(status);
-      return card;
-    }
-
     if (question.status !== 'pending') {
       card.append(create('p', 'question-status', text(questionStatusKey(question.status))));
       const answer = questionAnswerText(question);
@@ -589,6 +599,11 @@ const state = {
           ),
         );
       }
+      if (question.continuing) appendQuestionContinuing(card);
+      return card;
+    }
+    if (question.continuing) {
+      appendQuestionContinuing(card);
       return card;
     }
 
@@ -681,43 +696,75 @@ const state = {
     return card;
   }
 
-  function renderQuestions() {
-    const panel = $('questionPanel');
-    if (!panel) return;
-    const questions = Array.isArray(state.questions) ? state.questions : [];
-    const visible = questions.filter(
-      (question) =>
-        question &&
-        typeof question.question_id === 'string' &&
-        (question.status !== 'pending' || !state.hiddenQuestions.has(question.question_id)),
-    );
-    panel.replaceChildren();
-    if (!visible.length) {
-      panel.hidden = true;
-      updateComposer();
-      return;
+  function appendQuestionContinuing(card) {
+    const status = create('p', 'question-status', text('ui.question.continuing'));
+    status.setAttribute('role', 'status');
+    card.append(status);
+  }
+
+  function renderBatchCard(batch) {
+    const input = (answers) => ({ batch_id: batch.batch_id, revision: batch.revision, answers });
+    return renderQuestionBatch(batch, {
+      draft: batch.status === 'open' && state.batchDrafts.get(batch.batch_id)?.revision === batch.revision
+        ? state.batchDrafts.get(batch.batch_id).answers : null,
+      onEdit: (answers) => state.batchDrafts.set(batch.batch_id, { revision: batch.revision, answers }),
+      onSave: (answers) => saveQuestionBatch(input(answers)),
+      onSubmit: (answers) => startTurn({
+        mode: 'question', command: 'submit_question_batch', payload: { input: input(answers) },
+      }),
+      text,
+      formatText,
+    });
+  }
+
+  async function saveQuestionBatch(input) {
+    const id = input.batch_id;
+    if (state.batchSaves.has(id)) return;
+    const target = sessionTarget();
+    const selection = activeProjectSelection;
+    state.batchSaves.add(id);
+    state.batchErrors.delete(id);
+    renderQuestions();
+    try {
+      const updated = await invoke('save_question_batch', { input, ...targetArgs(target) });
+      if (!isActiveTarget(target, selection)) return;
+      state.questionLoad += 1;
+      state.questions = state.questions.map((question) => question.batch_id === id ? updated : question);
+      state.batchDrafts.delete(id);
+    } catch (failure) {
+      if (!isActiveTarget(target, selection)) return;
+      state.batchErrors.set(id, questionErrorMessage(failure));
+      if (failure?.code === 'question_conflict') state.batchDrafts.delete(id);
+      await loadQuestions();
+    } finally {
+      state.batchSaves.delete(id);
+      if (isActiveTarget(target)) {
+        renderQuestions();
+        await loadQuestions();
+      }
     }
-    panel.hidden = false;
-    visible.forEach((question) => panel.append(renderQuestionCard(question)));
+  }
+
+  function renderQuestions() {
+    renderThread();
     updateComposer();
   }
 
   async function loadQuestions() {
     const target = sessionTarget();
     const selection = activeProjectSelection;
-    try {
-      const list = await invoke('questions', {
-        includeResolved: true,
-        ...targetArgs(target),
-      });
-      if (!isActiveTarget(target, selection)) return;
-      state.questions = Array.isArray(list) ? list : [];
-      renderQuestions();
-    } catch (_) {
-      if (!isActiveTarget(target, selection)) return;
-      state.questions = [];
-      renderQuestions();
-    }
+    const load = ++state.questionLoad;
+    const results = await Promise.allSettled([
+      invoke('questions', { includeResolved: true, ...targetArgs(target) }),
+      invoke('question_batches', targetArgs(target)),
+    ]);
+    if (!isActiveTarget(target, selection) || load !== state.questionLoad) return;
+    const [singles, batches] = results;
+    const current = (result, batch) => result.status === 'fulfilled' && Array.isArray(result.value)
+      ? result.value
+      : state.questions.filter((question) => !!question.batch_id === batch);
+    state.questions = [...current(singles, false), ...current(batches, true)];
+    renderQuestions();
   }
 
   function appendOptimisticUser(value) {
@@ -810,10 +857,7 @@ const state = {
       setActiveStreamId(requestId);
       if (continuation && !continuation.admitted) {
         continuation.admitted = true;
-        state.questions = state.questions.map((question) => question.question_id === continuation.questionId
-          ? { ...question, status: continuation.answer ? 'answered' : 'declined', answer: continuation.answer }
-          : question);
-        renderQuestions();
+        void loadQuestions();
       }
       setWorkingPhase('thinking');
       flushStreamingDraftToProcess();
@@ -1450,13 +1494,14 @@ const state = {
     state.streamText = '';
     state.questions = [];
     state.questionDrafts = {};
+    state.batchDrafts.clear();
+    state.batchErrors.clear();
     state.hiddenQuestions = new Set();
     state.contextCheckpoint = null;
     state.contextError = '';
     state.compactedExpanded = false;
     resetConversation($('thread'));
     $('thread').replaceChildren();
-    renderQuestions();
     shell.useSession(target.sessionId);
     syncStateFromActiveSession();
     updateProjectChip();
@@ -3756,14 +3801,10 @@ const state = {
     document.querySelectorAll('.turn-feedback').forEach((row) => row.remove());
     if (mode === 'send') appendOptimisticUser(outgoing);
     setBusy(true);
+    const interactionId = options.payload?.input?.batch_id || options.payload?.questionId;
     if (mode === 'question') {
-      const { questionId, optionId, text: answerText } = options.payload;
-      state.questionContinuations.set(target.sessionId, {
-        questionId,
-        answer: options.command === 'answer_question' ? { option_id: optionId, text: answerText } : null,
-        admitted: false,
-        streaming: false,
-      });
+      state.batchErrors.delete(interactionId);
+      state.questionContinuations.set(target.sessionId, { id: interactionId, admitted: false, streaming: false });
       renderQuestions();
     }
     appendWorking();
@@ -3784,9 +3825,13 @@ const state = {
         const selection = activeProjectSelection;
         removeWorking();
         setBusy(false);
+        if (options.payload.input) {
+          state.batchErrors.set(interactionId, questionErrorMessage(failure));
+          if (failure?.code === 'question_conflict') state.batchDrafts.delete(interactionId);
+        }
         await loadQuestions();
         if (!isActiveTarget(target, selection)) return;
-        appendErrorCard(questionErrorMessage(failure), false);
+        if (!options.payload.input) appendErrorCard(questionErrorMessage(failure), false);
         return;
       }
       turn = {
@@ -3799,7 +3844,10 @@ const state = {
     }
     if (mode === 'question') {
       state.questionContinuations.delete(target.sessionId);
-      if (isActiveTarget(target)) delete state.questionDrafts[options.payload.questionId];
+      if (isActiveTarget(target) && !turn.error) {
+        delete state.questionDrafts[interactionId];
+        state.batchDrafts.delete(interactionId);
+      }
     }
     await handleTurnResult(turn, target);
   }
@@ -3929,6 +3977,8 @@ const state = {
     storeSessionMessages([], {});
     state.questions = [];
     state.questionDrafts = {};
+    state.batchDrafts.clear();
+    state.batchErrors.clear();
     state.hiddenQuestions = new Set();
     renderQuestions();
     state.workingEl = null;

@@ -718,12 +718,23 @@ impl<'a> AgentLoop<'a> {
                         assistant_text: batch.assistant_text,
                         reasoning: batch.reasoning,
                         calls: batch.calls.clone(),
+                        awaiting_input: batch.awaiting_input,
                     },
                     facts.now,
                 )
                 .await?;
             execution = committed;
             state.accumulated.extend(batch.calls);
+            if batch.awaiting_input {
+                let stats = turn_stats(round, state.accumulated.len(), elapsed_ms(started), &state);
+                return Ok(TurnOutcome {
+                    execution,
+                    reply: None,
+                    tool_calls: state.accumulated,
+                    dropped_segments: state.dropped_segments,
+                    stats,
+                });
+            }
             if let Some(reason) = batch.stop {
                 return self
                     .stop_outcome(&facts, execution, reason, round, started, state)
@@ -1056,6 +1067,7 @@ impl<'a> AgentLoop<'a> {
         let mut stop = None;
         let mut duplicate = false;
         let mut timed_out = false;
+        let mut awaiting_input = false;
 
         for call in &response.tool_calls {
             // 已提交过的调用 ID 再次出现即无法可靠持久化（执行内唯一），安全停止并丢弃该批。
@@ -1093,7 +1105,7 @@ impl<'a> AgentLoop<'a> {
             if let Some(observer) = self.model_stream {
                 observer.on_tool_started(&call.call_id, &call.name);
             }
-            if stop.is_some() || tools_were_disabled || timed_out {
+            if stop.is_some() || tools_were_disabled || timed_out || awaiting_input {
                 self.finish_tool_call(
                     call,
                     crate::tools::error(tools::NOT_EXECUTED),
@@ -1296,6 +1308,7 @@ impl<'a> AgentLoop<'a> {
             if cancelled_during_tool {
                 stop = Some(ExecutionStop::Cancelled);
             }
+            awaiting_input = tool.waits_for_user_input(&outcome);
             self.finish_tool_call(
                 call,
                 outcome,
@@ -1314,6 +1327,7 @@ impl<'a> AgentLoop<'a> {
             duplicate,
             tools_disabled: timed_out,
             tools_were_disabled,
+            awaiting_input,
         })
     }
 
@@ -1525,6 +1539,7 @@ struct BatchOutcome {
     duplicate: bool,
     tools_disabled: bool,
     tools_were_disabled: bool,
+    awaiting_input: bool,
 }
 
 fn record(call: &ModelToolCall, outcome: ToolOutcome, duration_ms: Option<u64>) -> ToolCallRecord {

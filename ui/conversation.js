@@ -602,7 +602,8 @@ function buildTurn(turn, index, ctx, view) {
       stepEl.appendChild(processEl);
       processContainers.push(processEl);
     }
-    if (!answerBlock) stepEl.classList.add('is-process-only');
+    appendQuestions(stepEl, step.questions, ctx);
+    if (!answerBlock && !step.questions?.length) stepEl.classList.add('is-process-only');
     if (answerBlock) {
       const answerEl = make(ctx.doc, 'div', 'turn-answer answer-text markdown-body');
       updateMarkdown(answerEl, answerBlock.text, {
@@ -656,6 +657,7 @@ function buildTurn(turn, index, ctx, view) {
     turnEl.appendChild(toggle);
   }
   if (stepsEl.children.length) turnEl.appendChild(stepsEl);
+  appendQuestions(turnEl, turn.questions, ctx);
 
   const applyExpanded = (next) => {
     expanded = next;
@@ -682,6 +684,13 @@ function buildTurn(turn, index, ctx, view) {
   return turnEl;
 }
 
+function appendQuestions(container, questions, ctx) {
+  if (!ctx.renderQuestion || !questions?.length) return;
+  const group = make(ctx.doc, 'div', 'turn-questions');
+  for (const question of questions) group.appendChild(ctx.renderQuestion(question));
+  container.appendChild(group);
+}
+
 /** Render or incrementally update structured turns in a thread container. */
 export function renderConversation(container, turns, options = {}) {
   if (!container) return;
@@ -696,6 +705,7 @@ export function renderConversation(container, turns, options = {}) {
       ? options.markdownLabels
       : {},
     actions: options.actions && typeof options.actions === 'object' ? options.actions : {},
+    renderQuestion: options.renderQuestion,
   };
 
   const descriptors = list.map((turn, index) => ({

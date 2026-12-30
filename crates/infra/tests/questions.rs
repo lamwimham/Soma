@@ -190,6 +190,7 @@ async fn v6_migration_preserves_pending_questions_and_old_messages() {
     connection
         .execute_batch(
             "ALTER TABLE conversation_messages DROP COLUMN source;
+        DROP TABLE question_batches;
         PRAGMA user_version = 6;",
         )
         .unwrap();
@@ -466,6 +467,7 @@ async fn migrates_v5_database_to_question_schema() {
         connection
             .execute_batch(
                 "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE question_batches;
                  DROP TABLE user_questions;",
             )
             .unwrap();
@@ -499,5 +501,310 @@ async fn migrates_v5_database_to_question_schema() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
+}
+
+#[tokio::test]
+async fn batch_drafts_survive_reopen_and_submit_atomically() {
+    use agent_core::question_batch::{
+        BatchAnswer, BatchAnswers, BatchQuestion, BatchStatus, QuestionBatch, QuestionBatchStore,
+    };
+
+    let db = Database::new();
+    let store = db.open();
+    let scope = scope(45);
+    session(&store, &scope).await;
+    let Admission::Started(origin) = store
+        .admit(
+            &scope,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("Plan a trip".into()),
+            now(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new turn");
+    };
+    let questions = [
+        ("city", "Where from?", true),
+        ("date", "When?", true),
+        ("direct", "Direct flights only?", false),
+    ]
+    .into_iter()
+    .map(|(id, prompt, required)| BatchQuestion {
+        id: id.into(),
+        prompt: prompt.into(),
+        required,
+        options: vec![],
+        multi_select: false,
+        recommended_option_id: None,
+        allow_free_text: true,
+    })
+    .collect();
+    let batch = QuestionBatch::new(
+        scope.clone(),
+        None,
+        origin.task_id,
+        true,
+        questions,
+        now(),
+        None,
+    )
+    .unwrap();
+    let batch = store.create_batch(batch).await.unwrap();
+    let city = BatchAnswer::Answered {
+        selected: vec![],
+        custom: Some("Maoming".into()),
+    };
+    let draft = BatchAnswers::from([("city".into(), city.clone())]);
+    let saved = store
+        .save_batch(&scope, batch.batch_id, 0, draft.clone(), now())
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, 1);
+    let other = db.open();
+    assert_eq!(
+        other.list_batches(&scope, now()).await.unwrap()[0].answers,
+        draft
+    );
+    assert_eq!(
+        other
+            .save_batch(&scope, batch.batch_id, 0, BatchAnswers::new(), now())
+            .await,
+        Err(QuestionStoreError::Conflict)
+    );
+    let final_answers =
+        BatchAnswers::from([("city".into(), city), ("date".into(), BatchAnswer::Skipped)]);
+    let input = TurnInput::QuestionBatchReply {
+        batch_id: batch.batch_id,
+        revision: 1,
+        answers: final_answers,
+    };
+    assert_eq!(
+        other
+            .admit(&scope, Uuid::now_v7(), input.clone(), now())
+            .await,
+        Err(ConversationStoreError::ActiveExecution)
+    );
+    store
+        .commit(
+            &scope,
+            origin.execution_id,
+            origin.revision,
+            TurnUpdate::Complete {
+                reply: "Fill out the questions.".into(),
+                reasoning: None,
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+
+    let ordinary = store
+        .admit(
+            &scope,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("Check something else".into()),
+            now(),
+        )
+        .await
+        .unwrap();
+    let Admission::Started(ordinary) = ordinary else {
+        panic!("expected a new turn");
+    };
+    assert_eq!(store.history(&scope, None, 10).await.unwrap().len(), 3);
+    store
+        .commit(
+            &scope,
+            ordinary.execution_id,
+            ordinary.revision,
+            TurnUpdate::Stop(ExecutionStop::Interrupted),
+            now(),
+        )
+        .await
+        .unwrap();
+    let missing = TurnInput::QuestionBatchReply {
+        batch_id: batch.batch_id,
+        revision: 1,
+        answers: draft,
+    };
+    assert_eq!(
+        other.admit(&scope, Uuid::now_v7(), missing, now()).await,
+        Err(ConversationStoreError::Question(
+            QuestionStoreError::MissingRequired
+        ))
+    );
+    assert_eq!(
+        other.list_batches(&scope, now()).await.unwrap()[0].status,
+        BatchStatus::Open
+    );
+
+    let request_id = Uuid::now_v7();
+    let (first, second) = tokio::join!(
+        store.admit(&scope, request_id, input.clone(), now()),
+        other.admit(&scope, request_id, input.clone(), now()),
+    );
+    let execution = match (first.unwrap(), second.unwrap()) {
+        (Admission::Started(execution), Admission::Existing(replay))
+        | (Admission::Existing(replay), Admission::Started(execution)) => {
+            assert_eq!(execution, replay);
+            execution
+        }
+        result => panic!("expected one admission and one replay: {result:?}"),
+    };
+    let history = other.history(&scope, None, 10).await.unwrap();
+    let MessageBody::QuestionBatchReply(reply) = &history.last().unwrap().body else {
+        panic!("missing batch reply");
+    };
+    assert_eq!(reply.items[2].answer, BatchAnswer::Skipped);
+    assert_eq!(reply.origin_turn_id, origin.task_id);
+    assert_eq!(history.len(), 4);
+    assert_eq!(
+        other.list_batches(&scope, now()).await.unwrap()[0].status,
+        BatchStatus::Submitted
+    );
+    store
+        .commit(
+            &scope,
+            execution.execution_id,
+            execution.revision,
+            TurnUpdate::Stop(ExecutionStop::Failed),
+            now(),
+        )
+        .await
+        .unwrap();
+    let Admission::Started(retry) = store
+        .admit(
+            &scope,
+            Uuid::now_v7(),
+            TurnInput::Retry(execution.execution_id),
+            now(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a retry");
+    };
+    assert_eq!(retry.input_message_id, execution.input_message_id);
+}
+
+#[tokio::test]
+async fn open_batches_respect_session_assignment_expiry_and_archival() {
+    use agent_core::question_batch::{
+        BatchAnswers, BatchQuestion, BatchStatus, QuestionBatch, QuestionBatchStore,
+    };
+
+    let db = Database::new();
+    let store = db.open();
+    let lead = scope(46);
+    let worker = scope(47);
+    let mut project = Project::new(
+        agent(),
+        "Travel",
+        None,
+        Vec::new(),
+        None,
+        ProjectStatus::Active,
+        now(),
+    )
+    .unwrap();
+    store.create_project(project.clone()).await.unwrap();
+    store
+        .assign_session(&lead, Some(project.project_id), SessionRole::Lead, now())
+        .await
+        .unwrap();
+    store
+        .assign_session(
+            &worker,
+            Some(project.project_id),
+            SessionRole::Worker,
+            now(),
+        )
+        .await
+        .unwrap();
+    let Admission::Started(origin) = store
+        .admit(
+            &lead,
+            Uuid::now_v7(),
+            TurnInput::UserMessage("Plan a trip".into()),
+            now(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new turn");
+    };
+    let plan = |expires_at| {
+        QuestionBatch::new(
+            lead.clone(),
+            Some(project.project_id),
+            origin.task_id,
+            true,
+            vec![BatchQuestion {
+                id: "date".into(),
+                prompt: "When?".into(),
+                required: true,
+                options: vec![],
+                multi_select: false,
+                recommended_option_id: None,
+                allow_free_text: true,
+            }],
+            now(),
+            expires_at,
+        )
+        .unwrap()
+    };
+    let archive_batch = store.create_batch(plan(None)).await.unwrap();
+    let expiry = now() + TimeDelta::seconds(5);
+    let timed_batch = store.create_batch(plan(Some(expiry))).await.unwrap();
+    assert!(store.list_batches(&worker, now()).await.unwrap().is_empty());
+    assert_eq!(
+        store
+            .save_batch(
+                &worker,
+                archive_batch.batch_id,
+                0,
+                BatchAnswers::new(),
+                now()
+            )
+            .await,
+        Err(QuestionStoreError::NotFound)
+    );
+    assert_eq!(
+        store
+            .save_batch(&lead, timed_batch.batch_id, 0, BatchAnswers::new(), expiry)
+            .await,
+        Err(QuestionStoreError::Expired)
+    );
+    let batch = store
+        .list_batches(&lead, expiry)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|batch| batch.batch_id == timed_batch.batch_id)
+        .unwrap();
+    assert_eq!(batch.status, BatchStatus::Expired);
+    project.status = ProjectStatus::Archived;
+    store.update_project(project).await.unwrap();
+    assert_eq!(
+        store
+            .save_batch(
+                &lead,
+                archive_batch.batch_id,
+                0,
+                BatchAnswers::new(),
+                expiry
+            )
+            .await,
+        Err(QuestionStoreError::NotPending)
+    );
+    let batch = store
+        .list_batches(&lead, expiry)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|batch| batch.batch_id == archive_batch.batch_id)
+        .unwrap();
+    assert_eq!(batch.status, BatchStatus::Cancelled);
 }

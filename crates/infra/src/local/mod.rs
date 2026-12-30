@@ -10,9 +10,10 @@ mod conversation;
 mod memory;
 mod project;
 mod question;
+mod question_batch;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 8;
 
 #[derive(Clone)]
 pub struct SqliteAgentStore {
@@ -61,6 +62,7 @@ impl SqliteAgentStore {
                     include_str!("schema.v5.sql"),
                     include_str!("schema.v6.sql"),
                     include_str!("schema.v7.sql"),
+                    include_str!("schema.v8.sql"),
                 ];
                 for migration in &migrations[version as usize - 1..] {
                     tx.execute_batch(migration)

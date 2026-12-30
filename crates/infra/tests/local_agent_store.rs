@@ -68,6 +68,7 @@ async fn start(store: &dyn ConversationStore, scope: &ConversationScope) -> Exec
 
 fn tool_step(ids: &[&str]) -> TurnUpdate {
     TurnUpdate::ToolStep {
+        awaiting_input: false,
         reasoning: None,
         assistant_text: Some("I'll look that up.".into()),
         calls: ids
@@ -503,13 +504,13 @@ fn rejects_foreign_future_corrupt_and_unavailable_databases() {
     let future = db.0.join("future.db");
     drop(SqliteAgentStore::open(&future).unwrap());
     let connection = Connection::open(&future).unwrap();
-    connection.pragma_update(None, "user_version", 8).unwrap();
+    connection.pragma_update(None, "user_version", 9).unwrap();
     unavailable(&future);
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        8
+        9
     );
 }
 
@@ -525,6 +526,7 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
             execution.execution_id,
             0,
             TurnUpdate::ToolStep {
+                awaiting_input: false,
                 assistant_text: Some("Narration.".into()),
                 reasoning: Some("Plan the lookup.".into()),
                 calls: vec![ToolCallRecord {
@@ -612,6 +614,7 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
         connection
             .execute_batch(
                 "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE question_batches;
                  DROP TABLE user_questions;
                  DROP TABLE projects;
                  DROP INDEX conversations_by_project;
@@ -660,7 +663,7 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     let blocks_column: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('conversation_messages') WHERE name = 'blocks'",

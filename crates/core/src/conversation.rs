@@ -5,8 +5,9 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::identity::{AgentDid, ConversationId, ExecutionId, QuestionId, TaskId};
+use crate::identity::{AgentDid, ConversationId, ExecutionId, QuestionBatchId, QuestionId, TaskId};
 use crate::question::{QuestionReply, QuestionResolution, QuestionStoreError};
+use crate::question_batch::{BatchAnswers, QuestionBatchReply};
 
 pub const MAX_HISTORY_PAGE: u32 = 100;
 /// 存储层对单个 checkpoint 摘要的硬上限；应用层配置通常更小。
@@ -24,6 +25,11 @@ pub enum TurnInput {
     QuestionReply {
         question_id: QuestionId,
         resolution: QuestionResolution,
+    },
+    QuestionBatchReply {
+        batch_id: QuestionBatchId,
+        revision: u32,
+        answers: BatchAnswers,
     },
     Retry(ExecutionId),
 }
@@ -119,6 +125,7 @@ pub fn assistant_blocks(
 pub enum MessageBody {
     User(String),
     QuestionReply(QuestionReply),
+    QuestionBatchReply(QuestionBatchReply),
     Assistant {
         text: Option<String>,
         tool_calls: Vec<ToolCallRecord>,
@@ -140,6 +147,8 @@ pub enum TurnUpdate {
         assistant_text: Option<String>,
         reasoning: Option<String>,
         calls: Vec<ToolCallRecord>,
+        /// 等待用户输入时关闭当前执行，后续回复接纳为新的 Turn。
+        awaiting_input: bool,
     },
     Complete {
         reply: String,

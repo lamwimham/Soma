@@ -14,13 +14,16 @@ use agent_core::conversation::{
     ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
     ToolCallRecord, ToolOutcome, TurnInput,
 };
-use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionId};
+use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionBatchId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::project::{Project, ProjectStatus, ProjectStoreError};
 use agent_core::question::{
     QuestionAnswer, QuestionReplyOutcome, QuestionResolution, QuestionStoreError, UserQuestion,
+};
+use agent_core::question_batch::{
+    BatchAnswer, BatchAnswers, BatchQuestion, BatchStatus, QuestionBatch,
 };
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
@@ -106,7 +109,22 @@ const UI_KEYS: &[&str] = &[
     "ui.question.status.pending",
     "ui.question.continuing",
     "ui.question.unavailable",
-    "a11y.question_panel",
+    "ui.question.batch.title",
+    "ui.question.batch.progress",
+    "ui.question.batch.progress_saved",
+    "ui.question.batch.saving",
+    "ui.question.batch.submitted",
+    "ui.question.batch.expired",
+    "ui.question.batch.cancelled",
+    "ui.question.batch.optional",
+    "ui.question.batch.optional_hint",
+    "ui.question.batch.recommended",
+    "ui.question.batch.item_required",
+    "ui.question.batch.undo_skip",
+    "ui.question.batch.save",
+    "ui.question.batch.continue",
+    "error.question_conflict",
+    "error.question_missing_required",
     "a11y.question_card",
     "a11y.question_answer_input",
     "conversation.restore_failed",
@@ -667,6 +685,8 @@ pub struct MemoryView {
 
 #[derive(Serialize)]
 pub struct ToolView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<Uuid>,
     pub call_id: String,
     pub name: String,
     pub outcome: String,
@@ -678,6 +698,8 @@ pub struct ToolView {
 
 #[derive(Serialize)]
 pub struct MessageView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<Uuid>,
     pub message_id: i64,
     pub role: String,
     pub text: String,
@@ -739,6 +761,7 @@ pub struct QuestionAnswerView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct QuestionView {
+    pub origin_message_id: Option<i64>,
     pub question_id: String,
     pub project_id: Option<String>,
     pub session_id: String,
@@ -760,6 +783,7 @@ pub struct QuestionView {
 
 fn question_view(question: UserQuestion) -> QuestionView {
     QuestionView {
+        origin_message_id: question.origin_message_id,
         question_id: Uuid::from(question.question_id).to_string(),
         project_id: question.project_id.map(|id| Uuid::from(id).to_string()),
         session_id: Uuid::from(question.conversation_id).to_string(),
@@ -789,6 +813,41 @@ fn question_view(question: UserQuestion) -> QuestionView {
         expires_at: question.expires_at.map(|time| time.to_rfc3339()),
         consumed_at: question.consumed_at.map(|time| time.to_rfc3339()),
     }
+}
+
+#[derive(Serialize)]
+pub struct QuestionBatchView {
+    batch_id: QuestionBatchId,
+    origin_message_id: Option<i64>,
+    blocking: bool,
+    questions: Vec<BatchQuestion>,
+    status: BatchStatus,
+    revision: u32,
+    answers: BatchAnswers,
+    created_at: String,
+}
+
+impl From<QuestionBatch> for QuestionBatchView {
+    fn from(batch: QuestionBatch) -> Self {
+        Self {
+            batch_id: batch.batch_id,
+            origin_message_id: batch.origin_message_id,
+            blocking: batch.blocking,
+            questions: batch.questions,
+            status: batch.status,
+            revision: batch.revision,
+            answers: batch.answers,
+            created_at: batch.created_at.to_rfc3339(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionBatchInput {
+    batch_id: QuestionBatchId,
+    revision: u32,
+    answers: BatchAnswers,
 }
 
 fn parse_question_id(state: &AppState, question_id: &str) -> Result<QuestionId, UiError> {
@@ -1479,7 +1538,11 @@ async fn run_input(
             message: state.translator.translate("error.setup_required", &[]),
         });
     }
-    let request_id = Uuid::now_v7();
+    // 批次 ID 由宿主生成，重发同一批次时复用同一个接纳请求 ID。
+    let request_id = match &input {
+        TurnInput::QuestionBatchReply { batch_id, .. } => Uuid::from(*batch_id),
+        _ => Uuid::now_v7(),
+    };
     let cancellation = Cancellation::new();
     {
         let mut active = state
@@ -1599,6 +1662,59 @@ pub async fn questions(
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(questions.into_iter().map(question_view).collect())
+}
+
+#[tauri::command]
+pub async fn question_batches(
+    state: State<'_, AppState>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<Vec<QuestionBatchView>, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let batches = state
+        .host()
+        .question_batches(&target.scope)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(batches.into_iter().map(QuestionBatchView::from).collect())
+}
+
+#[tauri::command]
+pub async fn save_question_batch(
+    state: State<'_, AppState>,
+    input: QuestionBatchInput,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<QuestionBatchView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    state
+        .host()
+        .save_question_batch(&target.scope, input.batch_id, input.revision, input.answers)
+        .await
+        .map(QuestionBatchView::from)
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub async fn submit_question_batch(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    input: QuestionBatchInput,
+    session_id: Option<String>,
+    project_id: Option<String>,
+) -> Result<TurnView, UiError> {
+    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    run_input(
+        state,
+        window,
+        TurnInput::QuestionBatchReply {
+            batch_id: input.batch_id,
+            revision: input.revision,
+            answers: input.answers,
+        },
+        target,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2572,31 +2688,53 @@ fn context_checkpoint_view(checkpoint: CompactionCheckpoint) -> ContextCheckpoin
 }
 
 fn message_view(message: &ConversationMessage, translator: &Translator) -> MessageView {
+    let user_view = |interaction_id, text| MessageView {
+        message_id: message.message_id,
+        interaction_id,
+        role: "user".to_owned(),
+        text,
+        tool_calls: Vec::new(),
+        blocks: Vec::new(),
+        created_at: message.created_at.to_rfc3339(),
+    };
+    let skipped = || translator.translate("ui.question.status.declined", &[]);
+    let format_answer = |labels: &[String], custom: Option<&str>| {
+        labels
+            .iter()
+            .map(String::as_str)
+            .chain(custom)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
     match &message.body {
-        MessageBody::User(_) | MessageBody::QuestionReply(_) => MessageView {
-            message_id: message.message_id,
-            role: "user".to_owned(),
-            text: match &message.body {
-                MessageBody::User(text) => text.clone(),
-                MessageBody::QuestionReply(reply) => match &reply.outcome {
-                    QuestionReplyOutcome::Answered {
-                        answer,
-                        option_label,
-                    } => [option_label.as_deref(), answer.text.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                    QuestionReplyOutcome::Skipped => {
-                        translator.translate("ui.question.status.declined", &[])
-                    }
-                },
-                MessageBody::Assistant { .. } => unreachable!(),
-            },
-            tool_calls: Vec::new(),
-            blocks: Vec::new(),
-            created_at: message.created_at.to_rfc3339(),
-        },
+        MessageBody::User(text) => user_view(None, text.clone()),
+        MessageBody::QuestionReply(reply) => {
+            let text = match &reply.outcome {
+                QuestionReplyOutcome::Answered {
+                    answer,
+                    option_label,
+                } => format_answer(option_label.as_slice(), answer.text.as_deref()),
+                QuestionReplyOutcome::Skipped => skipped(),
+            };
+            user_view(Some(reply.question_id.into()), text)
+        }
+        MessageBody::QuestionBatchReply(reply) => {
+            let text = reply
+                .items
+                .iter()
+                .map(|item| {
+                    let answer = match &item.answer {
+                        BatchAnswer::Answered { custom, .. } => {
+                            format_answer(&item.option_labels, custom.as_deref())
+                        }
+                        BatchAnswer::Skipped => skipped(),
+                    };
+                    format!("{} — {answer}", item.prompt)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            user_view(Some(reply.batch_id.into()), text)
+        }
         MessageBody::Assistant {
             text,
             tool_calls,
@@ -2609,6 +2747,7 @@ fn message_view(message: &ConversationMessage, translator: &Translator) -> Messa
             };
             MessageView {
                 message_id: message.message_id,
+                interaction_id: None,
                 role: "assistant".to_owned(),
                 text: text.clone().unwrap_or_default(),
                 tool_calls: tool_calls
@@ -2641,7 +2780,16 @@ fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
         }
         ToolOutcome::Error { code } => ("error", Some(code.clone())),
     };
+    let interaction_id = match &record.outcome {
+        ToolOutcome::Result { value } if record.name == "ask_question" => value
+            .get("batch_id")
+            .or_else(|| value.get("question_id"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok()),
+        _ => None,
+    };
     ToolView {
+        interaction_id,
         call_id: record.call_id.clone(),
         name: record.name.clone(),
         outcome: outcome.to_owned(),
@@ -2791,6 +2939,13 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         HostError::Question(QuestionStoreError::InvalidInput) => {
             ("invalid_input", "error.invalid_input")
         }
+        HostError::Question(QuestionStoreError::Conflict) => {
+            ("question_conflict", "error.question_conflict")
+        }
+        HostError::Question(QuestionStoreError::MissingRequired) => (
+            "question_missing_required",
+            "error.question_missing_required",
+        ),
         HostError::Question(QuestionStoreError::Unavailable) => {
             ("storage_unavailable", "error.storage_unavailable")
         }

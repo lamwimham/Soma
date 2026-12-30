@@ -13,6 +13,28 @@ function check(name, fn) {
   console.log(`ok ${passed} - ${name}`);
 }
 
+check('anchors question cards to their tool step and keeps the resumed turn without a duplicate bubble', () => {
+  const card = { batch_id: 'batch', status: 'submitted', origin_message_id: 1 };
+  const messages = [
+    { message_id: 1, role: 'user', text: 'Plan a trip' },
+    { message_id: 2, role: 'assistant', tool_calls: [
+      { call_id: 'ask', name: 'ask_question', outcome: 'result', interaction_id: 'batch' },
+    ] },
+    { message_id: 3, role: 'assistant', text: 'Please fill in the details.' },
+    { message_id: 4, role: 'user', text: 'Kyoto', interaction_id: 'batch' },
+    { message_id: 5, role: 'assistant', text: 'Here is your itinerary.' },
+  ];
+  const turns = projectConversation(messages, { questions: [card] });
+  assert.deepEqual(turns[0].steps[0].questions, [card]);
+  assert.equal(turns[1].id, 'turn-4');
+  assert.equal(turns[1].user, null);
+  assert.equal(turns[1].finalAnswer.text, 'Here is your itinerary.');
+  assert.equal(projectConversation(messages)[1].user.text, 'Kyoto');
+
+  const legacy = { question_id: 'legacy', status: 'answered', origin_message_id: 1 };
+  assert.deepEqual(projectConversation(messages, { questions: [legacy] })[0].questions, [legacy]);
+});
+
 check('projects legacy history into turns, steps, process items, and a visible final answer', () => {
   const messages = [
     { message_id: 1, role: 'user', text: 'first', created_at: '2026-12-28T09:00:00.000Z' },

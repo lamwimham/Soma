@@ -88,6 +88,7 @@ function projectTool(tool) {
     state: resolveToolState(tool),
     summary: typeof tool.summary === 'string' ? tool.summary : '',
     body: typeof tool.body === 'string' ? tool.body : null,
+    interactionId: tool.interaction_id || null,
     durationMs: readDurationMs(tool),
     path: toolPath(tool, name),
   };
@@ -301,5 +302,45 @@ export function projectConversation(messages, options = {}) {
     }
     current.steps.push(step);
   });
-  return shells.map((shell) => finalizeTurn(shell, meta));
+  const turns = shells.map((shell) => finalizeTurn(shell, meta));
+  const questions = options.questions || [];
+  const byId = new Map(questions.map((question) => [question.batch_id || question.question_id, question]));
+  const placed = new Set();
+  const byInput = new Map();
+  for (const turn of turns) {
+    if (turn.user) byInput.set(turn.user.messageId, turn);
+    for (const step of turn.steps) {
+      for (const block of step.blocks) {
+        const id = block.tool?.interactionId;
+        if (!byId.has(id) || placed.has(id)) continue;
+        (step.questions ??= []).push(byId.get(id));
+        placed.add(id);
+      }
+    }
+  }
+  for (const [id, question] of byId) {
+    if (placed.has(id)) continue;
+    const origin = byInput.get(question.origin_message_id);
+    if (origin) {
+      (origin.questions ??= []).push(question);
+    } else if (!question.origin_message_id || ['open', 'pending'].includes(question.status)) {
+      // 旧记录或超出当前历史页的待答问题仍可在对话中访问。
+      const fallback = {
+        id: `question-${id}`, user: null, steps: [], processItems: [],
+        status: 'completed', questions: [question], startedAt: question.created_at || '',
+      };
+      const created = Date.parse(fallback.startedAt);
+      const next = turns.findIndex((turn) => Date.parse(turn.startedAt) > created);
+      turns.splice(next < 0 ? turns.length : next, 0, fallback);
+    } else {
+      continue;
+    }
+    placed.add(id);
+  }
+  const replies = new Map(list.filter((message) => message?.role === 'user' && message.interaction_id)
+    .map((message) => [message.message_id, message.interaction_id]));
+  for (const turn of turns) {
+    if (turn.user && placed.has(replies.get(turn.user.messageId))) turn.user = null;
+  }
+  return turns;
 }

@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use uuid::Uuid;
 
-use super::SqliteAgentStore;
+use super::{question_batch, SqliteAgentStore};
 
 const PROJECT_COLUMNS: &str =
     "agent_did, project_id, name, aliases, summary, workspace_root, status, created_at, updated_at";
@@ -54,6 +54,10 @@ impl ProjectStore for SqliteAgentStore {
         self.run(unavailable, move |connection| {
             write(connection, |tx| {
                 update_project_row(tx, &project)?;
+                if project.status == ProjectStatus::Archived {
+                    question_batch::cancel_for_project(tx, &project.agent_did, project.project_id)
+                        .map_err(|_| unavailable())?;
+                }
                 Ok(project)
             })
         })
@@ -84,6 +88,8 @@ impl ProjectStore for SqliteAgentStore {
                 if deleted == 0 {
                     return Err(ProjectStoreError::NotFound);
                 }
+                question_batch::cancel_for_project(tx, &agent_did, project_id)
+                    .map_err(|_| unavailable())?;
                 Ok(())
             })
         })
@@ -121,6 +127,13 @@ impl ProjectStore for SqliteAgentStore {
                         project_id.map(|id| Uuid::from(id).to_string()),
                         role.as_str(),
                     ],
+                )
+                .map_err(|_| unavailable())?;
+                question_batch::cancel_for_changed_assignment(
+                    tx,
+                    &scope,
+                    project_id,
+                    role == SessionRole::Lead,
                 )
                 .map_err(|_| unavailable())?;
                 Ok(())
