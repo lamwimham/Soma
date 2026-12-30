@@ -63,6 +63,8 @@ pub struct AgentLoopConfig {
     pub max_compactions_per_turn: u32,
     /// 当前桌面权限模式；每轮组装模型上下文时读取实时值并写入系统提示。
     pub permission_mode: PermissionModeHandle,
+    /// 是否在模型中注入当前时间与已确认的稳定画像记忆；桌面宿主开启，默认关闭以保持测试确定性。
+    pub memory_context_enabled: bool,
 }
 
 impl Default for AgentLoopConfig {
@@ -88,6 +90,7 @@ impl Default for AgentLoopConfig {
             max_summary_bytes: 16 * 1024,
             max_compactions_per_turn: 2,
             permission_mode: PermissionModeHandle::default(),
+            memory_context_enabled: false,
         }
     }
 }
@@ -885,7 +888,7 @@ impl<'a> AgentLoop<'a> {
         execution: &Execution,
         tools_disabled: bool,
     ) -> Result<ContextPlan, AgentLoopError> {
-        let context = ContextManager::new(
+        let mut context = ContextManager::new(
             self.store,
             self.skills,
             &self.tools,
@@ -893,6 +896,9 @@ impl<'a> AgentLoop<'a> {
             facts.instructions,
             self.config.permission_mode.get(),
         );
+        if self.config.memory_context_enabled {
+            context = context.with_memory_context(self.memory, &facts.scope.agent_did, facts.now);
+        }
         context
             .plan(facts.scope, execution.input_message_id, tools_disabled)
             .await
@@ -1199,7 +1205,10 @@ impl<'a> AgentLoop<'a> {
                         }
                     }
                 }
-                Invocation::MemorySearch { .. } | Invocation::External { .. } => None,
+                Invocation::MemorySearch { .. }
+                | Invocation::MemoryPropose { .. }
+                | Invocation::MemoryWrite { .. }
+                | Invocation::External { .. } => None,
             };
 
             if let Err(error) = self
@@ -1237,6 +1246,7 @@ impl<'a> AgentLoop<'a> {
                 scope: facts.scope,
                 task_id: execution.task_id,
                 max_skill_bytes: self.config.max_skill_bytes,
+                now,
             };
             let effect = tool.effect();
             let attempt = ToolAttempt {

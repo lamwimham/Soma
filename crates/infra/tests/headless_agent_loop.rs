@@ -20,7 +20,8 @@ use agent_core::conversation::{
 };
 use agent_core::identity::{AgentDid, DeviceId, ExecutionId};
 use agent_core::memory::{
-    MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryStore, MemoryStoreError,
+    MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryStatus, MemoryStore,
+    MemoryStoreError,
 };
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
@@ -574,6 +575,15 @@ impl MemoryStore for TestMemory {
             SearchBehavior::Cancel(cancellation) => cancellation.cancel(),
         }
         self.store.search(agent_did, query).await
+    }
+
+    async fn list(
+        &self,
+        agent_did: &AgentDid,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        self.store.list(agent_did, status, limit).await
     }
 
     async fn delete(

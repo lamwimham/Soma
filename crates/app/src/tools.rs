@@ -7,17 +7,21 @@ use std::sync::Arc;
 
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::{AgentDid, TaskId};
-use agent_core::memory::{MemoryMatch, MemoryQuery, MemoryStore};
+use agent_core::memory::{MemoryItem, MemoryKind, MemoryMatch, MemoryQuery, MemoryStore};
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 use crate::agent::AgentLoopConfig;
+use crate::memory::MemoryService;
 use crate::skill::{SkillLoadError, SkillSource};
 
 pub(crate) const MEMORY_SEARCH: &str = "memory_search";
+pub(crate) const MEMORY_PROPOSE: &str = "memory_propose";
+pub(crate) const MEMORY_WRITE: &str = "memory_write";
 pub(crate) const LOAD_SKILL: &str = "load_skill";
 
 pub const UNKNOWN_TOOL: &str = "unknown_tool";
@@ -55,10 +59,13 @@ pub const SKILL_INVALID: &str = "skill_invalid";
 
 const MAX_QUERY_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;
+const MAX_MEMORY_CONTENT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinTool {
     MemorySearch,
+    MemoryPropose,
+    MemoryWrite,
     LoadSkill,
 }
 
@@ -88,6 +95,14 @@ pub enum Invocation {
     MemorySearch {
         query: String,
         limit: usize,
+    },
+    MemoryPropose {
+        kind: MemoryKind,
+        content: String,
+    },
+    MemoryWrite {
+        kind: MemoryKind,
+        content: String,
     },
     LoadSkill {
         id: SkillId,
@@ -200,11 +215,13 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
-    /// 内置目录：先 `memory_search`，后 `load_skill`。
+    /// 内置目录：先记忆检索、候选与写入，后 `load_skill`。
     pub fn builtin(config: &AgentLoopConfig) -> Self {
         let mut registry = Self {
             entries: Vec::new(),
         };
+        let memory_write_action =
+            ActionId::try_from("memory.write".to_owned()).expect("stable action id");
         registry
             .register(
                 memory_definition(config),
@@ -216,6 +233,28 @@ impl ToolRegistry {
                 }),
             )
             .expect("built-in memory_search is valid");
+        registry
+            .register(
+                memory_propose_definition(),
+                memory_write_action.clone(),
+                "memory/entries".to_owned(),
+                ToolEffect::SideEffecting,
+                Arc::new(BuiltinExecutor {
+                    tool: BuiltinTool::MemoryPropose,
+                }),
+            )
+            .expect("built-in memory_propose is valid");
+        registry
+            .register(
+                memory_write_definition(),
+                memory_write_action,
+                "memory/entries".to_owned(),
+                ToolEffect::SideEffecting,
+                Arc::new(BuiltinExecutor {
+                    tool: BuiltinTool::MemoryWrite,
+                }),
+            )
+            .expect("built-in memory_write is valid");
         registry
             .register(
                 load_skill_definition(),
@@ -332,6 +371,55 @@ pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition
     }
 }
 
+pub(crate) fn memory_propose_definition() -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: MEMORY_PROPOSE.to_owned(),
+        description: "Propose a long-term memory inferred from the conversation. It stays pending \
+            until the user confirms it; never store credentials or secrets."
+            .to_owned(),
+        input_schema: memory_entry_schema(),
+    }
+}
+
+pub(crate) fn memory_write_definition() -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: MEMORY_WRITE.to_owned(),
+        description:
+            "Save a long-term memory immediately. Call only when the user explicitly asks \
+            you to remember something or confirms a fact; never store credentials or secrets."
+                .to_owned(),
+        input_schema: memory_entry_schema(),
+    }
+}
+
+fn memory_entry_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["content"],
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": [
+                    "fact",
+                    "preference",
+                    "knowledge",
+                    "profile",
+                    "constraint",
+                    "relationship",
+                    "past_trip_insight",
+                    "note",
+                ],
+            },
+            "content": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": MAX_MEMORY_CONTENT_BYTES,
+            },
+        },
+    })
+}
+
 pub(crate) fn load_skill_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: LOAD_SKILL.to_owned(),
@@ -380,6 +468,14 @@ pub(crate) fn parse_arguments(
                 limit,
             })
         }
+        BuiltinTool::MemoryPropose => {
+            let (kind, content) = parse_memory_entry_arguments(arguments)?;
+            Ok(Invocation::MemoryPropose { kind, content })
+        }
+        BuiltinTool::MemoryWrite => {
+            let (kind, content) = parse_memory_entry_arguments(arguments)?;
+            Ok(Invocation::MemoryWrite { kind, content })
+        }
         BuiltinTool::LoadSkill => {
             reject_unknown_keys(object, &["id", "scope"])?;
             let id = object
@@ -404,6 +500,25 @@ pub(crate) fn parse_arguments(
     }
 }
 
+fn parse_memory_entry_arguments(arguments: &Value) -> Result<(MemoryKind, String), &'static str> {
+    let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
+    reject_unknown_keys(object, &["kind", "content"])?;
+    let content = object
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or(INVALID_ARGUMENTS)?;
+    if content.is_empty() || content.len() > MAX_MEMORY_CONTENT_BYTES {
+        return Err(INVALID_ARGUMENTS);
+    }
+    let kind = match object.get("kind") {
+        None => MemoryKind::Fact,
+        Some(Value::String(value)) => MemoryKind::parse(value).ok_or(INVALID_ARGUMENTS)?,
+        Some(_) => return Err(INVALID_ARGUMENTS),
+    };
+    Ok((kind, content.to_owned()))
+}
+
 fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), &'static str> {
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         Err(INVALID_ARGUMENTS)
@@ -420,6 +535,7 @@ pub struct ToolContext<'a> {
     pub scope: &'a ConversationScope,
     pub task_id: TaskId,
     pub max_skill_bytes: usize,
+    pub now: DateTime<Utc>,
 }
 
 pub(crate) async fn execute(
@@ -430,12 +546,46 @@ pub(crate) async fn execute(
     match invocation {
         Invocation::MemorySearch { query, limit } => {
             let query = match MemoryQuery::new(query.clone(), *limit) {
-                Ok(query) => query,
+                Ok(query) => query.at(context.now),
                 Err(_) => return error(TOOL_FAILED),
             };
             match context.memory.search(context.agent_did, &query).await {
                 Ok(matches) => ToolOutcome::Result {
                     value: memory_search_value(&matches),
+                },
+                Err(_) => error(TOOL_FAILED),
+            }
+        }
+        Invocation::MemoryPropose { kind, content } => {
+            match MemoryService::new(context.memory)
+                .propose(
+                    context.agent_did.clone(),
+                    *kind,
+                    content.clone(),
+                    Some("tool:memory_propose".to_owned()),
+                    context.now,
+                )
+                .await
+            {
+                Ok(item) => ToolOutcome::Result {
+                    value: memory_entry_value(&item),
+                },
+                Err(_) => error(TOOL_FAILED),
+            }
+        }
+        Invocation::MemoryWrite { kind, content } => {
+            match MemoryService::new(context.memory)
+                .write(
+                    context.agent_did.clone(),
+                    *kind,
+                    content.clone(),
+                    Some("tool:memory_write".to_owned()),
+                    context.now,
+                )
+                .await
+            {
+                Ok(item) => ToolOutcome::Result {
+                    value: memory_entry_value(&item),
                 },
                 Err(_) => error(TOOL_FAILED),
             }
@@ -494,11 +644,28 @@ pub(crate) fn memory_search_value(matches: &[MemoryMatch]) -> Value {
                 "content": matched.item.content,
                 "provenance": matched.item.provenance,
                 "source_ref": matched.item.source_ref,
+                "scope_kind": matched.item.scope_kind,
+                "scope_id": matched.item.scope_id,
+                "status": matched.item.status,
+                "confidence": matched.item.confidence,
+                "pinned": matched.item.pinned,
+                "valid_to": matched.item.valid_to,
                 "updated_at": matched.item.updated_at,
             })
         })
         .collect::<Vec<_>>();
     json!({ "matches": matches })
+}
+
+pub(crate) fn memory_entry_value(item: &MemoryItem) -> Value {
+    json!({
+        "memory_id": item.memory_id,
+        "kind": item.kind,
+        "content": item.content,
+        "status": item.status,
+        "provenance": item.provenance,
+        "updated_at": item.updated_at,
+    })
 }
 
 pub(crate) fn loaded_skill_value(metadata: &SkillMetadata, content: &str) -> Value {
@@ -561,6 +728,53 @@ mod tests {
     }
 
     #[test]
+    fn validates_memory_write_and_propose_arguments() {
+        let config = config();
+        assert_eq!(
+            parse_arguments(
+                BuiltinTool::MemoryPropose,
+                &json!({"content": "  Prefers trains  "}),
+                &config
+            ),
+            Ok(Invocation::MemoryPropose {
+                kind: MemoryKind::Fact,
+                content: "Prefers trains".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_arguments(
+                BuiltinTool::MemoryWrite,
+                &json!({"kind": "preference", "content": "Prefers aisle seats"}),
+                &config
+            ),
+            Ok(Invocation::MemoryWrite {
+                kind: MemoryKind::Preference,
+                content: "Prefers aisle seats".to_owned(),
+            })
+        );
+        for invalid in [
+            json!({}),
+            json!({"content": ""}),
+            json!({"content": "  "}),
+            json!({"content": "a".repeat(MAX_MEMORY_CONTENT_BYTES + 1)}),
+            json!({"content": "ok", "kind": "secret"}),
+            json!({"content": "ok", "kind": 1}),
+            json!({"content": "ok", "extra": true}),
+        ] {
+            assert_eq!(
+                parse_arguments(BuiltinTool::MemoryWrite, &invalid, &config),
+                Err(INVALID_ARGUMENTS),
+                "{invalid}"
+            );
+            assert_eq!(
+                parse_arguments(BuiltinTool::MemoryPropose, &invalid, &config),
+                Err(INVALID_ARGUMENTS),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn validates_load_skill_arguments_against_the_schema() {
         let config = config();
         let tool = BuiltinTool::LoadSkill;
@@ -596,6 +810,8 @@ mod tests {
         }
         let registry = ToolRegistry::builtin(&config);
         assert!(registry.find("memory_search").is_some());
+        assert!(registry.find("memory_propose").is_some());
+        assert!(registry.find("memory_write").is_some());
         assert!(registry.find("load_skill").is_some());
         assert!(registry.find("shell").is_none());
     }
@@ -607,20 +823,22 @@ mod tests {
             ..AgentLoopConfig::default()
         };
         let definitions = ToolRegistry::builtin(&config).definitions();
-        assert_eq!(definitions.len(), 2);
+        assert_eq!(definitions.len(), 4);
         assert_eq!(definitions[0].name, MEMORY_SEARCH);
-        assert_eq!(definitions[1].name, LOAD_SKILL);
+        assert_eq!(definitions[1].name, MEMORY_PROPOSE);
+        assert_eq!(definitions[2].name, MEMORY_WRITE);
+        assert_eq!(definitions[3].name, LOAD_SKILL);
         assert_eq!(
             definitions[0].input_schema["properties"]["limit"]["maximum"],
             json!(7)
         );
         assert_eq!(definitions[0].input_schema["required"], json!(["query"]));
         assert_eq!(
-            definitions[1].input_schema["properties"]["scope"]["enum"],
+            definitions[3].input_schema["properties"]["scope"]["enum"],
             json!(["user", "project"])
         );
         assert_eq!(
-            definitions[1].input_schema["additionalProperties"],
+            definitions[3].input_schema["additionalProperties"],
             json!(false)
         );
     }
@@ -648,12 +866,18 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                "confidence",
                 "content",
                 "kind",
                 "memory_id",
+                "pinned",
                 "provenance",
+                "scope_id",
+                "scope_kind",
                 "source_ref",
-                "updated_at"
+                "status",
+                "updated_at",
+                "valid_to"
             ]
         );
         assert_eq!(entry["content"], json!("Tea is preferred."));
@@ -789,7 +1013,16 @@ mod tests {
             .into_iter()
             .map(|definition| definition.name)
             .collect::<Vec<_>>();
-        assert_eq!(names, vec![MEMORY_SEARCH, LOAD_SKILL, "wasm/echo"]);
+        assert_eq!(
+            names,
+            vec![
+                MEMORY_SEARCH,
+                MEMORY_PROPOSE,
+                MEMORY_WRITE,
+                LOAD_SKILL,
+                "wasm/echo"
+            ]
+        );
 
         let tool = registry.find("wasm/echo").unwrap();
         assert_eq!(tool.definition().name, "wasm/echo");
@@ -799,7 +1032,7 @@ mod tests {
         assert!(registry.remove("wasm/echo"));
         assert!(!registry.remove("wasm/echo"));
         assert!(registry.find("wasm/echo").is_none());
-        assert_eq!(registry.definitions().len(), 2);
+        assert_eq!(registry.definitions().len(), 4);
     }
 
     #[test]

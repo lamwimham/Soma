@@ -1,10 +1,12 @@
 use agent_app::memory::MemoryService;
+use agent_app::memory::MemoryServiceError;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryStore,
-    MemoryStoreError,
+    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryStatus,
+    MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
+use chrono::TimeDelta;
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +19,11 @@ struct FakeStore {
 #[async_trait]
 impl MemoryStore for FakeStore {
     async fn upsert(&self, item: MemoryItem) -> Result<(), MemoryStoreError> {
-        self.items.lock().unwrap().push(item);
+        let mut items = self.items.lock().unwrap();
+        items.retain(|entry| {
+            !(entry.agent_did == item.agent_did && entry.memory_id == item.memory_id)
+        });
+        items.push(item);
         Ok(())
     }
 
@@ -47,13 +53,36 @@ impl MemoryStore for FakeStore {
             .lock()
             .unwrap()
             .iter()
-            .filter(|item| &item.agent_did == agent_did && item.content.contains(&query.text))
+            .filter(|item| {
+                &item.agent_did == agent_did
+                    && item.status == MemoryStatus::Active
+                    && item.content.contains(&query.text)
+            })
             .take(query.limit)
             .cloned()
             .map(|item| MemoryMatch {
                 item,
                 relevance: 1.0,
             })
+            .collect())
+    }
+
+    async fn list(
+        &self,
+        agent_did: &AgentDid,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        self.calls.lock().unwrap().push(agent_did.clone());
+        Ok(self
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|item| &item.agent_did == agent_did && item.status == status)
+            .rev()
+            .take(limit)
+            .cloned()
             .collect())
     }
 
@@ -111,4 +140,104 @@ async fn service_scopes_capture_search_inspect_and_delete_to_agent_did() {
     assert!(service.delete(&other, item.memory_id).await.is_err());
     service.delete(&owner, item.memory_id).await.unwrap();
     assert!(service.inspect(&owner, item.memory_id).await.is_err());
+}
+
+#[tokio::test]
+async fn proposes_confirms_supersedes_and_dismisses_with_agent_scope() {
+    let store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(store.as_ref());
+    let owner = did("did:web:owner.example");
+    let other = did("did:web:other.example");
+    let now = Utc::now();
+
+    let candidate = service
+        .propose(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers window seats".to_owned(),
+            Some("conversation:1".to_owned()),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(candidate.status, MemoryStatus::Candidate);
+    assert_eq!(candidate.provenance, MemoryProvenance::AgentInferred);
+    assert_eq!(
+        service
+            .search(&owner, MemoryQuery::new("window".to_owned(), 10).unwrap())
+            .await
+            .unwrap(),
+        Vec::<MemoryMatch>::new()
+    );
+    assert!(matches!(
+        service.confirm(&other, candidate.memory_id, now).await,
+        Err(MemoryServiceError::Store(MemoryStoreError::NotFound))
+    ));
+    let confirmed = service
+        .confirm(&owner, candidate.memory_id, now + TimeDelta::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(confirmed.status, MemoryStatus::Active);
+    assert_eq!(confirmed.provenance, MemoryProvenance::AgentConfirmed);
+    assert_eq!(confirmed.revision, 1);
+    assert!(matches!(
+        service.confirm(&owner, candidate.memory_id, now).await,
+        Err(MemoryServiceError::InvalidTransition)
+    ));
+
+    let mut replacement = service
+        .propose(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers aisle seats".to_owned(),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    replacement.supersedes_id = Some(candidate.memory_id);
+    store.upsert(replacement.clone()).await.unwrap();
+    service
+        .confirm(&owner, replacement.memory_id, now + TimeDelta::seconds(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .inspect(&owner, candidate.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Superseded
+    );
+
+    let dismissed = service
+        .propose(
+            owner.clone(),
+            MemoryKind::Note,
+            "Temporary thought".to_owned(),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .dismiss(&owner, dismissed.memory_id, now)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Archived
+    );
+    assert!(matches!(
+        service.dismiss(&owner, dismissed.memory_id, now).await,
+        Err(MemoryServiceError::InvalidTransition)
+    ));
+    assert!(matches!(
+        service
+            .list_candidates(&owner, MAX_MEMORY_QUERY_LIMIT + 1)
+            .await,
+        Err(MemoryServiceError::Query(
+            agent_core::memory::MemoryQueryError::InvalidLimit
+        ))
+    ));
 }

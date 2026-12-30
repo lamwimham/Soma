@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
+use agent_app::memory::MemoryServiceError;
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
     assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage, ConversationScope,
@@ -16,7 +17,9 @@ use agent_core::conversation::{
 };
 use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionBatchId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
-use agent_core::memory::{MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery};
+use agent_core::memory::{
+    MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryStoreError,
+};
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::project::{Project, ProjectStatus, ProjectStoreError};
 use agent_core::question::{
@@ -125,6 +128,8 @@ const UI_KEYS: &[&str] = &[
     "ui.question.batch.continue",
     "error.question_conflict",
     "error.question_missing_required",
+    "error.memory_not_found",
+    "error.memory_invalid_transition",
     "a11y.question_card",
     "a11y.question_answer_input",
     "conversation.restore_failed",
@@ -135,6 +140,8 @@ const UI_KEYS: &[&str] = &[
     "timeline.status.timed_out",
     "memory.saved",
     "memory.deleted",
+    "memory.confirmed",
+    "memory.dismissed",
     "memory.inspect_empty",
     "memory.scope",
     "skill.loaded",
@@ -152,11 +159,18 @@ const UI_KEYS: &[&str] = &[
     "ui.memory_empty",
     "ui.memory.need_query",
     "ui.memory.need_content",
+    "ui.memory.candidates_title",
+    "ui.memory.candidates_note",
+    "ui.memory.confirm",
+    "ui.memory.dismiss",
     "ui.memory.hide",
     "ui.memory.confirm_delete",
     "ui.memory.updated",
     "ui.memory.source",
     "ui.memory.id",
+    "ui.memory.status",
+    "ui.memory.confidence",
+    "ui.memory.valid_until",
     "ui.skill_empty",
     "ui.skills.title",
     "ui.skills.eyebrow",
@@ -293,6 +307,8 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool.list_scripts",
     "ui.conversation.tool.ask_question",
     "ui.conversation.tool.memory_search",
+    "ui.conversation.tool.memory_propose",
+    "ui.conversation.tool.memory_write",
     "ui.conversation.tool.load_skill",
     "ui.conversation.tool.workspace_read",
     "ui.conversation.tool.workspace_list",
@@ -673,6 +689,14 @@ pub struct MemoryView {
     pub kind: String,
     pub content: String,
     pub source_ref: Option<String>,
+    pub status: String,
+    pub scope_kind: String,
+    pub scope_id: Option<String>,
+    pub confidence: f64,
+    pub pinned: bool,
+    pub valid_from: Option<String>,
+    pub valid_to: Option<String>,
+    pub supersedes_id: Option<String>,
     pub updated_at: String,
 }
 
@@ -2175,6 +2199,48 @@ pub async fn memory_delete(state: State<'_, AppState>, memory_id: String) -> Res
 }
 
 #[tauri::command]
+pub async fn memory_candidates(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryView>, UiError> {
+    let limit = limit.unwrap_or(20).clamp(1, 100);
+    let items = state
+        .host()
+        .list_memory_candidates(limit)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(items.into_iter().map(memory_view).collect())
+}
+
+#[tauri::command]
+pub async fn memory_confirm(
+    state: State<'_, AppState>,
+    memory_id: String,
+) -> Result<MemoryView, UiError> {
+    let id = parse_memory_id(&state, &memory_id)?;
+    let item = state
+        .host()
+        .confirm_memory(id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(memory_view(item))
+}
+
+#[tauri::command]
+pub async fn memory_dismiss(
+    state: State<'_, AppState>,
+    memory_id: String,
+) -> Result<MemoryView, UiError> {
+    let id = parse_memory_id(&state, &memory_id)?;
+    let item = state
+        .host()
+        .dismiss_memory(id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(memory_view(item))
+}
+
+#[tauri::command]
 pub fn list_skills(state: State<'_, AppState>) -> Vec<SkillView> {
     skill_views(&state)
 }
@@ -2620,14 +2686,17 @@ fn mcp_server_id(state: &AppState, value: &str) -> Result<McpServerId, UiError> 
 fn memory_view(item: MemoryItem) -> MemoryView {
     MemoryView {
         memory_id: Uuid::from(item.memory_id).to_string(),
-        kind: match item.kind {
-            MemoryKind::Fact => "fact",
-            MemoryKind::Preference => "preference",
-            MemoryKind::Knowledge => "knowledge",
-        }
-        .to_owned(),
+        kind: item.kind.as_str().to_owned(),
         content: item.content,
         source_ref: item.source_ref,
+        status: item.status.as_str().to_owned(),
+        scope_kind: item.scope_kind.as_str().to_owned(),
+        scope_id: item.scope_id,
+        confidence: item.confidence,
+        pinned: item.pinned,
+        valid_from: item.valid_from.map(|value| value.to_rfc3339()),
+        valid_to: item.valid_to.map(|value| value.to_rfc3339()),
+        supersedes_id: item.supersedes_id.map(|id| Uuid::from(id).to_string()),
         updated_at: item.updated_at.to_rfc3339(),
     }
 }
@@ -2848,6 +2917,8 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .map_or(0, Vec::len);
                 translator.translate("tool.memory_matches", &[("count", &count.to_string())])
             }
+            "memory_propose" => translator.translate("tool.memory_proposed", &[]),
+            "memory_write" => translator.translate("tool.memory_written", &[]),
             "load_skill" => {
                 let id = value
                     .get("id")
@@ -3044,6 +3115,15 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         HostError::Project(ProjectStoreError::Unavailable) => {
             ("project_unavailable", "error.project_unavailable")
         }
+        HostError::Memory(MemoryServiceError::Store(MemoryStoreError::NotFound)) => {
+            ("memory_not_found", "error.memory_not_found")
+        }
+        HostError::Memory(
+            MemoryServiceError::InvalidTransition | MemoryServiceError::InvalidSupersession,
+        ) => (
+            "memory_invalid_transition",
+            "error.memory_invalid_transition",
+        ),
         _ => ("generic", "error.generic"),
     };
     UiError {
@@ -3056,6 +3136,7 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
 mod tests {
     use super::*;
     use agent_app::catalog::{CatalogError, Translator};
+    use agent_app::memory::MemoryServiceError;
 
     fn result(value: serde_json::Value) -> ToolOutcome {
         ToolOutcome::Result { value }

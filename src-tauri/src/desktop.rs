@@ -570,6 +570,7 @@ fn build_runtime(
         reserved_output_tokens: assembly
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+        memory_context_enabled: true,
         ..Default::default()
     };
     let config = HostConfig {

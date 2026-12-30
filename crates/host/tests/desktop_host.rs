@@ -15,7 +15,7 @@ use agent_core::credentials::{
     CredentialResponse, CredentialScope,
 };
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
-use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery};
+use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery, MemoryStatus};
 use agent_core::model::ModelToolDefinition;
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
@@ -55,9 +55,10 @@ use uuid::Uuid;
 
 const POLICY: &str = r#"{
   "schema_version": 1,
-  "revision": 10,
+  "revision": 11,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
+    {"action_id": "memory.write", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.list", "max_data_scope": "agent_private"},
@@ -485,6 +486,175 @@ async fn memory_search_is_agent_scoped_and_survives_restart() {
     reopened.delete_memory(item.memory_id).await.unwrap();
     assert!(reopened
         .search_memory(MemoryQuery::new("tea".to_owned(), 5).unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn model_memory_propose_stays_candidate_until_confirmed_and_profile_injects_after_confirm() {
+    let directory = TempDirectory::new("memory-lifecycle");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-1".to_owned(),
+            name: "memory_propose".to_owned(),
+            arguments: json!({"kind": "preference", "content": "Prefers window seats"}),
+        })),
+        Ok(text_response("Noted for later.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.memory_context_enabled = true;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("I always pick window seats, remember that?".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Noted for later."));
+
+    let candidates = host.list_memory_candidates(10).await.unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].status, MemoryStatus::Candidate);
+    assert_eq!(candidates[0].content, "Prefers window seats");
+    assert!(host
+        .search_memory(MemoryQuery::new("window".to_owned(), 5).unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+    // 未确认前不进入模型上下文。
+    assert!(!provider.requests()[0]
+        .messages
+        .iter()
+        .any(|message| message.text.contains("Prefers window seats")
+            && message.text.contains("<memory-profile>")));
+
+    let confirmed = host.confirm_memory(candidates[0].memory_id).await.unwrap();
+    assert_eq!(confirmed.status, MemoryStatus::Active);
+    assert!(host.list_memory_candidates(10).await.unwrap().is_empty());
+
+    let provider = ScriptedProvider::scripted(vec![Ok(text_response("I remember."))]);
+    let host = open_host(
+        {
+            let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+            config.loop_config.memory_context_enabled = true;
+            config
+        },
+        Arc::clone(&provider),
+        &clock,
+    );
+    run_turn(
+        &host,
+        TurnInput::UserMessage("Where should I sit?".to_owned()),
+    )
+    .await
+    .unwrap();
+    let request = &provider.requests()[0];
+    assert!(request.messages.iter().any(|message| {
+        message.role == ModelRole::User
+            && message.text.contains("<runtime-context>")
+            && message.text.contains("<current-time>")
+            && message.text.contains("<memory-profile>")
+            && message.text.contains("Prefers window seats")
+    }));
+    assert!(!request.messages[0].text.contains("Prefers window seats"));
+}
+
+#[tokio::test]
+async fn model_memory_write_and_dismiss_lifecycle_are_policy_gated() {
+    let directory = TempDirectory::new("memory-write");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-write".to_owned(),
+            name: "memory_write".to_owned(),
+            arguments: json!({"kind": "constraint", "content": "Needs vegetarian meals"}),
+        })),
+        Ok(text_response("Saved.")),
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-propose".to_owned(),
+            name: "memory_propose".to_owned(),
+            arguments: json!({"content": "May prefer trains"}),
+        })),
+        Ok(text_response("Suggested.")),
+    ]);
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        Arc::clone(&provider),
+        &clock,
+    );
+    run_turn(
+        &host,
+        TurnInput::UserMessage("Remember that I need vegetarian meals.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let matches = host
+        .search_memory(MemoryQuery::new("vegetarian".to_owned(), 5).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].item.status, MemoryStatus::Active);
+    assert_eq!(matches[0].item.provenance, MemoryProvenance::AgentConfirmed);
+
+    run_turn(
+        &host,
+        TurnInput::UserMessage("Maybe I like trains.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let candidates = host.list_memory_candidates(10).await.unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].status, MemoryStatus::Candidate);
+    let dismissed = host.dismiss_memory(candidates[0].memory_id).await.unwrap();
+    assert_eq!(dismissed.status, MemoryStatus::Archived);
+    assert!(host.list_memory_candidates(10).await.unwrap().is_empty());
+    assert!(matches!(
+        host.confirm_memory(dismissed.memory_id).await,
+        Err(HostError::Memory(
+            agent_app::memory::MemoryServiceError::InvalidTransition
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn memory_write_without_a_policy_rule_is_denied_before_storage() {
+    let directory = TempDirectory::new("memory-write-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-denied".to_owned(),
+            name: "memory_write".to_owned(),
+            arguments: json!({"content": "Should not be stored"}),
+        })),
+        Ok(text_response("Denied.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(POLICY.replace(
+        "    {\"action_id\": \"memory.write\", \"max_data_scope\": \"agent_private\"},\n",
+        "",
+    ));
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Remember that.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call-denied")
+        .expect("memory_write record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "permission_denied".to_owned()
+        }
+    );
+    assert!(host
+        .search_memory(MemoryQuery::new("stored".to_owned(), 5).unwrap())
         .await
         .unwrap()
         .is_empty());

@@ -6,9 +6,10 @@ use agent_core::conversation::{
     ConversationStoreError as StoreError, Execution, ExecutionState, ExecutionStop, MessageBody,
     ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
+use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryId, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError, MemoryStore,
-    MemoryStoreError,
+    MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError,
+    MemoryStatus, MemoryStore, MemoryStoreError,
 };
 use agent_infra::local::SqliteAgentStore;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -397,7 +398,8 @@ async fn confirmed_memory_reopens_searches_in_stable_order_and_deletes_in_scope(
                 &scope.agent_did,
                 &MemoryQuery {
                     text: "tea".into(),
-                    limit: 0
+                    limit: 0,
+                    as_of: None
                 }
             )
             .await,
@@ -504,13 +506,13 @@ fn rejects_foreign_future_corrupt_and_unavailable_databases() {
     let future = db.0.join("future.db");
     drop(SqliteAgentStore::open(&future).unwrap());
     let connection = Connection::open(&future).unwrap();
-    connection.pragma_update(None, "user_version", 9).unwrap();
+    connection.pragma_update(None, "user_version", 10).unwrap();
     unavailable(&future);
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        9
+        10
     );
 }
 
@@ -663,7 +665,7 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     let blocks_column: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('conversation_messages') WHERE name = 'blocks'",
@@ -679,4 +681,190 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
         )
         .unwrap();
     assert_eq!((blocks_column, duration_column), (1, 1));
+}
+
+#[tokio::test]
+async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_at_query_time() {
+    let db = Database::new();
+    let store = db.open();
+    let agent: AgentDid = "did:example:agent".to_owned().try_into().unwrap();
+    let memory = MemoryService::new(&store);
+    let candidate = memory
+        .propose(
+            agent.clone(),
+            MemoryKind::Preference,
+            "Prefers aisle seats near the window".to_owned(),
+            Some("conversation:1".to_owned()),
+            now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .search(
+                &agent,
+                &MemoryQuery::new("window".into(), 5).unwrap().at(now())
+            )
+            .await
+            .unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        store
+            .list(&agent, MemoryStatus::Candidate, 5)
+            .await
+            .unwrap(),
+        vec![candidate.clone()]
+    );
+    assert!(matches!(
+        store.list(&agent, MemoryStatus::Active, 0).await,
+        Err(MemoryStoreError::InvalidQuery(
+            MemoryQueryError::InvalidLimit
+        ))
+    ));
+    // FTS 词项 AND 匹配：词序与正文不同也能命中。
+    let confirmed = memory
+        .confirm(&agent, candidate.memory_id, now() + TimeDelta::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .search(
+                &agent,
+                &MemoryQuery::new("window aisle".into(), 5)
+                    .unwrap()
+                    .at(now())
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|matched| matched.item)
+            .collect::<Vec<_>>(),
+        vec![confirmed.clone()]
+    );
+    assert!(store
+        .list(&agent, MemoryStatus::Candidate, 5)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let mut expiring = memory
+        .capture(
+            agent.clone(),
+            MemoryKind::Constraint,
+            "Trip flight departs Friday".into(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+    expiring.valid_from = Some(now());
+    expiring.valid_to = Some(now() + TimeDelta::days(1));
+    store.upsert(expiring.clone()).await.unwrap();
+    let query = MemoryQuery::new("flight".into(), 5).unwrap();
+    assert_eq!(
+        store
+            .search(&agent, &query.clone().at(now() + TimeDelta::hours(1)))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(store
+        .search(&agent, &query.at(now() + TimeDelta::days(2)))
+        .await
+        .unwrap()
+        .is_empty());
+
+    let mut replacement = memory
+        .propose(
+            agent.clone(),
+            MemoryKind::Preference,
+            "Prefers exit row seats".into(),
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+    replacement.supersedes_id = Some(confirmed.memory_id);
+    store.upsert(replacement.clone()).await.unwrap();
+    memory
+        .confirm(&agent, replacement.memory_id, now() + TimeDelta::seconds(2))
+        .await
+        .unwrap();
+    assert!(store
+        .search(
+            &agent,
+            &MemoryQuery::new("window".into(), 5).unwrap().at(now())
+        )
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        memory
+            .inspect(&agent, confirmed.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Superseded
+    );
+    // 特殊字符查询走字面回退，不会把 FTS 语法注入查询。
+    assert!(store
+        .search(
+            &agent,
+            &MemoryQuery::new("* OR \"window\"".into(), 5)
+                .unwrap()
+                .at(now())
+        )
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn schema_v9_migration_backfills_existing_memory_into_fts() {
+    let db = Database::new();
+    let agent: AgentDid = "did:example:agent".to_owned().try_into().unwrap();
+    {
+        let store = db.open();
+        let item = MemoryItem::new(
+            agent.clone(),
+            MemoryKind::Note,
+            "Harbor ferry schedule 绿茶".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now(),
+        )
+        .unwrap();
+        store.upsert(item).await.unwrap();
+    }
+    {
+        let connection = Connection::open(db.path()).unwrap();
+        connection
+            .execute_batch(
+                "DROP TRIGGER memory_items_fts_insert;
+                 DROP TRIGGER memory_items_fts_delete;
+                 DROP TRIGGER memory_items_fts_update;
+                 DROP TABLE memory_fts;
+                 PRAGMA user_version = 8;",
+            )
+            .unwrap();
+    }
+    let reopened = db.open();
+    for text in ["ferry", "绿茶"] {
+        let hits = reopened
+            .search(&agent, &MemoryQuery::new(text.into(), 5).unwrap().at(now()))
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1, "{text}");
+    }
+    let connection = Connection::open(db.path()).unwrap();
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+    let indexed: i64 = connection
+        .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(indexed, 1);
 }

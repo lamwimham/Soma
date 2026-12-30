@@ -1,8 +1,9 @@
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError, MAX_MEMORY_QUERY_LIMIT,
+    MemoryItem, MemoryItemError, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError,
+    MemoryScopeKind, MemoryStatus, MAX_MEMORY_QUERY_LIMIT,
 };
-use chrono::{TimeZone, Utc};
+use chrono::{TimeDelta, TimeZone, Utc};
 use serde_json::json;
 
 fn did(value: &str) -> AgentDid {
@@ -71,5 +72,85 @@ fn bounds_search_queries_before_the_adapter() {
     assert_eq!(
         serde_json::to_value(query).unwrap(),
         json!({"text":"facts","limit":10})
+    );
+}
+
+#[test]
+fn legacy_memory_json_defaults_to_active_global_memory() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap();
+    let item = MemoryItem::new(
+        did("did:web:agent.example"),
+        MemoryKind::Fact,
+        "Lives in Shanghai".to_owned(),
+        MemoryProvenance::UserAuthored,
+        None,
+        now,
+    )
+    .unwrap();
+    let mut legacy = serde_json::to_value(&item).unwrap();
+    let object = legacy.as_object_mut().unwrap();
+    for key in [
+        "scope_kind",
+        "scope_id",
+        "status",
+        "confidence",
+        "valid_from",
+        "valid_to",
+        "supersedes_id",
+        "pinned",
+        "origin_device_id",
+        "revision",
+    ] {
+        object.remove(key);
+    }
+    let decoded: MemoryItem = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.status, MemoryStatus::Active);
+    assert_eq!(decoded.scope_kind, MemoryScopeKind::Global);
+    assert_eq!(decoded.confidence, 1.0);
+    assert_eq!(decoded.valid_to, None);
+    assert!(!decoded.pinned);
+    assert_eq!(decoded.revision, 0);
+}
+
+#[test]
+fn validates_scope_confidence_validity_and_supersession() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap();
+    let mut item = MemoryItem::new(
+        did("did:web:agent.example"),
+        MemoryKind::Preference,
+        "Window seat".to_owned(),
+        MemoryProvenance::UserAuthored,
+        None,
+        now,
+    )
+    .unwrap();
+    item.scope_kind = MemoryScopeKind::Trip;
+    assert_eq!(item.validate(), Err(MemoryItemError::InvalidScope));
+    item.scope_id = Some("trip-1".into());
+    assert!(item.validate().is_ok());
+    item.scope_kind = MemoryScopeKind::Global;
+    item.scope_id = Some("trip-1".into());
+    assert_eq!(item.validate(), Err(MemoryItemError::InvalidScope));
+    item.scope_id = None;
+    item.confidence = 1.5;
+    assert_eq!(item.validate(), Err(MemoryItemError::InvalidConfidence));
+    item.confidence = 0.8;
+    item.valid_from = Some(now + TimeDelta::days(2));
+    item.valid_to = Some(now + TimeDelta::days(1));
+    assert_eq!(item.validate(), Err(MemoryItemError::InvalidValidity));
+    item.valid_from = None;
+    item.valid_to = Some(now + TimeDelta::days(1));
+    assert!(item.is_valid_at(now));
+    assert!(!item.is_valid_at(now + TimeDelta::days(2)));
+}
+
+#[test]
+fn query_carries_optional_as_of_without_changing_legacy_encoding() {
+    let now = Utc.with_ymd_and_hms(2026, 12, 12, 8, 0, 0).unwrap();
+    let query = MemoryQuery::new("facts".to_owned(), 5).unwrap().at(now);
+    assert_eq!(query.as_of, Some(now));
+    assert_eq!(
+        serde_json::to_value(&query).unwrap(),
+        json!({"text": "facts", "limit": 5, "as_of": "2026-12-12T08:00:00Z"})
     );
 }

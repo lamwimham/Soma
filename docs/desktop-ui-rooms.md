@@ -462,12 +462,17 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 - The top bar **Memory** button opens a right-hand drawer. Only one of Artifacts, Memory, Skills,
   and MCP is open at a time; the drawer is in-flow on wide windows and an overlay at ≤980 px,
   matching Artifacts.
-- **Search** calls `memory_search` with a non-empty query and renders matching items. **Save**
-  calls `memory_capture`, prepends the new item when no search is active, and reports the catalog
-  confirmation.
-- **Inspect** calls `memory_inspect` and reveals the memory ID, source, and updated time inline.
-  **Delete** requires a second **Confirm delete** click, then calls `memory_delete` and removes the
-  item; a restart re-searches from the database.
+- **Pending suggestions** loads `memory_candidates` when the pane opens and shows model-proposed
+  entries with **Confirm** (`memory_confirm`) and **Dismiss** (`memory_dismiss`) actions.
+  Confirmed entries become active and enter later search/profile context; dismissed entries are
+  archived. The section stays hidden when there are no suggestions.
+- **Search** calls `memory_search` with a non-empty query and renders matching active items.
+  **Save** calls `memory_capture`, prepends the new item when no search is active, and reports the
+  catalog confirmation.
+- **Inspect** calls `memory_inspect` and reveals the memory ID, status, source, updated time,
+  confidence, optional validity end, and scope inline. **Delete** requires a second **Confirm
+  delete** click, then calls `memory_delete` and removes the item; a restart re-searches from the
+  database.
 - Memory content and tool fields are rendered as text, never HTML. The drawer is keyboard
   accessible and closes with Escape or its Close button.
 
@@ -557,6 +562,9 @@ New or extended Tauri commands:
 | `memory_capture` | `content` | New `MemoryView` with fact kind, user-authored source, and the desktop reference. |
 | `memory_inspect` | `memoryId` | The inspected `MemoryView` (Tauri camelCase argument). |
 | `memory_delete` | `memoryId` | `Ok(())`; removes the item from the agent-scoped store. |
+| `memory_candidates` | `limit?` | Pending candidate `MemoryView` items from model proposals, at most the requested limit. |
+| `memory_confirm` | `memoryId` | Confirms a candidate, activating it and superseding any referenced older entry. |
+| `memory_dismiss` | `memoryId` | Archives a candidate so it leaves the suggestion list without becoming active. |
 | `list_skills` | — | Current `SkillView` list from the host catalog. |
 | `refresh_skills` | — | Re-discovers both Skill roots and returns the updated `SkillView` list. |
 | `skill_content` | `skillId`, `scope?` (`user` or `project`) | On-demand `SkillContentView` with metadata and body; source/digest validation errors use `skill_changed` or `skill_unavailable`. |
