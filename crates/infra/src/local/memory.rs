@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryMatch, MemoryQuery, MemoryQueryError, MemoryStatus, MemoryStore,
-    MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
+    MemoryId, MemoryItem, MemoryItemError, MemoryMatch, MemoryQuery, MemoryQueryError,
+    MemoryScopeKind, MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
 use rusqlite::{params, OptionalExtension};
@@ -150,6 +150,52 @@ impl MemoryStore for SqliteAgentStore {
         .await
     }
 
+    async fn list_in_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<&str>,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        validate_scope(scope_kind, scope_id, limit)?;
+        let agent_did = agent_did.clone();
+        let scope_kind = scope_kind.as_str();
+        let scope_id = scope_id.map(str::to_owned);
+        let status = status_key(status);
+        self.run(unavailable, move |connection| {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT memory_id, record FROM memory_items
+                     WHERE agent_did = ?1
+                       AND COALESCE(json_extract(record, '$.scope_kind'), 'global') = ?2
+                       AND ((?3 IS NULL AND json_extract(record, '$.scope_id') IS NULL)
+                            OR json_extract(record, '$.scope_id') = ?3)
+                       AND COALESCE(json_extract(record, '$.status'), 'active') = ?4
+                     ORDER BY updated_seconds DESC, updated_nanos DESC, memory_id
+                     LIMIT ?5",
+                )
+                .map_err(|_| unavailable())?;
+            let mut rows = stmt
+                .query(params![
+                    agent_did.as_str(),
+                    scope_kind,
+                    scope_id,
+                    status,
+                    limit
+                ])
+                .map_err(|_| unavailable())?;
+            let mut items = Vec::new();
+            while let Some(row) = rows.next().map_err(|_| unavailable())? {
+                let id: String = row.get(0).map_err(|_| unavailable())?;
+                let record: String = row.get(1).map_err(|_| unavailable())?;
+                items.push(decode(&agent_did, &id, &record)?);
+            }
+            Ok(items)
+        })
+        .await
+    }
+
     async fn delete(
         &self,
         agent_did: &AgentDid,
@@ -240,6 +286,26 @@ fn build_fts_query(text: &str) -> Option<String> {
         None
     } else {
         Some(terms.join(" AND "))
+    }
+}
+
+fn validate_scope(
+    scope_kind: MemoryScopeKind,
+    scope_id: Option<&str>,
+    limit: usize,
+) -> Result<(), MemoryStoreError> {
+    if !(1..=MAX_MEMORY_QUERY_LIMIT).contains(&limit) {
+        return Err(MemoryStoreError::InvalidQuery(
+            MemoryQueryError::InvalidLimit,
+        ));
+    }
+    match (scope_kind, scope_id) {
+        (MemoryScopeKind::Global, None) => Ok(()),
+        (MemoryScopeKind::Global, Some(_)) => {
+            Err(MemoryStoreError::InvalidItem(MemoryItemError::InvalidScope))
+        }
+        (_, Some(id)) if !id.trim().is_empty() => Ok(()),
+        _ => Err(MemoryStoreError::InvalidItem(MemoryItemError::InvalidScope)),
     }
 }
 

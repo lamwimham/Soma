@@ -1,7 +1,8 @@
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryItemError, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
-    MemoryQueryError, MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
+    MemoryQueryError, MemoryScopeKind, MemoryStatus, MemoryStore, MemoryStoreError,
+    MAX_MEMORY_QUERY_LIMIT,
 };
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -41,6 +42,27 @@ impl<'a> MemoryService<'a> {
         now: DateTime<Utc>,
     ) -> Result<MemoryItem, MemoryServiceError> {
         let item = MemoryItem::new(agent_did, kind, content, provenance, source_ref, now)?;
+        self.store.upsert(item.clone()).await?;
+        Ok(item)
+    }
+
+    /// 写入指定作用域的记忆；作用域与 scope_id 的一致性由 MemoryItem 校验。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn capture_scoped(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        provenance: MemoryProvenance,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        let mut item = MemoryItem::new(agent_did, kind, content, provenance, source_ref, now)?;
+        item.scope_kind = scope_kind;
+        item.scope_id = scope_id.map(|value| value.trim().to_owned());
+        item.validate()?;
         self.store.upsert(item.clone()).await?;
         Ok(item)
     }
@@ -183,6 +205,22 @@ impl<'a> MemoryService<'a> {
             .await?)
     }
 
+    pub async fn list_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<&str>,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryServiceError> {
+        validate_scope(scope_kind, scope_id)?;
+        validate_list_limit(limit)?;
+        Ok(self
+            .store
+            .list_in_scope(agent_did, scope_kind, scope_id, status, limit)
+            .await?)
+    }
+
     pub async fn inspect(
         &self,
         agent_did: &AgentDid,
@@ -197,6 +235,18 @@ impl<'a> MemoryService<'a> {
         memory_id: MemoryId,
     ) -> Result<(), MemoryServiceError> {
         Ok(self.store.delete(agent_did, memory_id).await?)
+    }
+}
+
+fn validate_scope(
+    scope_kind: MemoryScopeKind,
+    scope_id: Option<&str>,
+) -> Result<(), MemoryServiceError> {
+    match (scope_kind, scope_id) {
+        (MemoryScopeKind::Global, None) => Ok(()),
+        (MemoryScopeKind::Global, Some(_)) => Err(MemoryItemError::InvalidScope.into()),
+        (_, Some(id)) if !id.trim().is_empty() => Ok(()),
+        _ => Err(MemoryItemError::InvalidScope.into()),
     }
 }
 

@@ -12,4 +12,5 @@ pub mod question_batch;
 pub mod security;
 pub mod skill;
 pub mod task;
+pub mod trip;
 pub mod workspace;

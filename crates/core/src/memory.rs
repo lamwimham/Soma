@@ -347,6 +347,15 @@ pub trait MemoryStore: Send + Sync {
         status: MemoryStatus,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, MemoryStoreError>;
+    /// 按作用域与状态列出当前 Agent 的记忆；global 作用域要求 scope_id 为 None。
+    async fn list_in_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<&str>,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError>;
     async fn delete(
         &self,
         agent_did: &AgentDid,

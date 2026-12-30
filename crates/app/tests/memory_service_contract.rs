@@ -2,8 +2,8 @@ use agent_app::memory::MemoryService;
 use agent_app::memory::MemoryServiceError;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryStatus,
-    MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
+    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryScopeKind,
+    MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
 use chrono::TimeDelta;
@@ -80,6 +80,32 @@ impl MemoryStore for FakeStore {
             .unwrap()
             .iter()
             .filter(|item| &item.agent_did == agent_did && item.status == status)
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn list_in_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<&str>,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        self.calls.lock().unwrap().push(agent_did.clone());
+        Ok(self
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|item| {
+                &item.agent_did == agent_did
+                    && item.scope_kind == scope_kind
+                    && item.scope_id.as_deref() == scope_id
+                    && item.status == status
+            })
             .rev()
             .take(limit)
             .cloned()
@@ -238,6 +264,107 @@ async fn proposes_confirms_supersedes_and_dismisses_with_agent_scope() {
             .await,
         Err(MemoryServiceError::Query(
             agent_core::memory::MemoryQueryError::InvalidLimit
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn scoped_capture_and_list_require_matching_scope_and_return_only_matching_entries() {
+    let store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(store.as_ref());
+    let owner = did("did:web:owner.example");
+    let other = did("did:web:other.example");
+    let now = Utc::now();
+    let trip_memory = service
+        .capture_scoped(
+            owner.clone(),
+            MemoryScopeKind::Trip,
+            Some("trip-1".to_owned()),
+            MemoryKind::Constraint,
+            "Needs vegetarian meals".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let global = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers tea".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .list_scope(
+                &owner,
+                MemoryScopeKind::Trip,
+                Some("trip-1"),
+                MemoryStatus::Active,
+                10
+            )
+            .await
+            .unwrap(),
+        vec![trip_memory.clone()]
+    );
+    assert_eq!(
+        service
+            .list_scope(
+                &owner,
+                MemoryScopeKind::Global,
+                None,
+                MemoryStatus::Active,
+                10
+            )
+            .await
+            .unwrap(),
+        vec![global]
+    );
+    assert!(service
+        .list_scope(
+            &other,
+            MemoryScopeKind::Trip,
+            Some("trip-1"),
+            MemoryStatus::Active,
+            10
+        )
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(matches!(
+        service
+            .list_scope(
+                &owner,
+                MemoryScopeKind::Trip,
+                None,
+                MemoryStatus::Active,
+                10
+            )
+            .await,
+        Err(MemoryServiceError::Item(
+            agent_core::memory::MemoryItemError::InvalidScope
+        ))
+    ));
+    assert!(matches!(
+        service
+            .capture_scoped(
+                owner.clone(),
+                MemoryScopeKind::Global,
+                Some("trip-1".to_owned()),
+                MemoryKind::Note,
+                "Invalid scope".to_owned(),
+                MemoryProvenance::UserAuthored,
+                None,
+                now,
+            )
+            .await,
+        Err(MemoryServiceError::Item(
+            agent_core::memory::MemoryItemError::InvalidScope
         ))
     ));
 }

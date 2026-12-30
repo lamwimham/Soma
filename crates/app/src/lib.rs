@@ -13,6 +13,7 @@ pub mod security;
 pub mod skill;
 pub mod tokens;
 mod tools;
+pub mod trip;
 
 pub use tools::{
     Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, ToolRegistryError,
