@@ -140,6 +140,31 @@ pub trait Observer<T>: Send + Sync {
   still run.
 - Hooks receive a `HookContext` (scope, execution id, now, cancellation) and nothing else. There
   is no handle to `AgentLoop` internals or mutable loop state.
+- `Hooks<'a>` borrows host ports for the loop lifetime, so a built-in hook can hold a port such as
+  `&dyn MemoryStore` without cloning or requiring `'static`; core ordering and runner helpers are
+  generic over `'a` for the same reason. Built-ins are registered by `AgentLoop::with_dispatch`
+  from configuration, and `with_hooks` merges them with the caller's chain instead of silently
+  disabling a built-in that configuration enabled.
+
+## Built-in hooks
+
+Phase 1 ships one real consumer of `ContextAssemble`:
+
+- **`MemoryContextHook`** (`crates/app/src/memory_hook.rs`, name `memory-context`, source
+  `Builtin`). Registered by `AgentLoop::with_dispatch` and merged by `with_hooks` only when
+  `AgentLoopConfig::memory_context_enabled` is true, so default construction stays identity. It
+  takes the query from the latest non-background user message in the draft (trimmed and bounded
+  to the same 512-byte query bound `memory_search` uses), calls `MemoryStore::search` for the
+  current `agent_did` with `limit = AgentLoopConfig::max_memory_results`, and appends at most
+  that many hits through `insert_untrusted_context` with `source = "memory"`: one
+  `- [kind] content` line per hit, whitespace-normalised content bounded to 400 bytes per item
+  and 2048 bytes for the block. No hits or an empty query leave the plan unchanged (`Ok` with
+  zero effect); a store error fails open with `hook_failed` and the original plan.
+- It coexists with `ContextManager::with_memory_context` under the same flag:
+  `<runtime-context>` carries the static confirmed profile and current time, while
+  `<hook-context source="memory">` carries query-relevant search hits. Both are tagged untrusted
+  user background placed after the system message and before conversation messages; neither
+  touches the system prompt, tool list, instructions, tool policy, or skill summaries.
 
 ## Ownership by crate
 
@@ -205,7 +230,7 @@ the turn, that is a separate schema change with migration tests.
 | Phase | Tests |
 | --- | --- |
 | 1 — kernel | Empty chain is identity; ordering by priority then registration; short-circuit; replace; deny; fail-open vs fail-closed per point; cancellation during a hook; payload round-trip contract fixtures |
-| 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
+| 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; `MemoryContextHook` injects bounded search hits into one tagged user message only when enabled, leaves system prompt/tools/skills unchanged, and fails open (`hook_failed`) on store errors; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
 | 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing; audit record written; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
 | 2 — UI | Per-turn summary lists runs, counts, durations, and outcomes; a failed hook is visible without logs |
 | 3 — plugins | Manifest-declared hooks register through the same path; undeclared event or handler is denied; `http` handler requires outbound capability and grant |

@@ -88,6 +88,16 @@ candidate, archived, superseded, expired, note, knowledge, and past-trip-insight
 excluded. `AgentLoopConfig.memory_context_enabled` defaults to `false` to keep headless tests
 and callers deterministic; the desktop host enables it.
 
+The same flag also registers the built-in `memory-context` hook at `ContextAssemble`, which
+searches active memory for the current user message (same 512-byte query bound as
+`memory_search`, up to `max_memory_results` hits) and appends them as a separate
+`<hook-context source="memory">` tagged user message placed after `<runtime-context>` and before
+the conversation messages. The two blocks are distinct: `<memory-profile>` is the stable profile
+of confirmed facts, `<hook-context>` is query-relevant retrieval that may also surface notes and
+knowledge entries. Search failures are fail-open: the turn proceeds without the block and records
+a failed hook run (`hook_failed`). Hits are bounded to 400 bytes per item and 2048 bytes total and
+never enter the system prompt, tool list, or skill summaries. See [hook system](hook-system.md).
+
 ## User boundary and migration
 
 The desktop Memory pane lists pending suggestions with Confirm and Dismiss actions

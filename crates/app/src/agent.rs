@@ -39,6 +39,7 @@ use crate::hooks::{
     CompactionEvent, CompactionOutcome, Hooks, ModelCallEvent, ModelPurpose, PromptSubmit,
     StopEvent, ToolResultEvent, ToolUseEvent,
 };
+use crate::memory_hook::MemoryContextHook;
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
 use crate::tokens::estimate_text_tokens;
@@ -269,7 +270,7 @@ pub struct AgentLoop<'a> {
     tools: ToolRegistry,
     journal: Option<&'a dyn DispatchJournal>,
     model_stream: Option<&'a dyn ModelStreamObserver>,
-    hooks: Hooks,
+    hooks: Hooks<'a>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -312,6 +313,7 @@ impl<'a> AgentLoop<'a> {
         tools: ToolRegistry,
         journal: Option<&'a dyn DispatchJournal>,
     ) -> Self {
+        let hooks = Self::builtin_hooks(Hooks::default(), memory, &config);
         Self {
             provider,
             store,
@@ -322,7 +324,23 @@ impl<'a> AgentLoop<'a> {
             tools,
             journal,
             model_stream: None,
-            hooks: Hooks::default(),
+            hooks,
+        }
+    }
+
+    /// 按配置注册内置 hook；未开启任何内置能力时返回原集合（恒等）。
+    fn builtin_hooks(
+        hooks: Hooks<'a>,
+        memory: &'a dyn MemoryStore,
+        config: &AgentLoopConfig,
+    ) -> Hooks<'a> {
+        if config.memory_context_enabled {
+            hooks.with_context(Arc::new(MemoryContextHook::new(
+                memory,
+                config.max_memory_results,
+            )))
+        } else {
+            hooks
         }
     }
 
@@ -333,8 +351,9 @@ impl<'a> AgentLoop<'a> {
     }
 
     /// 挂载 hook 链；未调用时为空集合，保持零 hook 恒等行为。
-    pub fn with_hooks(mut self, hooks: Hooks) -> Self {
-        self.hooks = hooks;
+    /// 已开启的内置 hook 会合并进调用方的链，不会被覆盖。
+    pub fn with_hooks(mut self, hooks: Hooks<'a>) -> Self {
+        self.hooks = Self::builtin_hooks(hooks, self.memory, &self.config);
         self
     }
 

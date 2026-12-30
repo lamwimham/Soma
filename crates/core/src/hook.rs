@@ -226,18 +226,19 @@ impl HookRunLog {
 /// 按 `(priority, 注册顺序)` 在注册期排序一次；稳定排序保证同优先级保持注册顺序。
 ///
 /// 返回的列表在执行期不再重排，顺序是确定性且可测试的。
-pub fn order_interceptors<T>(
-    hooks: impl IntoIterator<Item = Arc<dyn Interceptor<T>>>,
-) -> Vec<Arc<dyn Interceptor<T>>> {
+/// 生命周期参数 `'a` 允许 `Hooks<'a>` 持有借用宿主端口的非 `'static` hook（如内置 memory hook）。
+pub fn order_interceptors<'a, T>(
+    hooks: impl IntoIterator<Item = Arc<dyn Interceptor<T> + 'a>>,
+) -> Vec<Arc<dyn Interceptor<T> + 'a>> {
     let mut ordered: Vec<_> = hooks.into_iter().collect();
     ordered.sort_by_key(|hook| hook.priority());
     ordered
 }
 
 /// 观察器版本的注册期排序，语义与 [`order_interceptors`] 相同。
-pub fn order_observers<T>(
-    hooks: impl IntoIterator<Item = Arc<dyn Observer<T>>>,
-) -> Vec<Arc<dyn Observer<T>>> {
+pub fn order_observers<'a, T>(
+    hooks: impl IntoIterator<Item = Arc<dyn Observer<T> + 'a>>,
+) -> Vec<Arc<dyn Observer<T> + 'a>> {
     let mut ordered: Vec<_> = hooks.into_iter().collect();
     ordered.sort_by_key(|hook| hook.priority());
     ordered
@@ -264,9 +265,9 @@ fn record_for(
 ///
 /// 取消规则：每调用一个 hook 前检查 `cx.cancel.is_cancelled()`；一旦已取消，剩余 hook 全部
 /// 记为 `Skipped` 并返回当前已折叠的值，不产生新错误码。
-pub async fn run_interceptors<T>(
+pub async fn run_interceptors<'a, T>(
     point: HookPoint,
-    hooks: &[Arc<dyn Interceptor<T>>],
+    hooks: &[Arc<dyn Interceptor<T> + 'a>],
     cx: &HookContext<'_>,
     mut value: T,
     log: &mut HookRunLog,
@@ -312,9 +313,9 @@ pub async fn run_interceptors<T>(
 }
 
 /// 依次调用全部观察器；任何失败都记录为 `Failed` 且不中断链，结果恒为 `()`。
-pub async fn run_observers<T>(
+pub async fn run_observers<'a, T>(
     point: HookPoint,
-    hooks: &[Arc<dyn Observer<T>>],
+    hooks: &[Arc<dyn Observer<T> + 'a>],
     cx: &HookContext<'_>,
     event: &T,
     log: &mut HookRunLog,
@@ -361,9 +362,9 @@ pub async fn run_observers<T>(
 ///   继续执行下一个 hook。
 /// - hook 返回 `Err(denial)` 时保留上一个值，记录 `Failed`（`denial.code`），继续下一个 hook。
 /// - 取消语义与 [`run_interceptors`] 相同：剩余 hook 记为 `Skipped`，返回已接受的值。
-pub async fn run_interceptors_fail_open<T: Clone>(
+pub async fn run_interceptors_fail_open<'a, T: Clone>(
     point: HookPoint,
-    hooks: &[Arc<dyn Interceptor<T>>],
+    hooks: &[Arc<dyn Interceptor<T> + 'a>],
     cx: &HookContext<'_>,
     mut value: T,
     log: &mut HookRunLog,
