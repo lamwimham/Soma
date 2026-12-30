@@ -178,9 +178,27 @@ Phase 1 ships one real consumer of `ContextAssemble`:
 
 ## User hooks
 
-- **Declaration**: `~/.soma/settings.json`, `<project>/.soma/settings.json`, and
+- **Declaration**: the user layer is `<data directory>/settings.json` (the desktop app-data
+  directory), the project layer `<project>/.soma/settings.json`, and the local layer
   `<project>/.soma/settings.local.json`, merged in that order; plugin manifests may declare a
-  `hooks` file. Each entry names an event, an optional matcher, a handler, and a timeout.
+  `hooks` file (phase 3). The loader and trust gate live in `crates/host/src/hook_config.rs`.
+- **Schema and merge**: `hooks.<Event>[]` where the phase-2 events are `UserPromptSubmit`,
+  `PreToolUse`, `PostToolUse`, and `Stop`; unknown event names or handler types are rejected with
+  a diagnostic. Each entry has an optional `name` (unique per event after merge), optional
+  `matcher`, `handler { "type": "command", "command": "..." , "args": [...] }`, and optional
+  `timeout_ms` (default 30 000, capped at 120 000; zero is invalid). Layers concatenate
+  user → project → local: a named entry replaces the same name from a lower layer in place, and
+  unnamed entries append in layer order. Bounds: 128 KiB per file, 32 entries per event, 64
+  arguments of at most 4096 bytes, and a command of 1..=4096 bytes. Invalid JSON, oversized
+  files, unknown events, or invalid entries skip only the affected layer or entry and are
+  reported as diagnostics (`hook_config_invalid`, `hook_config_too_large`,
+  `hook_config_unreadable`) without crashing the host.
+- **Trust gate**: project-layer command hooks are not returned as runnable until the user
+  confirms trust for the exact content hash of `<project>/.soma/settings.json` (SHA-256, stored
+  with the canonical file path in `<data directory>/hook_trust.json`). Any content change
+  invalidates the record, and untrusted entries are skipped and reported with `hook_untrusted`.
+  `confirm_project_trust` and `revoke_project_trust` are the host-level confirmation API; the
+  user and local layers are never gated. A desktop confirmation UI is a follow-up.
 - **Handlers, phase 1**: `command` only. Phase 3 adds `http`. `prompt` and `agent` handlers are
   not planned: a hook exists to be deterministic.
 - **Wire format**: the handler reads one JSON object on stdin (`hook_event_name`, `session_id`,
@@ -265,5 +283,6 @@ the turn, that is a separate schema change with migration tests.
   until a concrete use case exists?
 - Should `ContextAssemble` hooks later be allowed to drop segments as well as append? Phase 1 is
   append-only; dropping stays deferred until a concrete use case exists.
-- Which user-hook events need the project-level shared file to be trust-gated (committed by a
-  teammate) before running commands?
+- Resolved for phase 2: the whole project-layer shared settings file is content-hash trust-gated
+  before any command hook in it runs (`hook_untrusted` until confirmed; user and local layers are
+  not gated). A desktop confirmation UI remains a follow-up.

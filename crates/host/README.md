@@ -10,6 +10,10 @@ Tauri or webview code; the desktop shell depends on it.
   each in its own database file.
 - `SkillCatalog` over host-supplied user and project roots.
 - `LocalPolicy` from the host policy document.
+- Hook configuration (`hook_config`): loads the user, project, and local settings layers,
+  validates and merges command hook entries, and content-hash gates project-layer hooks until
+  trust for that exact file content is confirmed. Config problems become diagnostics rather than
+  errors. See [hook system](../../docs/hook-system.md).
 - The optional `workspace_root` configuration, which registers the workspace-scoped
   `write_file`, `list_scripts`, and `run_script` tools and confines them to that directory.
 - The injected `ModelProvider` adapter.
