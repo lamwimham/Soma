@@ -300,6 +300,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("conversation.restarted", "Conversation restored."),
     ("timeline.model_response", "Model response"),
     ("tool.memory_matches", "{count} memory matches"),
+    ("tool.scripts_found", "{count} scripts found"),
     ("tool.skill_loaded", "Skill loaded: {id}"),
     ("tool.file_written", "File written: {path}"),
     ("tool.workspace_listed", "{count} workspace entries"),
@@ -564,6 +565,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.conversation.tool_details", "Tool details"),
     ("ui.conversation.tool.write_file", "Write file"),
     ("ui.conversation.tool.run_script", "Run script"),
+    ("ui.conversation.tool.list_scripts", "List scripts"),
     ("ui.conversation.tool.ask_question", "Ask a question"),
     ("ui.conversation.tool.memory_search", "Search memory"),
     ("ui.conversation.tool.load_skill", "Load skill"),
@@ -593,7 +595,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.conversation.card_instructions", "Instructions"),
     ("ui.conversation.card_duration", "Duration"),
     ("ui.conversation.card_truncated", "Truncated"),
-    ("ui.conversation.open_results", "View in Results"),
+    ("ui.conversation.open_results", "View in Artifacts"),
     ("ui.conversation.copy_reply", "Copy reply"),
     ("a11y.reasoning_details", "Reasoning details"),
     ("ui.permissions.label", "Permissions"),
@@ -615,7 +617,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.provider.development", "Local echo · dev"),
     ("ui.provider.unconfigured", "No model connected"),
     ("ui.results.eyebrow", "Collected work"),
-    ("ui.results.title", "Results"),
+    ("ui.results.title", "Artifacts"),
     (
         "ui.results.subtitle",
         "Files, script outputs, and other artifacts worth keeping from this conversation.",
@@ -625,21 +627,11 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
         "ui.results.empty",
         "Nothing yet. Files, script outputs, and other retained outputs will collect here as Soma works.",
     ),
-    ("ui.results.kind", "Tool result"),
     ("ui.results.kind_file", "File"),
     ("ui.results.kind_script", "Script output"),
-    ("ui.results.kind_output", "Output"),
     ("ui.results.outcome_result", "Result"),
     ("ui.results.outcome_error", "Error"),
-    ("ui.results.preview", "Result preview"),
-    ("ui.results.tool", "Tool"),
-    ("ui.results.call", "Call"),
-    ("ui.results.outcome", "Outcome"),
-    ("ui.results.summary", "Summary"),
-    ("ui.results.body", "Raw result"),
-    ("ui.results.close", "Close"),
     ("ui.results.open_file", "Open file"),
-    ("ui.results.view", "View result"),
     ("a11y.message_input", "Message input"),
     ("a11y.message_list", "Conversation"),
     ("a11y.markdown_copy", "Copy code block"),
@@ -648,13 +640,12 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("a11y.markdown_task_done", "Completed task"),
     ("a11y.markdown_task_todo", "Incomplete task"),
     ("a11y.working", "Soma is working"),
-    ("a11y.results", "Results"),
-    ("a11y.results_count", "{count} results available"),
+    ("a11y.results", "Artifacts"),
+    ("a11y.results_count", "{count} artifacts available"),
     ("a11y.provider", "Model provider"),
     ("a11y.permission_mode", "Permission mode"),
     ("a11y.close", "Close"),
     ("a11y.setup", "First-run model setup"),
-    ("a11y.result_preview", "Result preview"),
     ("a11y.stop", "Stop the current turn"),
     ("a11y.send", "Send message"),
     ("a11y.timeline", "Activity timeline"),
@@ -673,9 +664,9 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("ui.workbench.guide_title", "Shelf for this conversation"),
     (
         "ui.workbench.guide_body",
-        "Results collects files and outputs; Activity traces every execution step beside the chat.",
+        "Artifacts collects files and outputs; Activity traces every execution step beside the chat.",
     ),
-    ("ui.workbench.open_results", "Open results"),
+    ("ui.workbench.open_results", "Open artifacts"),
     ("ui.workbench.close", "Close workbench"),
     ("ui.control.title", "Control Center"),
     ("ui.control.eyebrow", "Agent settings"),
@@ -837,7 +828,7 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("a11y.terminal_output", "Terminal output"),
     ("ui.workbench.guide_files_title", "Workspace files"),
     ("ui.workbench.guide_files_body", "Browse files in this folder"),
-    ("ui.workbench.guide_results_title", "Results"),
+    ("ui.workbench.guide_results_title", "Artifacts"),
     ("ui.workbench.guide_results_body", "Open files, script outputs, and retained artifacts"),
     ("ui.workbench.guide_activity_title", "Activity"),
     ("ui.workbench.guide_activity_body", "Inspect every tool step and jump back to the conversation"),
@@ -1008,6 +999,30 @@ mod tests {
         assert_eq!(
             translator.translate_strict("does.not.exist", &[]),
             Err(CatalogError::UnknownKey)
+        );
+    }
+
+    #[test]
+    fn results_shelf_is_labelled_artifacts() {
+        let translator = Translator::new(Catalog::english());
+        for key in [
+            "ui.results.title",
+            "a11y.results",
+            "ui.workbench.guide_results_title",
+        ] {
+            assert_eq!(translator.translate(key, &[]), "Artifacts", "{key}");
+        }
+        assert_eq!(
+            translator.translate("ui.conversation.open_results", &[]),
+            "View in Artifacts"
+        );
+        assert_eq!(
+            translator.translate("ui.workbench.open_results", &[]),
+            "Open artifacts"
+        );
+        assert_eq!(
+            translator.translate("a11y.results_count", &[("count", "3")]),
+            "3 artifacts available"
         );
     }
 

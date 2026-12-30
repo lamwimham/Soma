@@ -14,7 +14,7 @@ headless tests, and the browser mock of the Tauri boundary cannot replace it.
 - The desktop UI is present at `ui/` (B · Rooms Chat first slice, #115; see
   [desktop UI direction](desktop-ui-rooms.md)). The shell supports the first-run setup card,
   chat, the three-mode **Permissions** selector, automatic app-signed approval evidence,
-  Stop/Retry, the Results shelf, Memory, Skills, and MCP drawers.
+  Stop/Retry, the Artifacts shelf, Memory, Skills, and MCP drawers.
 - MCP servers are configured in `mcp.json`; the MCP drawer can show, connect, disconnect, retry,
   enable/disable, remove, and lazily read advertised resources, prompts, and remote Skills. The
   windowed MCP read, prompt, and remote-Skill probes are recorded below; editing connection
@@ -72,20 +72,25 @@ provider and are not substitutes for configured-provider acceptance evidence:
 
 | # | Scenario | Steps | Expected | Evidence |
 | --- | --- | --- | --- | --- |
-| A0 | First-run setup | Launch with no model env and no saved provider; submit with an empty key; then enter endpoint, model, and test key; connect | Setup card stays on screen with the catalog key hint for the empty key; after connect the app opens on Chat, the header provider status shows the model as ready, and no secret appears in `provider.json`, chat, Results, or logs | Screenshot + `provider.json` excerpt (no key) |
-| A1 | Configured provider turn | Send a short prompt | Reply rendered with no approval card and no OS prompt; the tool/result line appears; the Results count matches the committed tool outcomes; audit has policy/approval/grant records from the desktop's internal model consent | Screenshot + audit query |
+| A0 | First-run setup | Launch with no model env and no saved provider; submit with an empty key; then enter endpoint, model, and test key; connect | Setup card stays on screen with the catalog key hint for the empty key; after connect the app opens on Chat, the header provider status shows the model as ready, and no secret appears in `provider.json`, chat, Artifacts, or logs | Screenshot + `provider.json` excerpt (no key) |
+| A1 | Configured provider turn | Send a short prompt | Reply rendered with no approval card and no OS prompt; the tool/result line appears; the Artifacts count matches the successful produced files (`write_file` or exit-0 `run_script`); audit has policy/approval/grant records from the desktop's internal model consent | Screenshot + audit query |
 | A2 | Provider unavailable and retry | Use an invalid endpoint or disconnect the network; send a prompt; restore connectivity and press **Retry** | Inline error card with stable code; input remains in the conversation; Retry resumes without duplicating the user message; a successful retry renders the reply | Screenshot |
 | A3 | Stop/cancel | Send a prompt and press **Stop** while the streaming draft or working row is visible | "Stopped. Nothing was sent." note plus trajectory stats (`Rounds`, `Tool calls`, `Time`); no reply; the composer re-enables; the next send works | Screenshot |
-| A4 | Results shelf | After a turn that used a tool (for example `memory_search`), open **Results**; select the item; close the preview with the button, backdrop, and Escape | Shelf lists real tool outcomes only; the preview shows tool, call id, outcome, summary, and raw body; no fabricated deliverables; focus returns to the trigger | Screenshot |
+| A4 | Artifacts shelf | After a turn that wrote a file with `write_file` (or ran a script with exit code 0), open **Artifacts**; select the entry | Shelf lists only workspace files produced or run in this conversation, one entry per normalized path; selecting an entry opens Preview or the default app; `ask_question`, MCP searches, read-only tools, and failed calls do not appear; card action locates the matching entry; no fabricated deliverables | Screenshot |
 | A5 | Permission mode | Switch among **Read Only**, **Workspace Write**, and **Full Access**; send a prompt; restart the app | The selector and hint update; the choice survives restart in `settings.json` as `permission_mode`; **Read Only** refuses workspace writes; no mode shows an approval card or OS prompt | Screenshot + `settings.json` excerpt |
 | A6 | Automatic external/MCP approval | Under **Workspace Write**, connect a configured stdio MCP server and read an advertised resource; inspect the server log and audit | The read returns with no Allow/Deny card, no OS presence prompt, and no session chip; the server receives `resources/read`; audit records policy, app-signed approval, grant, and execution; the composer re-enables | Screenshot + server log + audit query |
 | A7 | MCP prompt read | Under **Workspace Write**, connect a server advertising a prompt; submit JSON arguments and press **Get prompt** | Prompt messages render in the drawer with no approval card, OS presence prompt, or session chip; the server records `prompts/get`; audit records `mcp.read` policy/approval/grant events | Screenshot + server log + audit query |
 | A8 | MCP remote Skill/file read | Load an advertised remote Skill and read a listed Skill file | Version, instructions, and file text render in the drawer with no approval card or OS prompt; the server records `skills/get` and `skills/read`; audit records `mcp.read`; an unlisted path remains rejected by host validation | Screenshot + server log + audit query |
 | B1 | Memory retained across restart | Open **Memory**, save a fact, quit, relaunch, open **Memory**, and search for it | The saved item is present after restart and scoped to the current agent; **Inspect** shows memory ID, source, and updated time | Screenshots + memory search result |
 | B2 | Memory inspect/delete | Search for a retained item, press **Inspect**, press **Delete** twice to confirm, restart, and search again | Inspect shows the item fields; Delete removes it; the deleted item does not reappear after restart | Screenshots + empty search result |
-| C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Results count includes the `load_skill` call | Screenshot + tool call record |
+| C1 | Skill loaded on demand | Put a Skill in the local Skill folder; open **Skills** and confirm it is listed; ask a prompt that triggers `load_skill` | The drawer lists the discovered Skill and shows its body only when inspected; the thread shows "Skill loaded: cite" and the Artifacts shelf stays empty (`load_skill` is process-only) | Screenshot + tool call record |
 | C2 | Skill change detection | After the Skill is discovered, edit its `SKILL.md`; inspect it, press **Refresh**, and inspect again | Inspect reports "The Skill changed since it was discovered."; Refresh updates version and digest; the refreshed body loads | Screenshots (debug and packaged build) + host test |
 | E1 | Catalog fallback | Launch with a non-English platform locale | UI shows English (fallback); no missing-key, raw-key, or raw-code text is visible | Screenshot |
+
+Artifacts semantics were updated on 2026-12-30 (#244): the shelf now lists only workspace files
+produced by `write_file` or exit-0 `run_script`, with script runs merged into the file entry and no
+result preview modal. Evidence notes below dated before that describe the earlier output list and
+preview modal and are kept as historical records, not current criteria.
 
 ## Evidence recorded for #36
 
@@ -109,12 +114,12 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
 - Provider: configured `deepseek-chat`; at the time of this pre-mode run, legacy
   `settings.json` had `external_tools_trusted: true` (now migrated to **Full Access**). Model
   sends auto-approved as intended.
-- Results:
+- Artifacts:
   - **A1 pass** - a real prompt (`请创建 mac-acceptance.txt，内容写 mac-ok`) invoked `write_file`,
-    created a 7-byte file, rendered the reply with no approval card, and increased Results to 3.
+    created a 7-byte file, rendered the reply with no approval card, and increased Artifacts to 3.
     Audit has `model.invoke` policy, approval, grant-issued, grant-used, and outcome records plus
     `workspace.write` policy/outcome records.
-  - **A4 pass (backdrop close not separately checked)** - Results listed only real tool outcomes;
+  - **A4 pass (backdrop close not separately checked)** - Artifacts listed only real tool outcomes;
     the new result preview showed tool, call id, outcome, summary, and raw result. The close button
     and Escape closed the preview and left focus on the trigger.
   - **E1 pass** - the system locale was `zh-Hans-CN`; the chat UI rendered English fallback copy.
@@ -123,7 +128,7 @@ This was a local macOS-first smoke run on the existing app-data profile, not a c
     tested either).
   - **Deferred at the time of that probe:** B1/B2 and C1/C2. Later probes below cover them to the
     extent stated there.
-- Evidence captured locally: screenshots of the reply/Results/preview, workspace file content,
+- Evidence captured locally: screenshots of the reply/Artifacts/preview, workspace file content,
   conversation rows 45-47, and the audit records above. No API key is recorded.
 - At the time, this did not close #36; packaging, the remaining runnable rows, signed M1 evidence,
   and the deferred UI slices remained open.
@@ -136,7 +141,7 @@ This was a follow-up probe after removing OS Keychain access.
 - Build: local debug `soma-desktop` from the local-secret-storage iteration; workspace version `0.1.0`.
 - Provider: local echo provider (`SOMA_MODEL_ENDPOINT` without an API key) for the mode and restart
   checks; a temporary clean app-data profile for the first-run checks.
-- Results:
+- Artifacts:
   - **A0 partial pass** - a clean-profile launch opened first-run setup with no Keychain prompt;
     submitting an empty key showed the catalog key hint. A key submission completed setup, showed
     `deepseek-chat · ready`, wrote `credentials.json` (0600) with no secret in `provider.json`, and
@@ -190,7 +195,7 @@ configured provider.
   A configured-provider cancellation run remains open.
 - **A5 partial pass with the development provider** - with `SOMA_DEV_PROVIDER_WRITE_FILE=1`:
   - **Read Only** produced the tool outcome "Tool failed: permission_denied write_file"; the
-    Results count increased, and no `dev-acceptance.txt` existed in the workspace.
+    Artifacts count increased, and no `dev-acceptance.txt` existed in the workspace.
   - **Workspace Write** produced "File written: dev-acceptance.txt write_file" and wrote the file
     with content `dev-ok`.
   - The mode switch updated the selector hint and persisted in `settings.json`.
@@ -222,7 +227,7 @@ This probe used the development echo provider and a temporary clean app-data pro
 - **C1 pass with the development provider** - **Skills** listed the discovered `cite` Skill with
   its user scope, version, id, and digest. **Inspect** loaded the body from disk only on demand.
   A prompt produced a scripted `load_skill` call; the thread showed "Skill loaded: cite" with the
-  `load_skill` tool chip, and **Results** counted two committed `load_skill` outcomes over two
+  `load_skill` tool chip, and **Artifacts** counted two committed `load_skill` outcomes over two
   turns. No approval card appeared. The configured-provider probe below also loaded a Skill
   through the real model.
 - **C2 pass** - after editing `SKILL.md` following discovery, **Inspect** reported
@@ -248,7 +253,7 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   prompt; the header provider status showed `deepseek-chat · ready`.
 - **A2 pass** - with the loopback proxy returning `502`, a prompt produced "The model provider
   is unavailable." and the saved user message with **Retry**. Switching the proxy to tunnel mode
-  and pressing **Retry** produced a real reply; the turn used two `memory_search` calls, Results
+  and pressing **Retry** produced a real reply; the turn used two `memory_search` calls, Artifacts
   showed 2, and the user message was not duplicated.
 - **A3 pass** - with the proxy delaying the first request, **Stop** produced "Stopped. Nothing
   was sent." and only the user message persisted. After switching the proxy to tunnel mode, the
@@ -258,7 +263,7 @@ tunnelled TLS end to end and did not inspect the encrypted payload.
   `settings.json` recorded `read_only`) and asking for another write produced
   `permission_denied` and no `real-readonly.txt`.
 - **C1 pass** - with a local `cite` Skill, a real prompt loaded it through `load_skill`; the
-  thread showed "Skill loaded: cite" and Results counted 1, with no approval card.
+  thread showed "Skill loaded: cite" and Artifacts counted 1, with no approval card.
 - Post-MVP follow-ups at the time of this probe: MCP connection configuration and credential
   references. Notarization is not required for the local MVP. Temporary profiles from this probe
   were deleted.
@@ -305,7 +310,7 @@ required for the local MVP.
   short explanation prompt.
 - **Streaming with a tool round pass** - a prompt that explicitly invoked `memory_search`
   completed the tool round and streamed the final assistant round. The final thread showed one
-  tool line (`0 memory matches memory_search`) and Results counted 1. The conversation store
+  tool line (`0 memory matches memory_search`) and Artifacts counted 1. The conversation store
   contained one user message, one assistant tool-call message, and one final assistant message
   for that turn.
 - Streaming text is display-only until the turn commits; tool execution is not yet streamed.
@@ -334,7 +339,7 @@ required for the local MVP.
   app showed the same state and catalog.
 - **MCP tool invocation pass** - a real prompt asked the model to call `mcp_echo_echo`; the
   provider saw the wire-safe alias and the app received `mcp/echo/echo`. The thread showed
-  `Tool completed. mcp/echo/echo` and Results incremented; the debug run's audit contained
+  `Tool completed. mcp/echo/echo` and Artifacts incremented; the debug run's audit contained
   `policy_decision`, `approval_outcome`, `grant_issued`, `grant_used`, and `execution_outcome`
   for `mcp.invoke`. The rebuilt signed app repeated the connect and invocation and returned
   `echo: final-build-mcp`.

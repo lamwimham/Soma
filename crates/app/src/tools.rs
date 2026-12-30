@@ -44,6 +44,8 @@ pub const WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
 pub const FILE_NOT_FOUND: &str = "file_not_found";
 pub const FILE_NOT_TEXT: &str = "file_not_text";
 pub const FILE_TOO_LARGE: &str = "file_too_large";
+/// 脚本文件必须位于工作区 `scripts/` 目录内；`write_file` 与 `run_script` 共用该稳定错误码。
+pub const SCRIPT_OUTSIDE_SCRIPTS_DIR: &str = "script_outside_scripts_dir";
 pub const TOOL_FAILED: &str = "tool_failed";
 pub const SKILL_NOT_FOUND: &str = "skill_not_found";
 pub const SKILL_AMBIGUOUS: &str = "skill_ambiguous";

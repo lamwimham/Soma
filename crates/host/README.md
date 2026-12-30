@@ -11,7 +11,7 @@ Tauri or webview code; the desktop shell depends on it.
 - `SkillCatalog` over host-supplied user and project roots.
 - `LocalPolicy` from the host policy document.
 - The optional `workspace_root` configuration, which registers the workspace-scoped
-  `write_file` and `run_script` tools and confines them to that directory.
+  `write_file`, `list_scripts`, and `run_script` tools and confines them to that directory.
 - The injected `ModelProvider` adapter.
 - `AgentLoop` and `PolicyAuthorizer` for the bounded turn.
 
@@ -50,9 +50,12 @@ turn times out or is cancelled. See [script execution](../docs/script-execution.
 - `capture_memory`, `search_memory`, `inspect_memory`, `delete_memory` for retained memory; all
   operations are scoped to the host agent DID.
 - `skill_summaries` for the catalog. Skill bodies load only through the `load_skill` tool.
-- `write_file` for workspace-scoped UTF-8 text writes and `run_script` for workspace `.py`,
-  `.sh`, and `.bash` files with explicit arguments. The desktop host defaults the workspace to
-  `~/SomaWorkspace`; an absolute `workspace_root` in `settings.json` overrides it.
+- `write_file` for workspace-scoped UTF-8 text writes, `list_scripts` for read-only discovery
+  of runnable `.py`, `.sh`, and `.bash` files under the workspace `scripts/` directory, and
+  `run_script` for executing those files with explicit arguments. `write_file` and `run_script`
+  reject script extensions outside `scripts/` with `script_outside_scripts_dir`. The desktop host
+  defaults the workspace to `~/SomaWorkspace`; an absolute `workspace_root` in `settings.json`
+  overrides it.
 
 ## Boundaries
 

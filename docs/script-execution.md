@@ -17,7 +17,9 @@ folder, and an Inbox Session uses the configured default workspace. It accepts:
 ```
 
 - `path` is a non-empty relative path inside the workspace, at most 512 bytes and 16 path
-  components. It must name a regular `.py`, `.sh`, or `.bash` file, with no symlink in the path.
+  components. It must be under the workspace `scripts/` directory and name a regular `.py`,
+  `.sh`, or `.bash` file, with no symlink in the path. Paths outside `scripts/` are rejected
+  with `script_outside_scripts_dir`.
 - `args` is optional and may contain at most 16 strings, each at most 1024 bytes and 4096 bytes
   in total. Arguments are passed as separate argv entries; the tool never builds a shell command
   string.
@@ -31,6 +33,50 @@ folder, and an Inbox Session uses the configured default workspace. It accepts:
   structured result stays unchanged for the model.
 
 `.py` runs `/usr/bin/python3`, `.sh` runs `/bin/sh`, and `.bash` runs `/bin/bash`.
+
+## Scripts directory
+
+Agent-created scripts live in a fixed `scripts/` directory directly under the resolved
+workspace root:
+
+- `write_file` rejects `.py`, `.sh`, and `.bash` paths outside `scripts/` with
+  `script_outside_scripts_dir`; non-script files may still use any workspace-relative path.
+  Writing `scripts/<name>.py` creates the directory when it is missing, and even a workspace
+  that already has `scripts/` only accepts script writes inside it.
+- `run_script` accepts only paths under `scripts/`; a script left in the workspace root fails
+  with `script_outside_scripts_dir` before any process starts. Existing root-level scripts are
+  not migrated automatically and must be moved or rewritten under `scripts/` first.
+- `list_scripts` scans only `scripts/`, so discovery, writing, and execution share one
+  location rule. A missing `scripts/` directory, or a `scripts` entry that is a symlink or not a
+  directory, yields an empty list rather than following it.
+
+## Script discovery
+
+The same workspace registration also exposes the read-only `list_scripts` tool. It takes an
+empty JSON object and returns the scripts under `scripts/` that `run_script` can execute:
+
+```json
+{
+  "scripts": [
+    {"path": "scripts/tools/check.sh", "interpreter": "sh", "bytes": 12},
+    {"path": "scripts/weather_fetch.py", "interpreter": "python3", "bytes": 1716}
+  ],
+  "truncated": false
+}
+```
+
+- Paths are workspace-relative (including the `scripts/` prefix), sorted, and match
+  `run_script`'s acceptance rules: regular `.py`/`.sh`/`.bash` files, no symlinks in the path,
+  at most 16 path components and 512 bytes.
+- Discovery starts at `scripts/`, scans nested directories up to the same depth, skips
+  symlinks and non-script files, and bounds the result at 100 scripts and 2000 scanned entries.
+  `truncated` is `true` when a bound stops the scan before it completes.
+- `list_scripts` is registered with action `workspace.list_scripts`, resource
+  `workspace/scripts`, `ToolEffect::ReadOnly`, and the L1 local policy class. It needs no
+  approval, grant, dispatch journal entry, or process start, and remains available in **Read
+  Only** mode because it never reads file contents or changes the workspace. Missing or
+  unavailable workspaces return `workspace_unavailable`; malformed arguments return
+  `invalid_arguments`.
 
 ## Permission modes
 
@@ -103,6 +149,12 @@ remaining group members when a call completes. The loop's existing `tool_call_ti
 
 Host tests on macOS cover:
 
+- `list_scripts` discovery in Read Only mode: recursive paths under `scripts/`, interpreter
+  labels, symlink and non-script exclusion, sorting, bounded truncation, and empty results for a
+  missing or symlinked `scripts/` directory;
+- `write_file` rejecting script extensions outside `scripts/` with `script_outside_scripts_dir`
+  and creating `scripts/` when writing inside it, while non-script files remain unrestricted;
+- `run_script` rejecting root-level scripts with `script_outside_scripts_dir` before dispatch;
 - Read Only rejection before a script can create a file;
 - workspace writes succeeding while outside reads/writes fail, scrubbed environment preserved,
   and an outbound loopback connection succeeding;

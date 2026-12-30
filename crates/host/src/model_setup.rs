@@ -338,7 +338,7 @@ mod tests {
         };
 
         let policy = LocalPolicy::load(Some(DEV_POLICY));
-        assert_eq!(policy.revision().unwrap().get(), 7);
+        assert_eq!(policy.revision().unwrap().get(), 8);
         let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
         let facts = ActionFacts {
             action_id: ActionId::try_from("workspace.script".to_owned()).unwrap(),
@@ -357,7 +357,7 @@ mod tests {
                 destination: ActionDestination::Local,
                 plugin: None,
             },
-            policy_revision: 7.try_into().unwrap(),
+            policy_revision: 8.try_into().unwrap(),
         };
         let action = PreparedAction::new(facts, json!({})).unwrap();
         let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
@@ -369,6 +369,7 @@ mod tests {
             ("workspace.read", "workspace/file"),
             ("workspace.glob", "workspace/search"),
             ("workspace.grep", "workspace/search"),
+            ("workspace.list_scripts", "workspace/scripts"),
         ] {
             let read_facts = ActionFacts {
                 action_id: ActionId::try_from(action_id.to_owned()).unwrap(),
@@ -386,7 +387,7 @@ mod tests {
                     destination: ActionDestination::Local,
                     plugin: None,
                 },
-                policy_revision: 7.try_into().unwrap(),
+                policy_revision: 8.try_into().unwrap(),
             };
             let read_action = PreparedAction::new(read_facts, json!({})).unwrap();
             let read_evaluation = policy.evaluate(&read_action, SubjectTrust::Verified, None);

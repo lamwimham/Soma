@@ -68,11 +68,11 @@ content model and the Control Center remain.
   slots; an add-guide `+` control when the pane has no Guide; a split control; and top-right pane
   chrome (fullscreen, collapse). In fullscreen the strip clears the macOS traffic lights and is a
   window drag region.
-- **Pages and resources:** page tabs are Guide, Files, Results, Activity and Context; resource
+- **Pages and resources:** page tabs are Guide, Files, Artifacts, Activity and Context; resource
   tabs are Preview tabs for files (`soma-resource://file/<path>`, deduped by content id per path
   and titled with the basename) and Terminal tabs (`terminal:<terminal id>`, multiple instances
   deduped per backend id). Pages are unique per pane. Guide is a compass hero with capsule entries
-  (Workspace files, Results, Activity, Terminal, plus conditional Context); picking an entry
+  (Workspace files, Artifacts, Activity, Terminal, plus conditional Context); picking an entry
   replaces the Guide tab in place and closes it.
 - **Panes and docks:** Split right moves the active tab to a new right pane while the source pane
   keeps its remaining tabs; splitting a pane with fewer than two tabs is disabled. Edge drops
@@ -99,12 +99,12 @@ content model and the Control Center remain.
   reload and change-folder icon controls; rows use folder/file icons, lazy directory expansion
   with loading/empty/error notes, and clicking a file opens a preview tab in the originating pane
   while keeping the Files tab. Preview loads bounded text or binary metadata; errors stay inline.
-- **Results and Activity:** Results is the artifact shelf for successful output-producing tool calls;
-  Activity is the complete turn-grouped execution trace of every committed tool call, including
-  failures and process-only steps. Conversation tool rows toggle their own bounded inline details;
-  file artifacts open Preview or their default app, script/output artifacts open the result preview,
-  while Activity steps expand inline trace details and can locate/highlight their conversation tool
-  row. See [Results and Activity](#results-and-activity-179-193).
+- **Artifacts and Activity:** Artifacts is the file shelf for workspace files produced or run in
+  this conversation; Activity is the complete turn-grouped execution trace of every committed tool
+  call, including failures and process-only steps. Conversation tool rows toggle their own bounded
+  inline details; artifact cards open Preview or their default app and the card action locates the
+  matching artifact, while Activity steps expand inline trace details and can locate/highlight
+  their conversation tool row. See [Artifacts and Activity](#artifacts-and-activity-179-193).
 - **Keyboard:** `Cmd/Ctrl+Alt+B` toggles the Workbench; `Cmd/Ctrl+P` opens or focuses Files;
   `Cmd/Ctrl+\` splits the active pane when it has at least two tabs; `Cmd/Ctrl+Alt+Enter` toggles
   Workbench fullscreen;
@@ -171,7 +171,7 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
   actions open Preview/native apps; a text/code file opens Preview in the originating pane; a
   compaction boundary opens Context (#155); a worker conversation opens an embedded conversation
   tab (#160). Model/MCP error deep links open Control Center rather than Workbench.
-- Guide is a launcher: Workspace files, Results, Activity, Terminal (disabled with a Read Only
+- Guide is a launcher: Workspace files, Artifacts, Activity, Terminal (disabled with a Read Only
   explanation; #162), conditional Context (#155) when a checkpoint exists, Browser (#163) only
   when its capability and security gates ship, and extension entries (Plan, Deliverables,
   Schedule, Timeline, Inspector, embedded conversations, #164) only when registered. Entries
@@ -184,8 +184,8 @@ track/panel transition. `aria-expanded`, `aria-label`, and tooltips follow the a
 | --- | --- | --- |
 | Files | Workspace path header (click to change folder), Reload, Change folder; lazily expanded directory tree with loading/empty/error states | Text/code opens Preview in the originating pane; images, PDF, Office, audio/video and archives launch the default associated app (#175); directories expand; current file can be marked |
 | Preview | File name, relative path and bytes header; bounded literal text body; binary/oversize metadata states | Preview header offers **Open** (default app) and **Open With…** (installed application chooser); errors inline/toast with stable codes; deduped per file path |
-| Results | Artifact shelf: page intro, counted deduped successful artifact cards (kind pill File/Script output/Output, path or summary, tool name); errors and process-only context tools excluded | Opened from Guide/Workbench; file cards open Preview or the default app by `fileOpenMode`; script/output cards open the bounded result preview modal; empty state shown when none; read-only and literal-text |
-| Activity | Complete execution timeline: page intro, all turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; includes failures and process-only calls; later background/worker activity (#160) | Selecting a step toggles inline trace details (never the Results preview); **Show in conversation** expands compacted history and folded turn process if needed, scrolls to and highlights the matching conversation tool row; distinct from Results (#179/#193); read-only and literal-text |
+| Artifacts | Artifact shelf: page intro, counted successful produced workspace files deduped by normalized path (kind pill File/Script, path, tool name); `write_file` and exit-0 `run_script` only, script runs merged into the file entry; questions, MCP/read-only tools and errors excluded | Opened from Guide/Workbench or a tool card's **View in Artifacts** (locates and highlights the entry); cards open Preview or the default app by `fileOpenMode`; empty state shown when none; read-only and literal-text |
+| Activity | Complete execution timeline: page intro, all turns grouped chronologically with turn/time headings, call counts, step markers, tool name, outcome badge, summary and optional duration; includes failures and process-only calls; later background/worker activity (#160) | Selecting a step toggles inline trace details (never the result preview); **Show in conversation** expands compacted history and folded turn process if needed, scrolls to and highlights the matching conversation tool row; distinct from Artifacts (#179/#193); read-only and literal-text |
 | Context (#155) | Latest compaction summary as untrusted literal text, shadowed message range, model/prompt version, input/output token metadata, checkpoint id and timestamp | Opens/focuses from the conversation compacted-history divider (`View summary`) or `soma-resource://context` (`compaction-summary` alias); one per pane; read-only; Guide entry appears only when a checkpoint exists |
 | Terminal (#162) | Scoped PTY session with workspace-root cwd, numbered title, running/exited/closed status, bounded literal output, labeled input and interrupt control | Multiple instances per session (deduped by terminal id); Guide card disabled in Read Only; Workspace Write runs under the shared Seatbelt boundary; closing the tab kills the process group; stale tabs show closed state; no reconnect after restart |
 | Browser (#163) | Isolated browser surface with address bar, back/forward/reload, loading and error states | Allowed-origin policy fails closed with stable errors; explicit external open; no host IPC or credential exposure; multiple instances |
@@ -198,25 +198,29 @@ pane; it is disabled for panes with fewer than two tabs with the catalog explana
 `ui.workbench.split_requires_tabs`. Edge-drop splits require at least two tabs in the source pane,
 move the dragged tab into the new pane, and never seed a duplicate Guide; a lone tab can still
 float outside the panel. At most two horizontal panes remain; closing a non-root pane's last tab
-merges it back. Page tabs (Guide, Files, Results, Activity, Context) are unique per pane; the `+`
+merges it back. Page tabs (Guide, Files, Artifacts, Activity, Context) are unique per pane; the `+`
 Open Guide control stays hidden when the pane already has Guide. Resource tabs (Preview by file
 path, Terminal, Browser) allow multiple instances and dedupe by content id.
 
-### Results and Activity (#179, #193)
+### Artifacts and Activity (#179, #193, #244)
 
-Results is artifact-oriented: `collectArtifacts` in `ui/workbench.js` keeps only successful
-(`outcome: result`) output-producing tool calls, excludes process-only context tools
-(`memory_search`, `load_skill`, `workspace_list`, `workspace_read`) and errors, classifies
-`write_file` as **File**, `run_script` as **Script output**, and other successful non-process tools
-as **Output**, and extracts a target path from the result body JSON (falling back to a complete
-prefix path or the `File written:` summary). File and script artifacts are deduped by kind and
-path, keeping the latest call and presenting artifacts in latest-updated order. Its page intro uses
-`ui.results.eyebrow/title/subtitle`, followed by a counted section of artifact cards with a kind
-pill, path or summary, tool name and deep-link target. File artifacts open Preview for text/code or
-the default application for rich media through `fileOpenMode`; script/output artifacts open the
-bounded result preview modal. Conversation tool rows expand their own bounded details and keep
-`.tool-line[data-call-id]` anchors for Activity locate; Results remains the Workbench artifact shelf;
-empty state copy describes retained outputs.
+Artifacts is artifact-oriented: `collectArtifacts` in `ui/workbench.js` keeps only successful
+output-producing tool calls through the shared `artifactTarget` / `isArtifactToolCall` check:
+`write_file` (File) and `run_script` with a structured `exit_code` of `0` (Script). Interactive
+`ask_question`, MCP tools, process-only context tools (`memory_search`, `load_skill`,
+`workspace_list`, `workspace_read`), errors, and non-zero script exits stay in Activity only. The
+backend `ToolView` exposes the normalized workspace-relative `path` and structured `exit_code`
+(#244); the UI never parses result bodies, truncated JSON, or localized `File written:` summaries
+for paths. Entries are deduped by normalized path: writing and running the same path merge into
+one entry (`callIds` keeps every contributing call), and entries are presented
+most-recently-updated first. Its page intro uses `ui.results.eyebrow/title/subtitle`, followed by
+a counted section (`a11y.results_count`) of artifact cards with a kind pill, path and tool name.
+Cards open Preview for text/code or the default application for rich media through `fileOpenMode`;
+the conversation card action **View in Artifacts** appears only when the same eligibility check
+passes and opens the shelf with the matching entry scrolled into view and briefly highlighted.
+Conversation tool rows expand their own bounded details and keep `.tool-line[data-call-id]`
+anchors for Activity locate; Artifacts remains the Workbench artifact shelf; empty state copy
+describes retained produced files.
 
 Activity is process/timeline-oriented: its page intro uses `ui.activity.*`, and the page groups
 every committed tool call (including errors and process-only calls) by assistant message in
@@ -224,19 +228,20 @@ chronological order as turns (`Turn {index}`, formatted turn time, call count). 
 timeline marker, tool name, outcome badge, summary, optional duration (`duration_ms` or
 `elapsed_ms`, rendered as ms or seconds) and call reference. Selecting a step toggles accessible
 inline trace details (`aria-expanded`/`aria-controls` region with literal formatted body bounded
-by the history body cap, or an explicit "No output recorded." state); it never opens the Results
-preview modal. When a matching `.tool-line[data-call-id]` exists, the detail offers **Show in
+by the history body cap, or an explicit "No output recorded." state); it never opens the Artifacts
+shelf or a result preview. When a matching `.tool-line[data-call-id]` exists, the detail offers **Show in
 conversation**, which closes transients (Control Center, maximized conversation, Workbench
 fullscreen; in a narrow auto-fullscreen viewport it collapses the Workbench), expands compacted
 history when the line is shadowed, scrolls it into view, focuses the line and briefly highlights
-it with `.is-located`. Empty states use distinct Results and
+it with `.is-located`. Empty states use distinct Artifacts and
 Activity copy. Both pages render committed history only, read-only and literal-text, bounded by the
 existing history page (`MAX_HISTORY_PAGE`), and are persisted per pane by the Workbench dock model.
 
 Process data that is not in the committed history yet is a documented follow-up; Activity can
-consume these fields without changing Results when available: stable `turn_id`, tool `duration_ms`
+consume these fields without changing Artifacts when available: stable `turn_id`, tool `duration_ms`
 (or `started_at`/`finished_at`), `worker_id`/`parent_call_id`, and an activity `kind` for
-background/worker entries (#160). No new backend payload is introduced in #179 or #193.
+background/worker entries (#160). No new backend payload was introduced in #179 or #193; #244 adds
+only the structured `path` and `exit_code` fields to `ToolView`.
 
 ### Context checkpoint surface (#155)
 
@@ -340,7 +345,7 @@ text or a tool starts, and events carry the turn `request_id` to the originating
 events are ignored (#205). Tool events carry only call id, name, state,
 bounded summary, outcome, and optional duration — never arguments or result bodies. Specialized
 tool cards (#208) render bounded file, script, memory-search, skill, and generic result details
-with safe fallbacks and Results/Preview actions; #209 adds the assistant reply copy action with
+with safe fallbacks and Artifacts/Preview actions; #209 adds the assistant reply copy action with
 success/failure feedback and keeps wide Markdown content and long threads bounded (presentation
 policy modes remain deferred). Catalog keys `ui.conversation.*` and `a11y.reasoning_details` cover
 labels.
@@ -350,7 +355,7 @@ labels.
 - #175: conversation Maximize/Restore, type-aware file opening (Open / Open With…), remove
   composer helper copy.
 - #178: Split semantics move the active tab, single-tab split disabled, no duplicate Guide.
-- #179/#193: Results vs Activity differentiation and artifact/timeline split.
+- #179/#193: Artifacts vs Activity differentiation and artifact/timeline split.
 - #187/#197–#200: Conversation Rendering milestone (#12): Markdown foundation (#197, shipped),
   structured turns/process rows (#198, shipped), persisted blocks/live events (#199, shipped),
   follow-up streaming-budget (#204) and live-process ordering/scope (#205) fixes, specialized
@@ -374,8 +379,8 @@ toast. Startup keeps the default `~/SomaWorkspace` when no valid absolute folder
 ## Scope shipped in the Chat first slice (#115 and follow-ups)
 
 This section records the original Chat slice behavior; where it names top-bar buttons or the
-Results shelf, the current locations are the header utilities, the Control Center, and the
-Workbench Results tab described above.
+Artifacts shelf, the current locations are the header utilities, the Control Center, and the
+Workbench Artifacts tab described above.
 
 ## Scope shipped in the Chat first slice (#115 and follow-ups)
 
@@ -383,9 +388,9 @@ Workbench Results tab described above.
 
 - Empty state with the product promise and composer; thread restores from `history`.
 - User bubbles, assistant text, and one clickable line per tool call (outcome icon, summary,
-  tool name). Clicking a line opens or focuses Results; Results file artifacts open the file and
-  script/output artifacts open the result preview, while Activity steps expand inline trace
-  details.
+  tool name). Clicking a line expands inline details and the **View in Artifacts** action opens or
+  focuses Artifacts and locates the produced entry; artifact cards open the produced workspace
+  file, while Activity steps expand inline trace details.
 - Assistant text streams into a transient draft with a caret through `model-stream` events;
   the draft is display-only and the committed turn replaces it. A new model round clears the
   previous round's draft, while tool results still appear only in the committed turn.
@@ -412,7 +417,7 @@ Workbench Results tab described above.
 - `bootstrap.provider.mode == "unconfigured"` opens the split setup card instead of the app.
 - Fields: provider (`deepseek`), HTTPS endpoint, model, and API key. The key is sent only over
   IPC; it is stored in `credentials.json` (0600 permissions on Unix) and never written to
-  `provider.json`, chat, Results, or logs. Non-secret fields are written atomically
+  `provider.json`, chat, Artifacts, or logs. Non-secret fields are written atomically
   to `provider.json` after the new host is assembled. Soma no longer uses the OS keychain.
 - **Connect & continue** calls `configure_provider`. Empty key shows the catalog key hint;
   invalid endpoint/model/setup failures keep the user on the card with `ui.setup.error_connect`.
@@ -439,23 +444,24 @@ prompt, skill, or file content without a card. Denials and other failures still 
 The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 `SOMA_APPROVAL_MODE` were removed.
 
-### Results shelf
+### Artifacts shelf
 
-- The top bar **Results** button opens a right-hand shelf. In-flow on wide windows (default
+- The top bar **Artifacts** button opens a right-hand shelf. In-flow on wide windows (default
   1100 px window), overlay on narrow windows (≤980 px).
-- The shelf lists real tool outcomes from this conversation's committed messages (tool name,
-  outcome, catalog summary). A failed tool outcome uses the amber icon; otherwise green.
-- Selecting a result opens a preview modal with kind, tool, call id, outcome, summary, and the
-  raw structured body formatted when it is JSON. Bodies are the backend's existing bounded
-  representation (truncated by `history_views`); no new payload is exposed to the UI.
-- The shelf does not create or pretend to create slides, documents, or images. Those are
-  deferred with the deliverables milestone below.
+- The shelf lists workspace files produced or run in this conversation's committed messages
+  (`write_file`, successful `run_script`), deduped by normalized path with script runs merged into
+  the file entry. Questions, MCP searches, read-only tools, and failures are excluded.
+- Selecting an artifact opens the workspace file through the validated file-open boundary (Preview
+  for text/code, the default application for rich media). Each card shows the path, kind pill, and
+  tool name.
+- The shelf does not create or pretend to create slides, documents, or images, and has no result
+  preview modal. Those are deferred with the deliverables milestone below.
 
 ### Memory drawer
 
-- The top bar **Memory** button opens a right-hand drawer. Only one of Results, Memory, Skills,
+- The top bar **Memory** button opens a right-hand drawer. Only one of Artifacts, Memory, Skills,
   and MCP is open at a time; the drawer is in-flow on wide windows and an overlay at ≤980 px,
-  matching Results.
+  matching Artifacts.
 - **Search** calls `memory_search` with a non-empty query and renders matching items. **Save**
   calls `memory_capture`, prepends the new item when no search is active, and reports the catalog
   confirmation.
@@ -468,7 +474,7 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 ### Skills drawer
 
 - The top bar **Skills** button opens a right-hand drawer that lists the Skills discovered from
-  the user and project roots. It is mutually exclusive with Results and Memory and uses the same
+  the user and project roots. It is mutually exclusive with Artifacts and Memory and uses the same
   in-flow/overlay behaviour.
 - **Refresh** re-discovers both roots through `refresh_skills`; the same catalog snapshot is used
   by later model turns, so new or edited Skills are visible to the tool loop. **Inspect** calls
@@ -481,7 +487,7 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 ### MCP drawer
 
 - The top bar **MCP** button opens a right-hand drawer over servers configured in `mcp.json`.
-  It is mutually exclusive with Results, Memory, and Skills and follows the same
+  It is mutually exclusive with Artifacts, Memory, and Skills and follows the same
   in-flow/overlay behaviour. Servers are not connected automatically at launch.
 - Each row shows the server id, connection state, and, when ready, the server name/version,
   transport, and advertised capabilities grouped by kind. **Connect**, **Disconnect**, **Retry**,
@@ -510,7 +516,8 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
   no microphone button or fake voice affordance is shown.
 - **Compact / separate window**: no multi-window Tauri management or compact mode is included.
 - **Deliverables / artifacts**: no first-class artifact model, generation, storage, preview, or
-  export. The Results shelf only collects successful tool outputs and references.
+  export. The Artifacts shelf only lists workspace files produced by `write_file` or successful
+  `run_script`; explicit delivery and a persisted artifact view are follow-ups (#245, #246).
 - **Router and worker sessions**: no orchestrator, workstream, or worker-session routing is
   included.
 - **MCP connection configuration and credential references** (#149), activity timeline, and
@@ -600,7 +607,7 @@ no shell, filesystem, or network plugin is installed for the webview.
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The app/Dock icon is unchanged.
 - Project chip/switcher: the conversation header shows the active Project or Inbox in a compact chip; clicking opens a dialog popover with search, pinned/recent Projects, Inbox entry, and New Project. Search and arrow-key navigation work with the keyboard; Escape closes and returns focus to the chip; each Project can be pinned. Switching activates that Project's Lead Session, restores drafts, scroll, questions, and its Workbench dock layout, and leaves background Sessions running. Control Center → Projects provides rename, aliases/summary editing, archive/restore, duplicate, merge-into, pin, and delete with inline errors and confirmations. Project switching remains explicit; no permanent project sidebar or automatic routing is added.
 - AskQuestion cards appear beside the original tool step and stay visible outside folded process details. Single questions offer Answer, Skip, and Later. Batch cards support individual inputs, multi-select, explicit skips, and Save progress. Continue requires each required item to be answered or skipped and skips blank optional items. Submitting either kind of card starts a new Turn in the same Session. The original card becomes read-only with the submitted answers, and the continuation renders below it. Saved progress and resolved cards survive restart. All labels come from the catalog.
-- Accessibility: labelled composer, send, Stop, Results toggle/drawer, Memory/Skills/MCP drawers,
+- Accessibility: labelled composer, send, Stop, Artifacts toggle/drawer, Memory/Skills/MCP drawers,
   preview dialog, and setup dialog; focus returns to the preview trigger when it closes;
   `Escape` closes preview then the active
   drawer; status regions announce provider and error states; reduced-motion disables animations.
@@ -621,8 +628,9 @@ no shell, filesystem, or network plugin is installed for the webview.
   view mapping).
 - A process-only browser mock of the Tauri commands/events (not committed; kept under the
   ignored `.oil-ui/` workspace) was screenshotted at 1440×900 and 1100×760 for: first-run
-  setup and validation, empty state, offline error + retry, Stop, echo provider, Results shelf,
-  and result preview. No console errors or horizontal overflow were reported. Approval-card and
+  setup and validation, empty state, offline error + retry, Stop, echo provider, and Artifacts shelf
+  (the result preview modal mentioned in older probes was removed in #244). No console errors or
+  horizontal overflow were reported. Approval-card and
   session-chip screenshots from before 2026-12-27 are historical; that UI was removed.
 - A temporary process-only browser mock for the turn-stop path exercised **Stop** during
   `model-stream` deltas, an initial `cancel_turn` miss followed by a successful retry, suppression

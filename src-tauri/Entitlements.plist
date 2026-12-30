@@ -2,8 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Wasmtime needs JIT executable memory under the hardened runtime. -->
-	<key>com.apple.security.cs.allow-jit</key>
-	<true/>
+	<!-- 桌面构建默认关闭可选 Wasm 运行时（agent-host 的 wasm-plugins），因此不申请 JIT 权限。
+	     若为启用 Wasm 插件的构建打包，需要恢复 com.apple.security.cs.allow-jit。 -->
 </dict>
 </plist>

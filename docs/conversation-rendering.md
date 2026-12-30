@@ -16,7 +16,7 @@ Goals:
   final answer, instead of flattening a turn to one text blob plus detached tool lines.
 - Match DSH's information hierarchy: a live process while working, a foldable process summary when
   a turn settles, independently expandable reasoning/tool rows, and a visible final answer.
-- Keep the conversation column as the canonical workspace: Workbench Results (artifacts, #193) and
+- Keep the conversation column as the canonical workspace: Workbench Artifacts (artifacts, #193) and
   Activity (complete trace, #193) remain shelves, not substitutes for in-turn rendering.
 - Keep all existing invariants: local storage, UTC timestamps, catalog copy with stable keys,
   reduced-motion support, literal-text defaults for sensitive or failure data, and deterministic
@@ -27,7 +27,7 @@ Non-goals for the first delivery slices:
 - Rich chat features such as branching, regenerate/edit, attachments gallery, voice, or multi-agent
   Workers UI.
 - Math/KaTeX, syntax highlighting, embedded HTML sandboxing, or automatic remote image loading.
-- Replacing the Workbench Results/Activity pages or the Context checkpoint surface.
+- Replacing the Workbench Artifacts/Activity pages or the Context checkpoint surface.
 
 ## Reference observations
 
@@ -286,11 +286,11 @@ Slice 2 (#198) renders the generic disclosure row, lifecycle states, localized t
 bounded inline body, file-open action, durations, and `.tool-line[data-call-id]` anchors. Slice 3
 (#199) feeds live `tool_started`/`tool_finished` updates into a live process strip and persists
 `duration_ms` into committed history. Slice 4 is split into #208 (specialized result cards
-and bounded Results/Preview links) and #209 (message actions and presentation polish);
-Activity/Results keep their existing formatting.
+and bounded Artifacts/Preview links) and #209 (message actions and presentation polish);
+Activity/Artifacts keep their existing formatting.
 
 Every tool call becomes a disclosure row with a shared generic shape plus tool-specific expanded
-cards. The conversation, Activity (#193), and later Results links should share state/outcome
+cards. The conversation, Activity (#193), and later Artifacts links should share state/outcome
 formatting where practical rather than reimplementing labels.
 
 - **Lifecycle states:** `preparing` (arguments being validated), `running` (spinner/shimmer + live
@@ -302,7 +302,7 @@ formatting where practical rather than reimplementing labels.
   only after `ok`; clicking opens Preview or the native app according to `fileOpenMode` (#175).
 - **Expanded body (lazy, bounded):** mounted on first open. Generic fallback shows bounded
   formatted arguments/result details. Specialized cards for Soma tools:
-  - `write_file` -> file card: path, bytes, open-file action; content stays in Preview/Results.
+  - `write_file` -> file card: path, bytes, open-file action; content stays in Preview/Artifacts.
   - `run_script` -> terminal card: script path/interpreter, exit-code badge, bounded stdout/stderr,
     duration; non-zero exits use error styling even if the tool envelope returned a result.
   - `memory_search` -> search card: match count and bounded literal matches.
@@ -311,14 +311,15 @@ formatting where practical rather than reimplementing labels.
   - Specialized cards mount lazily, cap text at 1600 characters and match lists at 8 entries, and
     fall back to the generic bounded card when result JSON is missing, truncated, or malformed.
     Literal values are inserted with DOM text APIs; `.tool-card-open-file` reuses the validated
-    workspace file-open boundary and `.tool-card-open-results` opens the Results Workbench page for
-    artifact-producing tools without reintroducing the preview modal.
+    workspace file-open boundary and `.tool-card-open-results` opens the Artifacts Workbench page and
+    locates the produced entry for successful `write_file` / exit-0 `run_script` calls only (#244),
+    without reintroducing the removed preview modal.
   - Future terminal/workspace tools extend the same variant map (`read`, `write`, `bash`, `search`,
     `web`, `others`).
 - **Boundaries and navigation:** raw output respects the existing result body bound
-  (`MAX_HISTORY_PAGE`/history body cap); larger content stays in Results/Preview. The row keeps its
+  (`MAX_HISTORY_PAGE`/history body cap); larger content stays in Artifacts/Preview. The row keeps its
   `call_id` anchor so "Show in conversation" from Activity (#193) can locate and highlight it. A
-  small Inspect/Results affordance may deep-link to Workbench without making the row itself navigate
+  small Inspect/Artifacts affordance may deep-link to Workbench without making the row itself navigate
   away when clicked (click toggles inline details, matching DSH).
 - Tool execution is event-driven: a running row updates in place by `call_id` as start/result
   events arrive, then settles; it never reorders settled turns.
@@ -339,7 +340,7 @@ adds live reasoning/tool lifecycle rows during the active turn; notice rows rema
   (#155) or Control Center where appropriate. The existing compacted-history divider stays in the
   thread and keeps working alongside turn folding.
 - Scroll behavior: follow streaming only while the user is near the bottom; folding or expanding a
-  turn preserves the visible anchor, and jumping to Activity/Results lines uses the existing
+  turn preserves the visible anchor, and jumping to Activity/Artifacts lines uses the existing
   `revealConversation`/locate rules. Respect reduced motion for smooth scroll/folding.
 
 ## 8. Implementation architecture for Soma
@@ -360,7 +361,7 @@ browser:
 - `ui/app.js`: projects `state.serverMessages` with `turnMeta` from live turn results, renders turns,
   resets session state, routes Activity locate through `revealConversationTool`, filters
   `model-stream` events by the active `request_id`, flushes intermediate streaming text into the
-  live process before tools/process items, and keeps streaming drafts, Results/Activity, compaction
+  live process before tools/process items, and keeps streaming drafts, Artifacts/Activity, compaction
   boundary, and composer integration.
 - `ui/style.css`: add a conversation/Markdown/process section using existing surface/typography
   tokens; avoid raw color literals or new design sprawl.
@@ -371,7 +372,7 @@ browser:
 ## 9. Delivery slices
 
 Each slice lands with tests, English docs, and no regressions to existing history restore,
-compaction divider, Results/Activity, or terminal behavior.
+compaction divider, Artifacts/Activity, or terminal behavior.
 
 1. **Markdown foundation (implemented #197):** vendor the `marked` lexer (or internal tokenizer
    behind the same interface), implement `ui/markdown.js`, safe DOM rendering, code-copy, link/image
@@ -387,7 +388,7 @@ compaction divider, Results/Activity, or terminal behavior.
    compatibility; live process rows during the active turn; running shimmer/elapsed status,
    turn fold-on-completion, failed/stopped behavior, and scroll anchoring.
 4. **Tool cards and chrome (split):** #208 implements specialized cards for
-   write/script/search/skill/MCP with bounded fallbacks and Results/Preview links; #209 adds an
+   write/script/search/skill/MCP with bounded fallbacks and Artifacts/Preview links; #209 adds an
    assistant reply copy action with shared clipboard fallback/feedback, keeps wide Markdown
    tables/code and long threads bounded, and schedules optional presentation policy modes
    (`compact`/`detailed`/`verbose`) for a later explicit decision.

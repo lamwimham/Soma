@@ -1,0 +1,211 @@
+# Hook system (proposed)
+
+Status: **Proposed** — design accepted 2026-12-30; implementation is tracked in
+[hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone **Hook System**.
+This document changes no runtime behavior.
+
+## Problem
+
+`AgentLoop::run_turn` (`crates/app/src/agent.rs`) already has clear stages: admit, context
+assembly (`plan_request`), model authorization, model call, tool dispatch (`dispatch_batch`),
+context compaction (`compact_context`), and stop (`stop_outcome`). Every cross-cutting behavior
+added today lands directly in that loop or in `ContextManager`: context injection, budget and
+routing decisions, audit, memory, and future automation. Two pressures follow:
+
+- **In-repo features**: each new concern edits a 1700-line orchestration file, couples unrelated
+  behavior, and cannot be tested without assembling most of the loop.
+- **User automation**: users and plugins need deterministic behavior on lifecycle events (block a
+  dangerous command, lint after a write, notify on stop) without waiting for a Rust change, and
+  without a model deciding whether the rule applies.
+
+Both need the same primitive: a typed, ordered extension point on the existing loop. They differ
+only in trust: built-in hooks are compiled in and trusted; user hooks cross a trust boundary and
+must be policy-checked, granted, sandboxed, and audited like any other external action.
+
+Prior art reviewed: AgentScope v2 middleware (`MiddlewareBase`, onion hooks with
+`next_handler`), and product hooks in Qoder / Claude Code style (config-declared commands on
+lifecycle events, exit-code blocking). The design below keeps typed, ordered interception for
+in-process hooks but replaces onion closures with a fold over typed values, and rejects free-form
+`dict` payloads and shared mutable state.
+
+## Decision
+
+1. **One kernel, two tiers.** A single set of hook points, payload types, and a chain runner in
+   `agent-core`. Built-in hooks and user hooks implement the same contract; only the
+   registration path, payload projection, and execution adapter differ.
+2. **Hook points follow existing loop stages**, not a new lifecycle. The initial set is small and
+   treated as public API.
+3. **Two invocation shapes, separated in the type system**: `Observer` (read-only, failure
+   isolated) and `Interceptor` (may replace or deny, ordered).
+4. **Zero hooks is the identity behavior.** With no hooks registered, `run_turn` must produce
+   byte-identical outcomes to today.
+5. **User hook output is untrusted input.** It can deny or append bounded context text; it can
+   never enter the system-instruction sections, alter tool arguments after preparation, or touch
+   approval facts.
+
+## Hook points
+
+| Point | Where in `run_turn` | Shape | Allowed effect |
+| --- | --- | --- | --- |
+| `UserPromptSubmit` | After admission, before the first `plan_request` | Interceptor | Deny with a stable code |
+| `ContextAssemble` | Inside `plan_request`, after `ContextManager::plan` produces a draft | Transformer (same-type in/out) | Append or drop tagged context segments |
+| `PreModelCall` | After `authorize_model_request`, before `provider.generate` | Interceptor | Deny; restrict `tool_choice`; select model |
+| `PostModelCall` | After a model response is accepted | Observer | Record usage only |
+| `PreToolUse` | In `dispatch_batch`, after `tool.prepare` and authorization, before execution | Interceptor | Deny with a stable code |
+| `PostToolUse` | After a tool result is committed | Observer | Record, notify, write back |
+| `PreCompact` / `PostCompact` | Around `compact_context` | Observer | Record, persist summaries |
+| `Stop` | In `stop_outcome`, before the execution is committed | Observer (blocking variant deferred) | Record, notify |
+
+Out of scope for the first set: per-token streaming events, subagent lifecycle (no subagents in
+the loop yet), MCP-specific events, and worktree or file-watcher events.
+
+## Contract
+
+Defined in `agent-core`; no adapters or I/O. Interceptors use a **fold** shape (each hook
+transforms the value and passes it on) rather than onion closures around `next_handler`: Rust
+async recursion over streamed generators is costly, and every effect this design needs
+(append context, rewrite a field, deny) is expressible as a typed transform.
+
+```rust
+pub struct HookContext<'a> {
+    pub scope: &'a ConversationScope,
+    pub execution_id: Uuid,
+    pub now: DateTime<Utc>,
+}
+
+pub struct HookDenial {
+    pub code: &'static str, // stable code, e.g. "hook_denied"
+    pub message: String,    // tool error / log text only
+}
+
+#[async_trait]
+pub trait Interceptor<T>: Send + Sync {
+    fn name(&self) -> &str;
+    fn priority(&self) -> i32 { 0 }
+    async fn intercept(&self, cx: &HookContext<'_>, input: T) -> Result<T, HookDenial>;
+}
+
+#[async_trait]
+pub trait Observer<T>: Send + Sync {
+    fn name(&self) -> &str;
+    fn priority(&self) -> i32 { 0 }
+    async fn observe(&self, cx: &HookContext<'_>, event: &T) -> Result<(), HookError>;
+}
+```
+
+- Each point has one payload struct (`ToolUseEvent`, `ContextPlan`, `StopEvent`, ...). Payloads
+  are structs, not maps; adding a field must break compilation at every consumer instead of
+  silently changing behavior.
+- The registry keeps one ordered `Vec` per point, sorted by `(priority, registration order)` at
+  registration time. Built-ins register before user hooks. Order is deterministic and covered by
+  a test; it is not derived from plugin load order.
+- `run_interceptors` folds a value through the chain and short-circuits on the first `Err`; the
+  runner is a plain async function, not a trait object wrapper. `run_observers` calls every
+  observer, records each failure as a failed `HookRun`, and never returns `Err`.
+- Failure policy is fixed per point: `Err` is a denial at `UserPromptSubmit`, `PreModelCall`, and
+  `PreToolUse`; at `ContextAssemble` an `Err` is treated as "this injection failed", the previous
+  value is kept, and the run is recorded as failed. No per-hook override.
+- Hooks receive a `HookContext` (scope, execution id, now, cancellation) and nothing else. There
+  is no handle to `AgentLoop` internals or mutable loop state.
+
+## Ownership by crate
+
+| Crate | Responsibility |
+| --- | --- |
+| `agent-core` | `HookPoint`, payload and decision types, `Hook` trait, pure `HookChain` runner, stable error codes |
+| `agent-app` | Calls `HookChain` at the points above; owns built-in hook implementations (audit observer, context/memory injection, budget, compaction observer) |
+| `agent-host` | Composition root: registers built-ins, loads and merges user configuration, wraps user hooks in policy/grant/audit |
+| `agent-infra` | Out-of-process handler adapter: spawn, stdin/stdout JSON, timeout, sandbox, output validation |
+| `src-tauri` | Surfaces `HookRun` records in turn events and the per-turn hook summary |
+
+## User hooks
+
+- **Declaration**: `~/.soma/settings.json`, `<project>/.soma/settings.json`, and
+  `<project>/.soma/settings.local.json`, merged in that order; plugin manifests may declare a
+  `hooks` file. Each entry names an event, an optional matcher, a handler, and a timeout.
+- **Handlers, phase 1**: `command` only. Phase 3 adds `http`. `prompt` and `agent` handlers are
+  not planned: a hook exists to be deterministic.
+- **Wire format**: the handler reads one JSON object on stdin (`hook_event_name`, `session_id`,
+  `cwd`, plus event fields) and writes one JSON object on stdout. Exit code `0` passes, `2` denies
+  (stderr becomes the denial reason), anything else is a non-blocking error. Output is parsed
+  only when the hook is an `Interceptor` at a point that supports blocking.
+- **Payload projection**: user hooks receive a documented subset of the in-process payload, never
+  the full conversation history, system prompt, credentials, or approval evidence. `PreToolUse`
+  exposes tool name and arguments; `PostToolUse` exposes the tool result subject to the existing
+  redaction rules.
+- **Authorization**: every run is a policy action (`hook.run`, resource = event name + handler
+  kind) with an audit record carrying subject, decision, target, result, and duration. Undeclared
+  network access is denied. Commands run under the same sandbox as `run_script`.
+- **Limits**: default timeout 30 s, configurable per entry and capped; stdout and stderr are size
+  bounded; a timed-out hook is killed. A denied `PreToolUse` becomes a tool error result with
+  code `hook_denied`; the model sees the error, the turn does not crash.
+- **Injection rules**: text returned by a hook is tagged untrusted and appended only to the
+  untrusted-context section of the assembled request. It is never concatenated into
+  `instructions`, tool policy, or skill summaries.
+
+## Stable error codes
+
+`hook_denied`, `hook_timeout`, `hook_failed`, `hook_invalid_output`, `hook_unavailable`. Codes
+cross the SDK, IPC, and audit boundaries as structured data; denial reasons carry a message key
+and named arguments, not free text.
+
+## Observability
+
+Each invocation records `HookRun { point, name, source (Builtin | User | Plugin), duration_ms,
+outcome (Ok | Denied | Failed | Skipped), decision_code }`. Runs are emitted with the turn events
+and rendered as a per-turn summary, so "which hook ran, how often, how long, what it decided" is
+visible without enabling debug logs. No new persistence table in phase 1; if runs must survive
+the turn, that is a separate schema change with migration tests.
+
+## Invariants and failure modes
+
+- With zero hooks, every test that passes today passes unchanged.
+- A hook cannot bypass `authorize_model_request`, tool authorization, approval evidence, or audit.
+- Hook-injected text never acquires system-instruction authority.
+- Hook failure at a fail-closed point produces a typed denial, not an internal error; at a
+  fail-open point it produces a recorded `Failed` run and the turn continues.
+- Cancellation is checked before each hook and propagated into handler waits.
+- Built-in and user hooks share one contract test suite; user hooks run against a fake adapter.
+
+## Test matrix
+
+| Phase | Tests |
+| --- | --- |
+| 1 — kernel | Empty chain is identity; ordering by priority then registration; short-circuit; replace; deny; fail-open vs fail-closed per point; cancellation during a hook; payload round-trip contract fixtures |
+| 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
+| 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing; audit record written; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
+| 2 — UI | Per-turn summary lists runs, counts, durations, and outcomes; a failed hook is visible without logs |
+| 3 — plugins | Manifest-declared hooks register through the same path; undeclared event or handler is denied; `http` handler requires outbound capability and grant |
+
+## Rollout
+
+1. **Kernel and built-ins**: core types, `HookChain`, and the four points that cover existing
+   behavior (`ContextAssemble`, `PreToolUse`, `PostToolUse`, `Stop`); refactor audit and memory
+   injection into built-in hooks; contract tests. `PreModelCall`, `PostModelCall`, and compaction
+   points land here as no-op instrumentation.
+2. **User hooks**: configuration loading and merge, `command` adapter, policy/grant/audit
+   wrapper, sandbox, `HookRun` events and the per-turn summary in the UI.
+3. **Plugins and broader events**: manifest-declared hooks, `http` handler, blocking `Stop`,
+   remaining points as real consumers appear.
+
+## Alternatives considered
+
+- **Free-form middleware with `dict` payloads and shared state** (AgentScope style): fastest to
+  prototype, but untyped and lets extensions mutate loop internals; rejected for a security-
+  sensitive local-first host.
+- **Hooks only for users, built-ins stay inline**: leaves the in-repo coupling problem and
+  creates two extension mechanisms to document and test.
+- **Hooks only in-process**: users cannot automate without a Rust change, which is half the
+  motivation.
+- **Reuse the plugin/tool registry for hooks**: tool calls are model-driven and authorized per
+  call; hooks are lifecycle-driven and authorized per event. Sharing the registry would blur the
+  action identity and the approval model.
+
+## Open questions
+
+- Should `Stop` support blocking in phase 2 (continue the turn with a reason) or stay observe-only
+  until a concrete use case exists?
+- Should `ContextAssemble` hooks be allowed to drop segments as well as append, or only append
+  with explicit tags?
+- Which user-hook events need the project-level shared file to be trust-gated (committed by a
+  teammate) before running commands?

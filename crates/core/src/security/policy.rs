@@ -120,11 +120,19 @@ enum ActionClass {
 impl ActionClass {
     fn for_id(action_id: &ActionId) -> Option<Self> {
         Some(match action_id.as_str() {
-            "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
-            | "memory.write" | "skill.load" | "workspace.write" | "workspace.list"
-            | "workspace.read" | "workspace.glob" | "workspace.grep" | "question.ask" => {
-                Self::Local
-            }
+            "conversation.open"
+            | "conversation.list"
+            | "conversation.save"
+            | "memory.read"
+            | "memory.write"
+            | "skill.load"
+            | "workspace.write"
+            | "workspace.list"
+            | "workspace.list_scripts"
+            | "workspace.read"
+            | "workspace.glob"
+            | "workspace.grep"
+            | "question.ask" => Self::Local,
             "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
                 Self::Script
             }
