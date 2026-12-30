@@ -82,6 +82,7 @@ pub struct HookDenial {
 pub trait Interceptor<T>: Send + Sync {
     fn name(&self) -> &str;
     fn priority(&self) -> i32 { 0 }
+    fn source(&self) -> HookSource { HookSource::Builtin }
     async fn intercept(&self, cx: &HookContext<'_>, input: T) -> Result<T, HookDenial>;
 }
 
@@ -89,6 +90,7 @@ pub trait Interceptor<T>: Send + Sync {
 pub trait Observer<T>: Send + Sync {
     fn name(&self) -> &str;
     fn priority(&self) -> i32 { 0 }
+    fn source(&self) -> HookSource { HookSource::Builtin }
     async fn observe(&self, cx: &HookContext<'_>, event: &T) -> Result<(), HookError>;
 }
 ```
@@ -97,11 +99,15 @@ pub trait Observer<T>: Send + Sync {
   are structs, not maps; adding a field must break compilation at every consumer instead of
   silently changing behavior.
 - The registry keeps one ordered `Vec` per point, sorted by `(priority, registration order)` at
-  registration time. Built-ins register before user hooks. Order is deterministic and covered by
+  registration time (the core module exposes the stable `order_interceptors` / `order_observers`
+  helpers for this). Built-ins register before user hooks. Order is deterministic and covered by
   a test; it is not derived from plugin load order.
-- `run_interceptors` folds a value through the chain and short-circuits on the first `Err`; the
-  runner is a plain async function, not a trait object wrapper. `run_observers` calls every
-  observer, records each failure as a failed `HookRun`, and never returns `Err`.
+- `run_interceptors(point, hooks, cx, value, log)` folds a value through the chain and
+  short-circuits on the first `Err`; the runner is a plain async function, not a trait object
+  wrapper. Hooks declare their `source()` (default `Builtin`; user and plugin adapters override
+  it) and the caller passes the `point`, so `HookRunRecord` carries both without duplicating
+  point state on every hook. `run_observers(point, hooks, cx, event, log)` calls every observer,
+  records each failure as a failed `HookRun`, and never returns `Err`.
 - Failure policy is fixed per point: `Err` is a denial at `UserPromptSubmit`, `PreModelCall`, and
   `PreToolUse`; at `ContextAssemble` an `Err` is treated as "this injection failed", the previous
   value is kept, and the run is recorded as failed. No per-hook override.

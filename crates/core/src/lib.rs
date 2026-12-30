@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod conversation;
 pub mod credentials;
+pub mod hook;
 pub mod identity;
 pub mod mcp;
 pub mod memory;
