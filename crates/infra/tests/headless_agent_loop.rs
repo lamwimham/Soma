@@ -10,6 +10,7 @@ use agent_app::agent::{
 use agent_app::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
+use agent_app::hooks::{Hooks, ToolResultEvent, ToolUseEvent};
 use agent_app::security::prepare_action;
 use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, SkillSource};
 use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
@@ -17,6 +18,9 @@ use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ConversationStoreError, DispatchJournal,
     DispatchRecord, ExecutionState, ExecutionStop, MessageBody, ToolAttempt, ToolOutcome,
     TurnInput, TurnUpdate,
+};
+use agent_core::hook::{
+    HookContext, HookDenial, HookError, HookOutcome, HookPoint, HookSource, Interceptor, Observer,
 };
 use agent_core::identity::{AgentDid, DeviceId, ExecutionId};
 use agent_core::memory::{
@@ -3578,4 +3582,341 @@ async fn proactive_compaction_failure_falls_back_to_deterministic_context() {
         .messages
         .iter()
         .any(|message| message.text.contains("<conversation-checkpoint>")));
+}
+
+// ---------------------------------------------------------------------------
+// Hooks — PreToolUse / PostToolUse
+// ---------------------------------------------------------------------------
+
+struct DenyToolHook {
+    name: &'static str,
+    code: &'static str,
+    seen: Arc<Mutex<Vec<ToolUseEvent>>>,
+}
+
+#[async_trait]
+impl Interceptor<ToolUseEvent> for DenyToolHook {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn intercept(
+        &self,
+        _cx: &HookContext<'_>,
+        input: ToolUseEvent,
+    ) -> Result<ToolUseEvent, HookDenial> {
+        self.seen.lock().unwrap().push(input);
+        Err(HookDenial::new(self.code, "blocked by test hook"))
+    }
+}
+
+struct LoggingPreHook {
+    name: &'static str,
+    priority: i32,
+    order: Arc<Mutex<Vec<String>>>,
+    events: Arc<Mutex<Vec<ToolUseEvent>>>,
+}
+
+#[async_trait]
+impl Interceptor<ToolUseEvent> for LoggingPreHook {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn priority(&self) -> i32 {
+        self.priority
+    }
+
+    async fn intercept(
+        &self,
+        _cx: &HookContext<'_>,
+        input: ToolUseEvent,
+    ) -> Result<ToolUseEvent, HookDenial> {
+        self.order.lock().unwrap().push(self.name.to_owned());
+        self.events.lock().unwrap().push(input.clone());
+        Ok(input)
+    }
+}
+
+struct CapturePostObserver {
+    name: &'static str,
+    fail: bool,
+    seen: Arc<Mutex<Vec<ToolResultEvent>>>,
+}
+
+#[async_trait]
+impl Observer<ToolResultEvent> for CapturePostObserver {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn source(&self) -> HookSource {
+        HookSource::User
+    }
+
+    async fn observe(
+        &self,
+        _cx: &HookContext<'_>,
+        event: &ToolResultEvent,
+    ) -> Result<(), HookError> {
+        self.seen.lock().unwrap().push(event.clone());
+        if self.fail {
+            Err(HookError::new("hook_failed", "observer failure"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn pre_tool_use_hook_denies_before_execution_and_turn_completes() {
+    let db = Database::new();
+    let store = db.open();
+    seed_memory(&store, &agent_did(), "Tea is preferred.").await;
+
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![memory_search_call("call_1", "tea")]),
+        text_response("Handled without the tool."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new().with_pre_tool(Arc::new(DenyToolHook {
+        name: "guard",
+        code: "hook_denied",
+        seen: Arc::clone(&seen),
+    }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_hooks(hooks);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("What do I like?".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(outcome.reply.as_deref(), Some("Handled without the tool."));
+    assert_eq!(memory.searches(), 0, "denied tool must never execute");
+    assert_eq!(
+        authorizer.tool_calls(),
+        1,
+        "authorization precedes the hook"
+    );
+    assert_eq!(outcome.tool_calls.len(), 1);
+    assert_eq!(
+        tool_code(&outcome.tool_calls[0].outcome),
+        Some("hook_denied")
+    );
+
+    let denied = seen.lock().unwrap();
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0].tool_name, "memory_search");
+    assert_eq!(denied[0].arguments, json!({"query": "tea"}));
+    assert_eq!(denied[0].effect, ToolEffect::ReadOnly);
+
+    assert_eq!(outcome.hook_runs.len(), 1);
+    let run = &outcome.hook_runs[0];
+    assert_eq!(run.point, HookPoint::PreToolUse);
+    assert_eq!(run.name, "guard");
+    assert_eq!(run.source, HookSource::Builtin);
+    assert_eq!(run.outcome, HookOutcome::Denied);
+    assert_eq!(run.decision_code.as_deref(), Some("hook_denied"));
+}
+
+#[tokio::test]
+async fn post_tool_use_observers_see_committed_outcome_and_failures_are_isolated() {
+    let db = Database::new();
+    let store = db.open();
+    seed_memory(&store, &agent_did(), "Tea is preferred.").await;
+
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![memory_search_call("call_1", "tea")]),
+        text_response("You prefer tea."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let failing_seen = Arc::new(Mutex::new(Vec::new()));
+    let healthy_seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new()
+        .with_post_tool(Arc::new(CapturePostObserver {
+            name: "broken",
+            fail: true,
+            seen: Arc::clone(&failing_seen),
+        }))
+        .with_post_tool(Arc::new(CapturePostObserver {
+            name: "healthy",
+            fail: false,
+            seen: Arc::clone(&healthy_seen),
+        }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_hooks(hooks);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("What do I like?".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("You prefer tea."));
+    assert_eq!(outcome.tool_calls.len(), 1);
+    let committed = &outcome.tool_calls[0];
+    assert!(matches!(committed.outcome, ToolOutcome::Result { .. }));
+
+    for seen in [&failing_seen, &healthy_seen] {
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].call.call_id, "call_1");
+        assert_eq!(events[0].call.tool_name, "memory_search");
+        assert_eq!(events[0].call.execution_id, outcome.execution.execution_id);
+        assert_eq!(events[0].outcome, committed.outcome);
+        assert!(events[0].duration_ms.is_some());
+    }
+
+    let post_runs: Vec<_> = outcome
+        .hook_runs
+        .iter()
+        .filter(|run| run.point == HookPoint::PostToolUse)
+        .collect();
+    assert_eq!(post_runs.len(), 2);
+    assert_eq!(post_runs[0].name, "broken");
+    assert_eq!(post_runs[0].source, HookSource::User);
+    assert_eq!(post_runs[0].outcome, HookOutcome::Failed);
+    assert_eq!(post_runs[0].decision_code.as_deref(), Some("hook_failed"));
+    assert_eq!(post_runs[1].name, "healthy");
+    assert_eq!(post_runs[1].outcome, HookOutcome::Ok);
+}
+
+#[tokio::test]
+async fn pre_tool_hooks_run_in_priority_then_registration_order() {
+    let db = Database::new();
+    let store = db.open();
+    seed_memory(&store, &agent_did(), "Tea is preferred.").await;
+
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![memory_search_call("call_1", "tea")]),
+        text_response("Tea noted."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new()
+        .with_pre_tool(Arc::new(LoggingPreHook {
+            name: "first",
+            priority: 0,
+            order: Arc::clone(&order),
+            events: Arc::clone(&events),
+        }))
+        .with_pre_tool(Arc::new(LoggingPreHook {
+            name: "urgent",
+            priority: -3,
+            order: Arc::clone(&order),
+            events: Arc::clone(&events),
+        }))
+        .with_pre_tool(Arc::new(LoggingPreHook {
+            name: "second",
+            priority: 0,
+            order: Arc::clone(&order),
+            events: Arc::clone(&events),
+        }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_hooks(hooks);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("What do I like?".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Tea noted."));
+    assert_eq!(memory.searches(), 1);
+    assert_eq!(
+        *order.lock().unwrap(),
+        vec!["urgent", "first", "second"],
+        "priority then registration order, sorted once at registration"
+    );
+    assert_eq!(events.lock().unwrap().len(), 3);
+    let names: Vec<_> = outcome
+        .hook_runs
+        .iter()
+        .map(|run| (run.name.as_str(), run.outcome))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("urgent", HookOutcome::Ok),
+            ("first", HookOutcome::Ok),
+            ("second", HookOutcome::Ok),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn empty_hook_registry_records_no_runs_and_keeps_tool_results() {
+    let db = Database::new();
+    let store = db.open();
+    seed_memory(&store, &agent_did(), "Tea is preferred.").await;
+
+    let provider = ScriptedProvider::new(vec![
+        tool_response(vec![memory_search_call("call_1", "tea")]),
+        text_response("You prefer tea."),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("What do I like?".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    assert_eq!(memory.searches(), 1);
+    assert!(outcome.hook_runs.is_empty());
 }

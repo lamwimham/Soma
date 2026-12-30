@@ -76,6 +76,18 @@ executors still need the M1 gateway path from #37: action preparation, policy, a
 grant consumption, audit, dispatch-before-persist, and unknown-outcome recovery. The Wasm runtime
 in `agent-infra::wasm` is the first executor candidate for that wiring.
 
+## Hook points on tool dispatch
+
+`agent-app::hooks::Hooks` attaches typed lifecycle hooks to `AgentLoop` via
+`AgentLoop::with_hooks`; an empty registry is identity behavior. Each point keeps a list ordered
+once at registration by `(priority, registration order)`. `PreToolUse` runs after preparation and
+authorization and before dispatch: an interceptor denial is mapped to a stable tool error
+(`hook_denied`, or the hook's stable code) and no executor, journal entry, or side effect occurs,
+while the turn continues and the model sees the error. `PostToolUse` observers receive the
+committed outcome (including the committed duration) after `record_tool_outcome`; observer
+failures are recorded in `TurnOutcome.hook_runs` as `failed` and never change the tool result.
+Hook contexts expose only the conversation scope, execution id, time, and cancellation port.
+
 ## Wasm host integration
 
 `agent-host` accepts `WasmToolSetup` entries in `HostConfig`: a tool definition, policy action

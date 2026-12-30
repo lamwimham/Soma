@@ -13,6 +13,10 @@ use agent_core::conversation::{
     DispatchJournal, Execution, ExecutionState, ExecutionStop, MessageBody, ToolAttempt,
     ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
+use agent_core::hook::{
+    HookCancel, HookContext, HookDenial, HookRunLog, HookRunRecord, HOOK_DENIED, HOOK_FAILED,
+    HOOK_INVALID_OUTPUT, HOOK_TIMEOUT, HOOK_UNAVAILABLE,
+};
 use agent_core::identity::DeviceId;
 use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
 use agent_core::model::{
@@ -31,6 +35,7 @@ use crate::authorization::{
 };
 use crate::compaction::{self, PROMPT_VERSION};
 use crate::context::{ContextConfig, ContextError, ContextManager, ContextPlan};
+use crate::hooks::{Hooks, ToolResultEvent, ToolUseEvent};
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
 use crate::tokens::estimate_text_tokens;
@@ -146,6 +151,8 @@ pub struct TurnOutcome {
     pub tool_calls: Vec<ToolCallRecord>,
     pub dropped_segments: u32,
     pub stats: TurnStats,
+    /// 本轮各 hook 点的运行记录；零 hook 时为空。
+    pub hook_runs: Vec<HookRunRecord>,
 }
 
 /// 本轮执行的轨迹统计。取消与失败也按已开始/已记录的动作计数。
@@ -231,6 +238,17 @@ impl Cancellation {
     }
 }
 
+#[async_trait::async_trait]
+impl HookCancel for Cancellation {
+    fn is_cancelled(&self) -> bool {
+        Cancellation::is_cancelled(self)
+    }
+
+    async fn cancelled(&self) {
+        Cancellation::cancelled(self).await;
+    }
+}
+
 pub struct AgentLoop<'a> {
     provider: &'a dyn ModelProvider,
     store: &'a dyn ConversationStore,
@@ -241,6 +259,7 @@ pub struct AgentLoop<'a> {
     tools: ToolRegistry,
     journal: Option<&'a dyn DispatchJournal>,
     model_stream: Option<&'a dyn ModelStreamObserver>,
+    hooks: Hooks,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -293,12 +312,19 @@ impl<'a> AgentLoop<'a> {
             tools,
             journal,
             model_stream: None,
+            hooks: Hooks::default(),
         }
     }
 
     /// 注入文本增量观察者；宿主用它把模型读取路径中的增量转发给界面。
     pub fn with_model_stream(mut self, observer: &'a dyn ModelStreamObserver) -> Self {
         self.model_stream = Some(observer);
+        self
+    }
+
+    /// 挂载 hook 链；未调用时为空集合，保持零 hook 恒等行为。
+    pub fn with_hooks(mut self, hooks: Hooks) -> Self {
+        self.hooks = hooks;
         self
     }
 
@@ -686,6 +712,7 @@ impl<'a> AgentLoop<'a> {
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
                     stats,
+                    hook_runs: state.hook_log.into_records(),
                 });
             }
 
@@ -712,6 +739,7 @@ impl<'a> AgentLoop<'a> {
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
                     stats,
+                    hook_runs: state.hook_log.into_records(),
                 });
             }
             let committed = self
@@ -739,6 +767,7 @@ impl<'a> AgentLoop<'a> {
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
                     stats,
+                    hook_runs: state.hook_log.into_records(),
                 });
             }
             if let Some(reason) = batch.stop {
@@ -813,6 +842,7 @@ impl<'a> AgentLoop<'a> {
             tool_calls,
             dropped_segments: 0,
             stats,
+            hook_runs: Vec::new(),
         })
     }
 
@@ -865,6 +895,7 @@ impl<'a> AgentLoop<'a> {
             tool_calls: state.accumulated,
             dropped_segments: state.dropped_segments,
             stats,
+            hook_runs: state.hook_log.into_records(),
         })
     }
 
@@ -1239,6 +1270,35 @@ impl<'a> AgentLoop<'a> {
                 continue;
             }
 
+            let effect = tool.effect();
+            let hook_event = ToolUseEvent {
+                execution_id: execution.execution_id,
+                call_id: call.call_id.clone(),
+                tool_name: call.name.clone(),
+                arguments: call.arguments.clone(),
+                effect,
+            };
+            let hook_cx = HookContext {
+                scope: facts.scope,
+                execution_id: execution.execution_id,
+                now: facts.now,
+                cancel: cancellation,
+            };
+            if let Err(denial) = self
+                .hooks
+                .run_pre_tool(&hook_cx, hook_event.clone(), &mut state.hook_log)
+                .await
+            {
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(hook_denial_code(&denial)),
+                    None,
+                    &mut calls,
+                    state,
+                    Some(&fingerprint),
+                );
+                continue;
+            }
             let context = ToolContext {
                 memory: self.memory,
                 skills: self.skills,
@@ -1248,7 +1308,6 @@ impl<'a> AgentLoop<'a> {
                 max_skill_bytes: self.config.max_skill_bytes,
                 now,
             };
-            let effect = tool.effect();
             let attempt = ToolAttempt {
                 execution_id: execution.execution_id,
                 call_id: call.call_id.clone(),
@@ -1318,6 +1377,14 @@ impl<'a> AgentLoop<'a> {
             let duration_ms = Some(elapsed_ms(tool_started));
             let outcome = self
                 .record_tool_outcome(facts, execution, tool, call, skill, outcome)
+                .await;
+            let result_event = ToolResultEvent {
+                call: hook_event,
+                outcome: outcome.clone(),
+                duration_ms,
+            };
+            self.hooks
+                .run_post_tool(&hook_cx, &result_event, &mut state.hook_log)
                 .await;
             if cancelled_during_tool {
                 stop = Some(ExecutionStop::Cancelled);
@@ -1486,6 +1553,7 @@ struct LoopState {
     compacted_messages: u32,
     summary_tokens: u32,
     overflow_recovery_attempted: bool,
+    hook_log: HookRunLog,
 }
 
 impl LoopState {
@@ -1568,6 +1636,16 @@ fn record(call: &ModelToolCall, outcome: ToolOutcome, duration_ms: Option<u64>) 
 
 fn non_empty_reasoning(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_owned())
+}
+
+/// 把拦截器拒绝码映射为工具错误码：仅透传稳定 hook 错误码，其余一律按 `hook_denied` 拒绝。
+fn hook_denial_code(denial: &HookDenial) -> &'static str {
+    match denial.code {
+        HOOK_DENIED | HOOK_TIMEOUT | HOOK_FAILED | HOOK_INVALID_OUTPUT | HOOK_UNAVAILABLE => {
+            denial.code
+        }
+        _ => crate::tools::HOOK_DENIED,
+    }
 }
 
 fn authorization_code(error: AuthorizationError) -> &'static str {
