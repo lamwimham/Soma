@@ -67,16 +67,25 @@ function toolPath(tool, name) {
   return '';
 }
 
+// 没有结果体或结果体不含 exit_code 时无法判断退出状态，不能据此把工具判成失败。
+const UNKNOWN_SCRIPT_EXIT_CODE = Symbol('unknown script exit code');
+
 function toolExitCode(tool) {
   const body = typeof tool.body === 'string' ? tool.body : '';
-  if (!body) return null;
+  if (!body) return UNKNOWN_SCRIPT_EXIT_CODE;
   try {
     const data = JSON.parse(body);
-    return data && typeof data.exit_code === 'number' ? data.exit_code : null;
+    if (!data || typeof data !== 'object' || !Object.prototype.hasOwnProperty.call(data, 'exit_code')) {
+      return UNKNOWN_SCRIPT_EXIT_CODE;
+    }
+    if (typeof data.exit_code === 'number') return data.exit_code;
+    return data.exit_code === null ? null : UNKNOWN_SCRIPT_EXIT_CODE;
   } catch (_) {
     // 历史结果体会在 4000 字符处截断，字段顺序保证 exit_code 位于正文之前。
     const match = /"exit_code"\s*:\s*(-?\d+)/.exec(body);
-    return match ? Number.parseInt(match[1], 10) : null;
+    if (match) return Number.parseInt(match[1], 10);
+    if (/"exit_code"\s*:\s*null/.test(body)) return null;
+    return UNKNOWN_SCRIPT_EXIT_CODE;
   }
 }
 
@@ -86,10 +95,10 @@ function resolveToolState(tool) {
     return code === 'cancelled' || code === 'not_executed' ? 'stopped' : 'error';
   }
   if (tool.outcome === 'result') {
-    // 脚本退出码非零或缺失（被信号终止）按失败展示；结果数据本身保持不变。
+    // 脚本退出码非零或被信号终止（null）按失败展示；结果数据本身保持不变。
     if (tool.name === 'run_script') {
       const exitCode = toolExitCode(tool);
-      if (exitCode === null || exitCode !== 0) return 'error';
+      if (exitCode !== UNKNOWN_SCRIPT_EXIT_CODE && exitCode !== 0) return 'error';
     }
     return 'ok';
   }

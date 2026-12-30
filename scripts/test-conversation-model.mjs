@@ -389,13 +389,26 @@ check('marks non-zero or signal-ended script results as failed while exit code z
       summary: 'File written: notes/a.txt',
       body: '{"path":"notes/a.txt","bytes":2}',
     },
+    {
+      call_id: 's5',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script completed.',
+    },
+    {
+      call_id: 's6',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script completed.',
+      body: '{"path":"scripts/legacy.py","interpreter":"python3","stdout":"ok"}',
+    },
   ];
   const turns = projectConversation([
     { message_id: 50, role: 'user', text: 'run scripts' },
     { message_id: 51, role: 'assistant', tool_calls: tools },
   ]);
   const states = turns[0].processItems.map((block) => block.tool.state);
-  assert.deepEqual(states, ['ok', 'error', 'error', 'error', 'ok']);
+  assert.deepEqual(states, ['ok', 'error', 'error', 'error', 'ok', 'ok', 'ok']);
 });
 
 console.log(`\n${passed} conversation model checks passed`);
