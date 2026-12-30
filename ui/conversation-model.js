@@ -67,12 +67,32 @@ function toolPath(tool, name) {
   return '';
 }
 
+function toolExitCode(tool) {
+  const body = typeof tool.body === 'string' ? tool.body : '';
+  if (!body) return null;
+  try {
+    const data = JSON.parse(body);
+    return data && typeof data.exit_code === 'number' ? data.exit_code : null;
+  } catch (_) {
+    // 历史结果体会在 4000 字符处截断，字段顺序保证 exit_code 位于正文之前。
+    const match = /"exit_code"\s*:\s*(-?\d+)/.exec(body);
+    return match ? Number.parseInt(match[1], 10) : null;
+  }
+}
+
 function resolveToolState(tool) {
   if (tool.outcome === 'error') {
     const code = typeof tool.body === 'string' ? tool.body.trim() : '';
     return code === 'cancelled' || code === 'not_executed' ? 'stopped' : 'error';
   }
-  if (tool.outcome === 'result') return 'ok';
+  if (tool.outcome === 'result') {
+    // 脚本退出码非零或缺失（被信号终止）按失败展示；结果数据本身保持不变。
+    if (tool.name === 'run_script') {
+      const exitCode = toolExitCode(tool);
+      if (exitCode === null || exitCode !== 0) return 'error';
+    }
+    return 'ok';
+  }
   return 'preparing';
 }
 

@@ -352,4 +352,50 @@ check('applies optional turn metadata overrides without changing IDs', () => {
   assert.equal(zeroDuration[0].durationMs, 0);
 });
 
+check('marks non-zero or signal-ended script results as failed while exit code zero stays successful', () => {
+  const tools = [
+    {
+      call_id: 's0',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script completed.',
+      body: '{"path":"scripts/demo.py","interpreter":"python3","exit_code":0,"stdout":"","stderr":""}',
+    },
+    {
+      call_id: 's1',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script exited with code 1',
+      body: '{"path":"scripts/demo.py","interpreter":"python3","exit_code":1,"stdout":"","stderr":"boom"}',
+    },
+    {
+      call_id: 's2',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script exited with code 2',
+      body: `{"path":"scripts/truncated.py","interpreter":"python3","exit_code":2,"stdout":"${'x'.repeat(4000)}`,
+    },
+    {
+      call_id: 's3',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script ended without an exit code.',
+      body: '{"path":"scripts/killed.py","interpreter":"python3","exit_code":null,"stdout":"","stderr":""}',
+    },
+    {
+      call_id: 's4',
+      name: 'write_file',
+      outcome: 'result',
+      summary: 'File written: notes/a.txt',
+      body: '{"path":"notes/a.txt","bytes":2}',
+    },
+  ];
+  const turns = projectConversation([
+    { message_id: 50, role: 'user', text: 'run scripts' },
+    { message_id: 51, role: 'assistant', tool_calls: tools },
+  ]);
+  const states = turns[0].processItems.map((block) => block.tool.state);
+  assert.deepEqual(states, ['ok', 'error', 'error', 'error', 'ok']);
+});
+
 console.log(`\n${passed} conversation model checks passed`);

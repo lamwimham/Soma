@@ -25,7 +25,10 @@ folder, and an Inbox Session uses the configured default workspace. It accepts:
 - The result is a tool outcome containing `path`, `interpreter`, `exit_code`, `stdout`, and
   `stderr`. Non-zero exits are returned as results so the model can inspect stderr. Permission
   errors, invalid arguments, missing files, abnormal termination, output over the host budget,
-  and host timeouts/cancellations are stable tool errors.
+  and host timeouts/cancellations are stable tool errors. In the desktop conversation UI a
+  non-zero `exit_code` or a missing exit code (signal termination) renders as a failed tool row
+  summarized as "Script exited with code N" or "Script ended without an exit code." The
+  structured result stays unchanged for the model.
 
 `.py` runs `/usr/bin/python3`, `.sh` runs `/bin/sh`, and `.bash` runs `/bin/bash`.
 

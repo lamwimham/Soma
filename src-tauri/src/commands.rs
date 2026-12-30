@@ -1350,7 +1350,7 @@ impl ModelStreamEvent {
         let mut event = Self::base(correlation, "tool_finished", "");
         event.call_id = Some(call_id.to_owned());
         event.name = Some(name.to_owned());
-        event.state = Some(tool_state(outcome));
+        event.state = Some(tool_state(name, outcome));
         event.summary = Some(summary);
         event.outcome = Some(outcome_kind);
         event.duration_ms = duration_ms;
@@ -2761,14 +2761,24 @@ fn message_view(message: &ConversationMessage, translator: &Translator) -> Messa
     }
 }
 
-fn tool_state(outcome: &ToolOutcome) -> &'static str {
+fn tool_state(name: &str, outcome: &ToolOutcome) -> &'static str {
     match outcome {
+        // 脚本进程正常跑完但退出码非零（或被信号终止）时按失败展示；结构化结果不变，模型仍看到 exit_code。
+        ToolOutcome::Result { value } if script_failed(name, value) => "error",
         ToolOutcome::Result { .. } => "ok",
         ToolOutcome::Error { code } if matches!(code.as_str(), "cancelled" | "not_executed") => {
             "stopped"
         }
         ToolOutcome::Error { .. } => "error",
     }
+}
+
+fn script_failed(name: &str, value: &serde_json::Value) -> bool {
+    name == "run_script"
+        && value
+            .get("exit_code")
+            .and_then(serde_json::Value::as_i64)
+            .is_none_or(|code| code != 0)
 }
 
 fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
@@ -2838,6 +2848,16 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .unwrap_or_default();
                 translator.translate("tool.file_read", &[("path", path)])
             }
+            "run_script" => match value
+                .get("exit_code")
+                .and_then(serde_json::Value::as_i64)
+            {
+                Some(0) => translator.translate("tool.script_completed", &[]),
+                Some(code) => {
+                    translator.translate("tool.script_exited", &[("code", &code.to_string())])
+                }
+                None => translator.translate("tool.script_terminated", &[]),
+            },
             "ask_question" => translator.translate("tool.question_asked", &[]),
             _ => translator.translate("tool.result", &[]),
         },
@@ -3100,6 +3120,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn summarizes_and_classifies_script_exit_codes() {
+        let translator = Translator::default();
+        let completed = result(serde_json::json!({"path": "scripts/a.py", "exit_code": 0}));
+        let failed = result(serde_json::json!({"path": "scripts/a.py", "exit_code": 1}));
+        let terminated = result(serde_json::json!({"path": "scripts/a.py", "exit_code": null}));
+        assert_eq!(
+            tool_summary(&translator, "run_script", &completed),
+            "Script completed."
+        );
+        assert_eq!(
+            tool_summary(&translator, "run_script", &failed),
+            "Script exited with code 1"
+        );
+        assert_eq!(
+            tool_summary(&translator, "run_script", &terminated),
+            "Script ended without an exit code."
+        );
+        assert_eq!(tool_state("run_script", &completed), "ok");
+        assert_eq!(tool_state("run_script", &failed), "error");
+        assert_eq!(tool_state("run_script", &terminated), "error");
+        // 其他工具的结果即使带 exit_code 字段也保持原有 ok 语义。
+        assert_eq!(
+            tool_state(
+                "write_file",
+                &result(serde_json::json!({"path": "a", "exit_code": 1}))
+            ),
+            "ok"
+        );
+        assert_eq!(
+            tool_state(
+                "memory_search",
+                &result(serde_json::json!({"matches": []}))
+            ),
+            "ok"
+        );
+        assert_eq!(
+            tool_state(
+                "run_script",
+                &ToolOutcome::Error {
+                    code: "timeout".to_owned()
+                }
+            ),
+            "error"
+        );
+        assert_eq!(
+            tool_state(
+                "run_script",
+                &ToolOutcome::Error {
+                    code: "cancelled".to_owned()
+                }
+            ),
+            "stopped"
+        );
+    }
+
     fn conversation_message(message_id: i64, body: MessageBody) -> ConversationMessage {
         ConversationMessage {
             message_id,
@@ -3286,6 +3362,19 @@ mod tests {
         );
         assert!(finished.get("body").is_none());
         assert!(finished.get("value").is_none());
+
+        let failed_script = serde_json::to_value(ModelStreamEvent::tool_finished(
+            &with_project,
+            &translator,
+            "call_3",
+            "run_script",
+            &result(serde_json::json!({"path": "scripts/probe.py", "exit_code": 1})),
+            Some(12),
+        ))
+        .unwrap();
+        assert_eq!(failed_script["state"], "error");
+        assert_eq!(failed_script["summary"], "Script exited with code 1");
+        assert_eq!(failed_script["outcome"], "result");
 
         let cancelled = serde_json::to_value(ModelStreamEvent::tool_finished(
             &with_project,
