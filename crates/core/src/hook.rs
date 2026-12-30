@@ -352,6 +352,70 @@ pub async fn run_observers<T>(
     }
 }
 
+/// 按链顺序折叠拦截器，但任何失败都保留上一个已接受的值（fail-open），用于
+/// `ContextAssemble` 这类 "注入失败不影响主流程" 的点。
+///
+/// - `T: Clone`：拦截器按值接收输入；失败时调用方仍保留上一个值，因此需要克隆传入 hook。
+/// - 每个 hook 返回 `Ok(next)` 后先调用 `accept(&value, &next)` 校验候选值；校验返回
+///   `Err(rejection)` 时丢弃 `next`，记录该 hook 为 `Failed`（错误码取 `rejection.code`），
+///   继续执行下一个 hook。
+/// - hook 返回 `Err(denial)` 时保留上一个值，记录 `Failed`（`denial.code`），继续下一个 hook。
+/// - 取消语义与 [`run_interceptors`] 相同：剩余 hook 记为 `Skipped`，返回已接受的值。
+pub async fn run_interceptors_fail_open<T: Clone>(
+    point: HookPoint,
+    hooks: &[Arc<dyn Interceptor<T>>],
+    cx: &HookContext<'_>,
+    mut value: T,
+    log: &mut HookRunLog,
+    mut accept: impl FnMut(&T, &T) -> Result<(), HookDenial>,
+) -> T {
+    for (index, hook) in hooks.iter().enumerate() {
+        if cx.cancel.is_cancelled() {
+            for remaining in &hooks[index..] {
+                log.push(record_for(
+                    point,
+                    (remaining.name(), remaining.source()),
+                    0,
+                    HookOutcome::Skipped,
+                    None,
+                ));
+            }
+            return value;
+        }
+        let started = Instant::now();
+        let duration_ms = |started: Instant| started.elapsed().as_millis() as u64;
+        match hook.intercept(cx, value.clone()).await {
+            Ok(next) => match accept(&value, &next) {
+                Ok(()) => {
+                    value = next;
+                    log.push(record_for(
+                        point,
+                        (hook.name(), hook.source()),
+                        duration_ms(started),
+                        HookOutcome::Ok,
+                        None,
+                    ));
+                }
+                Err(rejection) => log.push(record_for(
+                    point,
+                    (hook.name(), hook.source()),
+                    duration_ms(started),
+                    HookOutcome::Failed,
+                    Some(rejection.code),
+                )),
+            },
+            Err(denial) => log.push(record_for(
+                point,
+                (hook.name(), hook.source()),
+                duration_ms(started),
+                HookOutcome::Failed,
+                Some(denial.code),
+            )),
+        }
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,6 +819,90 @@ mod tests {
             assert_eq!(records[0].outcome, HookOutcome::Ok);
             assert_eq!(records[1].name, "later");
             assert_eq!(records[1].outcome, HookOutcome::Skipped);
+        });
+    }
+
+    #[test]
+    fn fail_open_keeps_previous_value_and_continues_after_hook_failure() {
+        block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let denied_calls = Arc::new(AtomicUsize::new(0));
+            let hooks: Vec<Arc<dyn Interceptor<String>>> = vec![
+                append("first", "-a", 0, &calls, &order),
+                Arc::new(DenyInterceptor {
+                    name: "broken",
+                    code: HOOK_FAILED,
+                    calls: Arc::clone(&denied_calls),
+                }),
+                append("last", "-b", 0, &calls, &order),
+            ];
+            let scope = scope();
+            let cancel = TestCancel::new();
+            let cx = hook_context(&scope, &cancel);
+            let mut log = HookRunLog::default();
+
+            let value = run_interceptors_fail_open(
+                HookPoint::ContextAssemble,
+                &hooks,
+                &cx,
+                "x".to_owned(),
+                &mut log,
+                |_, _| Ok(()),
+            )
+            .await;
+            assert_eq!(value, "x-a-b");
+            let records = log.records();
+            assert_eq!(records.len(), 3);
+            assert_eq!(records[0].outcome, HookOutcome::Ok);
+            assert_eq!(records[1].name, "broken");
+            assert_eq!(records[1].outcome, HookOutcome::Failed);
+            assert_eq!(records[1].decision_code.as_deref(), Some(HOOK_FAILED));
+            assert_eq!(records[2].name, "last");
+            assert_eq!(records[2].outcome, HookOutcome::Ok);
+        });
+    }
+
+    #[test]
+    fn fail_open_guard_rejection_rolls_back_candidate_and_records_failed() {
+        block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let order = Arc::new(Mutex::new(Vec::new()));
+            let hooks = order_interceptors([
+                append("overflow", "-bad", 0, &calls, &order),
+                append("healthy", "-ok", 0, &calls, &order),
+            ]);
+            let scope = scope();
+            let cancel = TestCancel::new();
+            let cx = hook_context(&scope, &cancel);
+            let mut log = HookRunLog::default();
+
+            let value = run_interceptors_fail_open(
+                HookPoint::ContextAssemble,
+                &hooks,
+                &cx,
+                "x".to_owned(),
+                &mut log,
+                |_previous, candidate| {
+                    if candidate.contains("bad") {
+                        Err(HookDenial::new(HOOK_INVALID_OUTPUT, "rejected by guard"))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .await;
+            assert_eq!(value, "x-ok");
+            let records = log.records();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].name, "overflow");
+            assert_eq!(records[0].outcome, HookOutcome::Failed);
+            assert_eq!(
+                records[0].decision_code.as_deref(),
+                Some(HOOK_INVALID_OUTPUT)
+            );
+            assert_eq!(records[1].name, "healthy");
+            assert_eq!(records[1].outcome, HookOutcome::Ok);
         });
     }
 

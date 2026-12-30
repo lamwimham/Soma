@@ -458,7 +458,13 @@ impl<'a> AgentLoop<'a> {
                 // 3. 组装受预算约束的请求；失败时停止运行中的执行，避免留下 Running 状态。
                 // 若仅因上下文装不下，先尝试压缩；压缩成功后在同一个 round 内重建请求。
                 let plan = match self
-                    .plan_request(&facts, &execution, state.tools_disabled)
+                    .plan_request(
+                        &facts,
+                        &execution,
+                        state.tools_disabled,
+                        cancellation,
+                        &mut state.hook_log,
+                    )
                     .await
                 {
                     Ok(plan) => plan,
@@ -1049,6 +1055,8 @@ impl<'a> AgentLoop<'a> {
         facts: &TurnFacts<'_>,
         execution: &Execution,
         tools_disabled: bool,
+        cancellation: &Cancellation,
+        hook_log: &mut HookRunLog,
     ) -> Result<ContextPlan, AgentLoopError> {
         let mut context = ContextManager::new(
             self.store,
@@ -1061,10 +1069,20 @@ impl<'a> AgentLoop<'a> {
         if self.config.memory_context_enabled {
             context = context.with_memory_context(self.memory, &facts.scope.agent_did, facts.now);
         }
-        context
+        let plan = context
             .plan(facts.scope, execution.input_message_id, tools_disabled)
             .await
-            .map_err(AgentLoopError::from)
+            .map_err(AgentLoopError::from)?;
+        let hook_cx = HookContext {
+            scope: facts.scope,
+            execution_id: execution.execution_id,
+            now: facts.now,
+            cancel: cancellation,
+        };
+        Ok(self
+            .hooks
+            .run_context_assemble(&hook_cx, plan, self.config.max_request_bytes, hook_log)
+            .await)
     }
 
     async fn compact_context(

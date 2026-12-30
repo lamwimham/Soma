@@ -7,13 +7,15 @@ use std::sync::Arc;
 
 use agent_core::conversation::ToolOutcome;
 use agent_core::hook::{
-    order_interceptors, order_observers, run_interceptors, run_observers, HookContext, HookDenial,
-    HookPoint, HookRunLog, Interceptor, Observer,
+    order_interceptors, order_observers, run_interceptors, run_interceptors_fail_open,
+    run_observers, HookContext, HookDenial, HookPoint, HookRunLog, Interceptor, Observer,
+    HOOK_INVALID_OUTPUT,
 };
 use agent_core::identity::ExecutionId;
 use agent_core::model::{ModelStopReason, ModelUsage};
 use serde_json::Value;
 
+use crate::context::{validate_context_append, ContextPlan};
 use crate::tools::ToolEffect;
 
 /// `PreToolUse` 载荷：已通过参数校验与授权、尚未派发的工具调用。
@@ -66,6 +68,7 @@ pub struct ModelCallEvent {
 /// 挂载到 `AgentLoop` 的 hook 集合；`Default` 为空，即恒等行为。
 #[derive(Default, Clone)]
 pub struct Hooks {
+    context: Vec<Arc<dyn Interceptor<ContextPlan>>>,
     pre_prompt: Vec<Arc<dyn Interceptor<PromptSubmit>>>,
     pre_model: Vec<Arc<dyn Interceptor<ModelCallEvent>>>,
     post_model: Vec<Arc<dyn Observer<ModelCallEvent>>>,
@@ -76,6 +79,13 @@ pub struct Hooks {
 impl Hooks {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 注册一个 `ContextAssemble` 拦截器；重排规则与 `with_pre_tool` 相同。
+    pub fn with_context(mut self, hook: Arc<dyn Interceptor<ContextPlan>>) -> Self {
+        self.context.push(hook);
+        self.context = order_interceptors(std::mem::take(&mut self.context));
+        self
     }
 
     /// 注册一个 `UserPromptSubmit` 拦截器。
@@ -111,6 +121,10 @@ impl Hooks {
         self.post_tool.push(hook);
         self.post_tool = order_observers(std::mem::take(&mut self.post_tool));
         self
+    }
+
+    pub fn context(&self) -> &[Arc<dyn Interceptor<ContextPlan>>] {
+        &self.context
     }
 
     pub fn pre_prompt(&self) -> &[Arc<dyn Interceptor<PromptSubmit>>] {
@@ -173,6 +187,46 @@ impl Hooks {
         run_observers(HookPoint::PostModelCall, &self.post_model, cx, event, log).await;
     }
 
+    /// 运行 `ContextAssemble` 链；失败（含违反 append-only 或超出字节预算）保留上一个计划，
+    /// 记录 `Failed` 后继续下一个 hook，最终返回已接受的最佳计划。
+    pub async fn run_context_assemble(
+        &self,
+        cx: &HookContext<'_>,
+        plan: ContextPlan,
+        max_request_bytes: usize,
+        log: &mut HookRunLog,
+    ) -> ContextPlan {
+        let dropped_segments = plan.dropped_segments;
+        let checkpoint_applied = plan.checkpoint_applied;
+        let mut plan = run_interceptors_fail_open(
+            HookPoint::ContextAssemble,
+            &self.context,
+            cx,
+            plan,
+            log,
+            |previous, candidate| {
+                validate_context_append(previous, candidate)
+                    .map_err(|error| HookDenial::new(error.code, error.message))?;
+                let bytes = serde_json::to_vec(&candidate.request).map_err(|_| {
+                    HookDenial::new(HOOK_INVALID_OUTPUT, "hook context is not serializable")
+                })?;
+                if bytes.len() > max_request_bytes {
+                    return Err(HookDenial::new(
+                        HOOK_INVALID_OUTPUT,
+                        "hook context exceeds request budget",
+                    ));
+                }
+                Ok(())
+            },
+        )
+        .await;
+        // 元数据由上下文管理器持有，hook 只决定追加的不可信段。
+        plan.dropped_segments = dropped_segments;
+        plan.checkpoint_applied = checkpoint_applied;
+        plan.estimated_tokens = crate::tokens::estimate_request_tokens(&plan.request);
+        plan
+    }
+
     /// 运行 `PreToolUse` 链；拒绝时调用方把拒绝码映射为工具错误结果。
     pub async fn run_pre_tool(
         &self,
@@ -199,8 +253,122 @@ impl Hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_core::hook::{HookError, HookSource};
+    use agent_core::hook::{HookCancel, HookError, HookOutcome, HookSource};
+    use agent_core::model::{ModelMessage, ModelRequest, ModelRole};
     use async_trait::async_trait;
+
+    fn sample_plan() -> ContextPlan {
+        ContextPlan {
+            request: ModelRequest {
+                messages: vec![
+                    ModelMessage {
+                        role: ModelRole::System,
+                        text: "system".to_owned(),
+                        tool_call_id: None,
+                        tool_calls: Vec::new(),
+                    },
+                    ModelMessage {
+                        role: ModelRole::User,
+                        text: "hello".to_owned(),
+                        tool_call_id: None,
+                        tool_calls: Vec::new(),
+                    },
+                ],
+                tools: Vec::new(),
+                max_tokens: None,
+            },
+            dropped_segments: 2,
+            estimated_tokens: 0,
+            checkpoint_applied: true,
+        }
+    }
+
+    struct TestCancel;
+
+    #[async_trait]
+    impl HookCancel for TestCancel {
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+
+        async fn cancelled(&self) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    fn hook_cx<'a>(
+        scope: &'a agent_core::conversation::ConversationScope,
+        cancel: &'a TestCancel,
+    ) -> HookContext<'a> {
+        HookContext {
+            scope,
+            execution_id: ExecutionId::from(uuid::Uuid::from_u128(1)),
+            now: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("valid time"),
+            cancel,
+        }
+    }
+
+    fn scope() -> agent_core::conversation::ConversationScope {
+        agent_core::conversation::ConversationScope {
+            agent_did: agent_core::identity::AgentDid::try_from("did:soma:agent:test".to_owned())
+                .expect("valid did"),
+            conversation_id: agent_core::identity::ConversationId::from(uuid::Uuid::from_u128(2)),
+        }
+    }
+
+    enum ContextAction {
+        Inject(String),
+        MutateSystem,
+        Fail,
+    }
+
+    struct ContextHook {
+        name: &'static str,
+        priority: i32,
+        action: ContextAction,
+    }
+
+    #[async_trait]
+    impl Interceptor<ContextPlan> for ContextHook {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn priority(&self) -> i32 {
+            self.priority
+        }
+
+        async fn intercept(
+            &self,
+            _cx: &HookContext<'_>,
+            mut input: ContextPlan,
+        ) -> Result<ContextPlan, HookDenial> {
+            match &self.action {
+                ContextAction::Inject(text) => {
+                    crate::context::insert_untrusted_context(&mut input, self.name, text)
+                        .map_err(|error| HookDenial::new(error.code, error.message))?;
+                    Ok(input)
+                }
+                ContextAction::MutateSystem => {
+                    input.request.messages[0].text.push_str(" injected");
+                    Ok(input)
+                }
+                ContextAction::Fail => Err(HookDenial::new("hook_failed", "injection failed")),
+            }
+        }
+    }
+
+    fn context_hook(
+        name: &'static str,
+        priority: i32,
+        action: ContextAction,
+    ) -> Arc<dyn Interceptor<ContextPlan>> {
+        Arc::new(ContextHook {
+            name,
+            priority,
+            action,
+        })
+    }
 
     struct NamedInterceptor {
         name: &'static str,
@@ -283,10 +451,117 @@ mod tests {
     #[test]
     fn default_hooks_register_no_chains() {
         let hooks = Hooks::default();
+        assert!(hooks.context().is_empty());
         assert!(hooks.pre_prompt().is_empty());
         assert!(hooks.pre_model().is_empty());
         assert!(hooks.post_model().is_empty());
         assert!(hooks.pre_tool().is_empty());
         assert!(hooks.post_tool().is_empty());
+    }
+
+    #[tokio::test]
+    async fn context_assemble_orders_hooks_keeps_metadata_and_injects_before_conversation() {
+        let hooks = Hooks::new()
+            .with_context(context_hook(
+                "late",
+                5,
+                ContextAction::Inject("late context".to_owned()),
+            ))
+            .with_context(context_hook(
+                "early",
+                -1,
+                ContextAction::Inject("early context".to_owned()),
+            ));
+        let names: Vec<&str> = hooks.context().iter().map(|hook| hook.name()).collect();
+        assert_eq!(names, vec!["early", "late"]);
+
+        let scope = scope();
+        let cancel = TestCancel;
+        let cx = hook_cx(&scope, &cancel);
+        let mut log = HookRunLog::default();
+        let plan = hooks
+            .run_context_assemble(&cx, sample_plan(), 64 * 1024, &mut log)
+            .await;
+
+        assert_eq!(plan.dropped_segments, 2);
+        assert!(plan.checkpoint_applied);
+        assert_eq!(plan.request.messages.len(), 4);
+        assert_eq!(plan.request.messages[0].role, ModelRole::System);
+        assert_eq!(plan.request.messages[0].text, "system");
+        assert!(plan.request.messages[1]
+            .text
+            .starts_with("<hook-context source=\"early\">"));
+        assert!(plan.request.messages[2]
+            .text
+            .starts_with("<hook-context source=\"late\">"));
+        assert_eq!(plan.request.messages[3].text, "hello");
+        assert_eq!(log.len(), 2);
+        assert!(log
+            .records()
+            .iter()
+            .all(|record| record.outcome == HookOutcome::Ok));
+    }
+
+    #[tokio::test]
+    async fn context_assemble_is_fail_open_for_errors_mutation_and_budget() {
+        let scope = scope();
+        let cancel = TestCancel;
+        let cx = hook_cx(&scope, &cancel);
+        let original = sample_plan();
+        let original_bytes = serde_json::to_vec(&original.request)
+            .expect("serializable")
+            .len();
+
+        let hooks = Hooks::new()
+            .with_context(context_hook("mutator", -2, ContextAction::MutateSystem))
+            .with_context(context_hook("broken", -1, ContextAction::Fail))
+            .with_context(context_hook(
+                "healthy",
+                0,
+                ContextAction::Inject("kept context".to_owned()),
+            ));
+        let mut log = HookRunLog::default();
+        let plan = hooks
+            .run_context_assemble(&cx, original.clone(), original_bytes + 4096, &mut log)
+            .await;
+        assert_eq!(plan.request.messages.len(), 3);
+        assert_eq!(plan.request.messages[0].text, "system");
+        assert!(plan.request.messages[1]
+            .text
+            .starts_with("<hook-context source=\"healthy\">"));
+        assert_eq!(plan.request.messages[2].text, "hello");
+        let records = log.records();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].name, "mutator");
+        assert_eq!(records[0].outcome, HookOutcome::Failed);
+        assert_eq!(
+            records[0].decision_code.as_deref(),
+            Some(HOOK_INVALID_OUTPUT)
+        );
+        assert_eq!(records[1].name, "broken");
+        assert_eq!(records[1].outcome, HookOutcome::Failed);
+        assert_eq!(records[1].decision_code.as_deref(), Some("hook_failed"));
+        assert_eq!(records[2].outcome, HookOutcome::Ok);
+
+        let budget_hooks = Hooks::new().with_context(context_hook(
+            "oversized",
+            0,
+            ContextAction::Inject("x".repeat(4096)),
+        ));
+        let mut log = HookRunLog::default();
+        let plan = budget_hooks
+            .run_context_assemble(&cx, original.clone(), original_bytes, &mut log)
+            .await;
+        assert_eq!(plan.request, original.request);
+        assert_eq!(
+            plan.estimated_tokens,
+            crate::tokens::estimate_request_tokens(&original.request)
+        );
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.records()[0].outcome, HookOutcome::Failed);
+        assert_eq!(
+            log.records()[0].decision_code.as_deref(),
+            Some(HOOK_INVALID_OUTPUT)
+        );
     }
 }

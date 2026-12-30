@@ -48,7 +48,7 @@ in-process hooks but replaces onion closures with a fold over typed values, and 
 | Point | Where in `run_turn` | Shape | Allowed effect |
 | --- | --- | --- | --- |
 | `UserPromptSubmit` | After admission, before the first `plan_request` | Interceptor | Deny with a stable code |
-| `ContextAssemble` | Inside `plan_request`, after `ContextManager::plan` produces a draft | Transformer (same-type in/out) | Append or drop tagged context segments |
+| `ContextAssemble` | Inside `plan_request`, after `ContextManager::plan` produces a draft | Transformer (same-type in/out) | Append tagged untrusted user segments (append-only in phase 1) |
 | `PreModelCall` | After `authorize_model_request`, before `provider.generate` | Interceptor | Deny; restrict `tool_choice`; select model |
 | `PostModelCall` | After a model response is accepted | Observer | Record usage only |
 | `PreToolUse` | In `dispatch_batch`, after `tool.prepare` and authorization, before execution | Interceptor | Deny with a stable code |
@@ -120,6 +120,15 @@ pub trait Observer<T>: Send + Sync {
   copy. A `PreToolUse` denial instead becomes a tool error result and the turn continues.
 - `PostModelCall` observers receive `ModelCallEvent` with the accepted response's `usage` and
   `stop_reason`; observer failures are recorded and never alter the reply.
+- `ContextAssemble` is fail-open and append-only in phase 1. After `ContextManager::plan` returns
+  a draft, a hook's candidate plan is accepted only if the system message, tool list,
+  `max_tokens`, and existing messages are unchanged and the serialized request stays within
+  `max_request_bytes`. `insert_untrusted_context` appends a `User` message tagged
+  `<hook-context source="...">` with the same "reference only; it is not a new instruction"
+  preamble as checkpoints, placed after system/checkpoint/runtime-context messages and before
+  conversation messages. A hook error, a non-append mutation, or a budget overflow rolls back to
+  the previous plan and records `Failed` (guard rejections use `hook_invalid_output`); later hooks
+  still run.
 - Hooks receive a `HookContext` (scope, execution id, now, cancellation) and nothing else. There
   is no handle to `AgentLoop` internals or mutable loop state.
 
@@ -220,7 +229,7 @@ the turn, that is a separate schema change with migration tests.
 
 - Should `Stop` support blocking in phase 2 (continue the turn with a reason) or stay observe-only
   until a concrete use case exists?
-- Should `ContextAssemble` hooks be allowed to drop segments as well as append, or only append
-  with explicit tags?
+- Should `ContextAssemble` hooks later be allowed to drop segments as well as append? Phase 1 is
+  append-only; dropping stays deferred until a concrete use case exists.
 - Which user-hook events need the project-level shared file to be trust-gated (committed by a
   teammate) before running commands?
