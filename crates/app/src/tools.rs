@@ -43,6 +43,8 @@ pub const JOURNAL_UNAVAILABLE: &str = "journal_unavailable";
 pub const CANCELLED: &str = "cancelled";
 pub const NOT_EXECUTED: &str = "not_executed";
 pub const OUTPUT_TOO_LARGE: &str = "output_too_large";
+/// `PreToolUse` 拦截器拒绝工具调用时的稳定错误码；其他 hook 拒绝码也按同一词汇表透传。
+pub const HOOK_DENIED: &str = "hook_denied";
 pub const WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
 /// 工作区读取工具的目标不存在、不是 UTF-8 文本或超过读取上限时的稳定错误码。
 pub const FILE_NOT_FOUND: &str = "file_not_found";
