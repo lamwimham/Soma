@@ -50,6 +50,14 @@ file access must remain explicit and user-selected rather than an implicit tool 
 Workspace Write keeps filesystem confinement but allows outbound network connections, so a
 script can reach remote or local network services in addition to reading its workspace.
 
+When tools are available, each model request's system context also states the active mode as
+`Current permission mode: Read Only`, `Workspace Write`, or `Full Access`, with a short summary
+of what that mode allows (workspace writes, script/terminal execution, outbound network access).
+The `run_script` tool description directs the model to that active mode and states that outbound
+network access is available in both Workspace Write and Full Access, so the model attempts a
+network request instead of assuming it is blocked. This context is informational only; the host
+still enforces the mode on every call.
+
 ## Authorization
 
 `run_script` is registered with action `workspace.script`, resource `workspace/script`, and

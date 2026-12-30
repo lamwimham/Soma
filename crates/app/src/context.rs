@@ -9,6 +9,7 @@ use agent_core::identity::ExecutionId;
 use agent_core::model::{
     ModelMessage, ModelRequest, ModelRole, ModelToolCall, ModelToolDefinition,
 };
+use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillMetadata, SkillScope};
 use thiserror::Error;
 
@@ -80,6 +81,7 @@ pub struct ContextManager<'a> {
     tools: &'a ToolRegistry,
     config: ContextConfig,
     instructions: &'a str,
+    permission_mode: PermissionMode,
 }
 
 impl<'a> ContextManager<'a> {
@@ -89,6 +91,7 @@ impl<'a> ContextManager<'a> {
         tools: &'a ToolRegistry,
         config: ContextConfig,
         instructions: &'a str,
+        permission_mode: PermissionMode,
     ) -> Self {
         Self {
             store,
@@ -96,6 +99,7 @@ impl<'a> ContextManager<'a> {
             tools,
             config,
             instructions,
+            permission_mode,
         }
     }
 
@@ -151,6 +155,7 @@ impl<'a> ContextManager<'a> {
             tools,
             self.config.max_request_bytes,
             self.config.usable_tokens(),
+            self.permission_mode,
         )
     }
 }
@@ -171,6 +176,7 @@ fn build_plan(
     tools: Vec<ModelToolDefinition>,
     max_bytes: usize,
     max_tokens: Option<usize>,
+    permission_mode: PermissionMode,
 ) -> Result<ContextPlan, ContextError> {
     let current_execution = history
         .iter()
@@ -198,6 +204,11 @@ fn build_plan(
             messages: expand_message(message, current_execution != Some(message.execution_id)),
         })
         .collect::<Vec<_>>();
+    let mode_context = if tools.is_empty() {
+        ""
+    } else {
+        permission_mode_context(permission_mode)
+    };
     let tool_policy = if tools.is_empty() {
         ""
     } else {
@@ -210,6 +221,7 @@ fn build_plan(
     loop {
         let request = assemble_request(
             instructions,
+            mode_context,
             tool_policy,
             include_skills.then_some(skill_block.as_str()),
             checkpoint_summary,
@@ -271,13 +283,14 @@ fn removable_group_index(
 
 fn assemble_request(
     instructions: &str,
+    mode_context: &str,
     tool_policy: &str,
     skill_block: Option<&str>,
     checkpoint_summary: Option<&str>,
     groups: &[Group],
     tools: &[ModelToolDefinition],
 ) -> ModelRequest {
-    let system = system_prompt(instructions, tool_policy, skill_block);
+    let system = system_prompt(instructions, mode_context, tool_policy, skill_block);
     let mut messages = Vec::new();
     if !system.is_empty() {
         messages.push(text_message(ModelRole::System, system));
@@ -306,13 +319,21 @@ fn checkpoint_message(summary: &str) -> ModelMessage {
     )
 }
 
-/// system prompt 按固定顺序拼接：宿主 instructions、通用工具使用策略、Skill 摘要。
+/// system prompt 按固定顺序拼接：宿主 instructions、当前权限模式、通用工具使用策略、Skill 摘要。
 ///
 /// 具体工具声明只通过 `ModelRequest.tools` 发送；这里不重复工具名称、描述或 schema。
-fn system_prompt(instructions: &str, tool_policy: &str, skill_block: Option<&str>) -> String {
+fn system_prompt(
+    instructions: &str,
+    mode_context: &str,
+    tool_policy: &str,
+    skill_block: Option<&str>,
+) -> String {
     let mut sections = Vec::new();
     if !instructions.trim().is_empty() {
         sections.push(instructions);
+    }
+    if !mode_context.is_empty() {
+        sections.push(mode_context);
     }
     if !tool_policy.is_empty() {
         sections.push(tool_policy);
@@ -321,6 +342,32 @@ fn system_prompt(instructions: &str, tool_policy: &str, skill_block: Option<&str
         sections.push(block);
     }
     sections.join("\n\n")
+}
+
+/// 当前权限模式说明：每轮请求都注入 system prompt，避免模型从工具描述里的多种模式说明
+/// 自行猜测当前模式，因而在 Full Access / Workspace Write 下误以为网络不可用。
+fn permission_mode_context(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::ReadOnly => {
+            "Current permission mode: Read Only. Workspace file writes, scripts, and terminal \
+             commands are blocked; workspace reads remain available."
+        }
+        PermissionMode::WorkspaceWrite => {
+            "Current permission mode: Workspace Write. Workspace file writes are allowed inside the \
+             workspace. Scripts and terminal commands run in a workspace-confined sandbox that \
+             allows outbound network access (inbound and bind sockets are denied). Outbound \
+             network access is available: attempt network requests when the task needs them \
+             instead of assuming they will fail, and report actual failures from the tool output."
+        }
+        PermissionMode::FullAccess => {
+            "Current permission mode: Full Access. Workspace file writes are allowed, and scripts \
+             and terminal commands run directly with the user's permissions, including outbound \
+             network access and paths outside the workspace (Worker sessions still run scripts in \
+             the Workspace Write sandbox). Outbound network access is available: attempt network \
+             requests when the task needs them instead of assuming they will fail, and report \
+             actual failures from the tool output."
+        }
+    }
 }
 
 /// 当前请求提供工具时加入的行为规范：约束 ReAct 循环里的工具调用与最终回答方式。
@@ -569,6 +616,7 @@ mod tests {
             default_tools(),
             usize::MAX,
             None,
+            PermissionMode::WorkspaceWrite,
         )
         .expect("unbounded plan");
         let baseline_size = serde_json::to_vec(&baseline.request).unwrap().len();
@@ -582,6 +630,7 @@ mod tests {
             default_tools(),
             baseline_size - 250,
             None,
+            PermissionMode::WorkspaceWrite,
         )
         .expect("plan within budget");
         assert!(plan.dropped_segments >= 1);
@@ -618,6 +667,7 @@ mod tests {
             default_tools(),
             16,
             None,
+            PermissionMode::WorkspaceWrite,
         );
         assert!(matches!(result, Err(ContextError::ContextBudget)));
     }
@@ -631,8 +681,18 @@ mod tests {
             user_in(10, 3, &text),
             user(4, &text),
         ];
-        let baseline =
-            build_plan(&history, 4, None, "", &[], Vec::new(), usize::MAX, None).unwrap();
+        let baseline = build_plan(
+            &history,
+            4,
+            None,
+            "",
+            &[],
+            Vec::new(),
+            usize::MAX,
+            None,
+            PermissionMode::WorkspaceWrite,
+        )
+        .unwrap();
         let plan = build_plan(
             &history,
             4,
@@ -642,6 +702,7 @@ mod tests {
             Vec::new(),
             usize::MAX,
             Some(baseline.estimated_tokens.saturating_sub(1)),
+            PermissionMode::WorkspaceWrite,
         )
         .unwrap();
         assert_eq!(plan.dropped_segments, 1);
@@ -700,8 +761,18 @@ mod tests {
                 },
             ),
         ];
-        let baseline =
-            build_plan(&history, 5, None, "", &[], Vec::new(), usize::MAX, None).unwrap();
+        let baseline = build_plan(
+            &history,
+            5,
+            None,
+            "",
+            &[],
+            Vec::new(),
+            usize::MAX,
+            None,
+            PermissionMode::WorkspaceWrite,
+        )
+        .unwrap();
         let plan = build_plan(
             &history,
             5,
@@ -711,6 +782,7 @@ mod tests {
             Vec::new(),
             usize::MAX,
             Some(baseline.estimated_tokens.saturating_sub(1)),
+            PermissionMode::WorkspaceWrite,
         )
         .unwrap();
         // 当前执行与最近一轮已完成交换（3、4）都保留，只丢弃更早历史（1 或 1+2）。
@@ -749,7 +821,18 @@ mod tests {
                 tool_calls: vec![first.clone(), second.clone()],
             },
         )];
-        let plan = build_plan(&history, 1, None, "", &[], Vec::new(), usize::MAX, None).unwrap();
+        let plan = build_plan(
+            &history,
+            1,
+            None,
+            "",
+            &[],
+            Vec::new(),
+            usize::MAX,
+            None,
+            PermissionMode::WorkspaceWrite,
+        )
+        .unwrap();
         assert_eq!(plan.request.messages.len(), 3);
         assert_eq!(plan.request.messages[0].role, ModelRole::Assistant);
         assert_eq!(plan.request.messages[0].tool_calls.len(), 2);
@@ -787,7 +870,18 @@ mod tests {
         );
         let current = message(2, MessageBody::User("continue".to_owned()));
         let history = vec![historical.clone(), current];
-        let plan = build_plan(&history, 2, None, "", &[], Vec::new(), usize::MAX, None).unwrap();
+        let plan = build_plan(
+            &history,
+            2,
+            None,
+            "",
+            &[],
+            Vec::new(),
+            usize::MAX,
+            None,
+            PermissionMode::WorkspaceWrite,
+        )
+        .unwrap();
         let tool_message = plan
             .request
             .messages
@@ -825,7 +919,18 @@ mod tests {
                 },
             ),
         ];
-        let plan = build_plan(&history, 1, None, "", &[], Vec::new(), usize::MAX, None).unwrap();
+        let plan = build_plan(
+            &history,
+            1,
+            None,
+            "",
+            &[],
+            Vec::new(),
+            usize::MAX,
+            None,
+            PermissionMode::WorkspaceWrite,
+        )
+        .unwrap();
         let tool_message = plan
             .request
             .messages
@@ -874,6 +979,7 @@ mod tests {
             Vec::new(),
             usize::MAX,
             None,
+            PermissionMode::WorkspaceWrite,
         )
         .unwrap();
         assert!(plan.checkpoint_applied);
@@ -906,6 +1012,7 @@ mod tests {
             tools,
             usize::MAX,
             None,
+            PermissionMode::WorkspaceWrite,
         )
         .unwrap();
         let system = &plan.request.messages[0].text;
@@ -962,10 +1069,52 @@ mod tests {
             Vec::new(),
             usize::MAX,
             None,
+            PermissionMode::WorkspaceWrite,
         )
         .unwrap();
         let system = &plan.request.messages[0].text;
         assert_eq!(system, "Be helpful.");
         assert!(plan.request.tools.is_empty());
+    }
+
+    #[test]
+    fn system_prompt_states_the_active_permission_mode_when_tools_are_available() {
+        let history = vec![user(1, "hi")];
+        let tools = vec![ModelToolDefinition {
+            name: "run_script".to_owned(),
+            description: "Run a script.".to_owned(),
+            input_schema: json!({"type": "object"}),
+        }];
+        let system_for = |mode| {
+            let plan = build_plan(
+                &history,
+                1,
+                None,
+                "Be helpful.",
+                &[],
+                tools.clone(),
+                usize::MAX,
+                None,
+                mode,
+            )
+            .unwrap();
+            plan.request.messages[0].text.clone()
+        };
+
+        let read_only = system_for(PermissionMode::ReadOnly);
+        assert!(read_only.contains("Current permission mode: Read Only."));
+        assert!(read_only.contains("blocked"));
+
+        let workspace_write = system_for(PermissionMode::WorkspaceWrite);
+        assert!(workspace_write.contains("Current permission mode: Workspace Write."));
+        assert!(workspace_write.contains("outbound network access"));
+        assert!(workspace_write.contains("attempt network requests"));
+        assert!(!workspace_write.contains("disables network"));
+
+        let full_access = system_for(PermissionMode::FullAccess);
+        assert!(full_access.contains("Current permission mode: Full Access."));
+        assert!(full_access.contains("outbound network access"));
+        assert!(full_access.contains("attempt network requests"));
+        assert!(!full_access.contains("cannot run scripts"));
     }
 }
