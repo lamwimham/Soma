@@ -99,11 +99,67 @@ impl QuestionStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuestionOption {
     pub id: String,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+impl QuestionOption {
+    pub(crate) fn normalize(&mut self) {
+        self.id = self.id.trim().to_owned();
+        self.label = self.label.trim().to_owned();
+        self.description = self
+            .description
+            .take()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    }
+}
+
+pub(crate) fn validate_question_content(
+    prompt: &str,
+    options: &[QuestionOption],
+    allow_free_text: bool,
+) -> Result<(), QuestionStoreError> {
+    let prompt = prompt.trim();
+    if prompt.is_empty()
+        || prompt.len() > MAX_QUESTION_PROMPT_BYTES
+        || prompt.chars().any(char::is_control)
+    {
+        return Err(QuestionStoreError::InvalidInput);
+    }
+    if options.len() > MAX_QUESTION_OPTIONS {
+        return Err(QuestionStoreError::InvalidInput);
+    }
+    let mut ids = std::collections::HashSet::new();
+    for option in options {
+        if option.id.is_empty()
+            || option.id.len() > MAX_QUESTION_OPTION_ID_BYTES
+            || option.id.chars().any(char::is_control)
+            || !ids.insert(option.id.as_str())
+        {
+            return Err(QuestionStoreError::InvalidInput);
+        }
+        if option.label.trim().is_empty()
+            || option.label.len() > MAX_QUESTION_OPTION_LABEL_BYTES
+            || option.label.chars().any(char::is_control)
+        {
+            return Err(QuestionStoreError::InvalidInput);
+        }
+        if option.description.as_deref().is_some_and(|description| {
+            description.len() > MAX_QUESTION_OPTION_DESCRIPTION_BYTES
+                || description.chars().any(char::is_control)
+        }) {
+            return Err(QuestionStoreError::InvalidInput);
+        }
+    }
+    if options.is_empty() && !allow_free_text {
+        return Err(QuestionStoreError::InvalidInput);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +205,7 @@ pub struct UserQuestion {
     pub project_id: Option<ProjectId>,
     pub conversation_id: ConversationId,
     pub turn_id: Option<TaskId>,
+    pub origin_message_id: Option<i64>,
     pub source: QuestionSource,
     pub kind: QuestionKind,
     pub prompt: String,
@@ -181,23 +238,17 @@ impl UserQuestion {
         now: DateTime<Utc>,
     ) -> Result<Self, QuestionStoreError> {
         let prompt = prompt.into().trim().to_owned();
-        let options = options
-            .into_iter()
-            .map(|option| QuestionOption {
-                id: option.id.trim().to_owned(),
-                label: option.label.trim().to_owned(),
-                description: option
-                    .description
-                    .map(|description| description.trim().to_owned())
-                    .filter(|description| !description.is_empty()),
-            })
-            .collect();
+        let mut options = options;
+        for option in &mut options {
+            option.normalize();
+        }
         let question = Self {
             question_id: QuestionId::from(Uuid::now_v7()),
             agent_did,
             project_id,
             conversation_id,
             turn_id,
+            origin_message_id: None,
             source,
             kind,
             prompt,
@@ -217,41 +268,7 @@ impl UserQuestion {
     }
 
     pub fn validate(&self) -> Result<(), QuestionStoreError> {
-        let prompt = self.prompt.trim();
-        if prompt.is_empty()
-            || prompt.len() > MAX_QUESTION_PROMPT_BYTES
-            || prompt.chars().any(char::is_control)
-        {
-            return Err(QuestionStoreError::InvalidInput);
-        }
-        if self.options.len() > MAX_QUESTION_OPTIONS {
-            return Err(QuestionStoreError::InvalidInput);
-        }
-        let mut ids = std::collections::HashSet::new();
-        for option in &self.options {
-            if option.id.is_empty()
-                || option.id.len() > MAX_QUESTION_OPTION_ID_BYTES
-                || option.id.chars().any(char::is_control)
-                || !ids.insert(option.id.as_str())
-            {
-                return Err(QuestionStoreError::InvalidInput);
-            }
-            if option.label.trim().is_empty()
-                || option.label.len() > MAX_QUESTION_OPTION_LABEL_BYTES
-                || option.label.chars().any(char::is_control)
-            {
-                return Err(QuestionStoreError::InvalidInput);
-            }
-            if option.description.as_deref().is_some_and(|description| {
-                description.len() > MAX_QUESTION_OPTION_DESCRIPTION_BYTES
-                    || description.chars().any(char::is_control)
-            }) {
-                return Err(QuestionStoreError::InvalidInput);
-            }
-        }
-        if self.options.is_empty() && !self.allow_free_text {
-            return Err(QuestionStoreError::InvalidInput);
-        }
+        validate_question_content(&self.prompt, &self.options, self.allow_free_text)?;
         if self.kind == QuestionKind::Choice && self.options.is_empty() {
             return Err(QuestionStoreError::InvalidInput);
         }
@@ -340,6 +357,10 @@ pub enum QuestionStoreError {
     NotPending,
     #[error("question has expired")]
     Expired,
+    #[error("question answers changed in another view")]
+    Conflict,
+    #[error("a required question is unresolved")]
+    MissingRequired,
     #[error("local question storage is unavailable")]
     Unavailable,
 }

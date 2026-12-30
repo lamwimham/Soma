@@ -4063,3 +4063,97 @@ async fn merging_projects_moves_sessions_and_archives_source() {
         QuestionStatus::Cancelled
     );
 }
+
+#[tokio::test]
+async fn ask_question_batch_delivers_one_structured_user_reply() {
+    use agent_core::question_batch::{BatchAnswer, BatchAnswers, BatchStatus};
+
+    let directory = TempDirectory::new("question-batch");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "ask_trip".into(),
+            name: "ask_question".into(),
+            arguments: json!({ "questions": [
+                { "id": "city", "prompt": "Where from?" },
+                {
+                    "id": "airports", "prompt": "Which airports?",
+                    "multi_select": true, "allow_free_text": false,
+                    "options": [
+                        { "id": "pek", "label": "Capital" },
+                        { "id": "pkx", "label": "Daxing" }
+                    ],
+                    "recommended_option_id": "pkx"
+                }
+            ]}),
+        })),
+        Ok(text_response("I can check both airports.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let scope = scope_with(451);
+    let origin = run_turn_for(&host, &scope, TurnInput::UserMessage("Find flights".into()))
+        .await
+        .unwrap();
+    assert_eq!(origin.execution.state, ExecutionState::Completed);
+    assert_eq!(requests.requests().len(), 1);
+    let batches = host.question_batches(&scope).await.unwrap();
+    let batch = &batches[0];
+    assert_eq!(batch.origin_turn_id, origin.execution.task_id);
+    assert_eq!(batch.questions[1].options[0].id, "pkx");
+    let ToolOutcome::Result { value } = &origin.tool_calls[0].outcome else {
+        panic!("expected the batch tool result");
+    };
+    assert_eq!(value["batch_id"], Uuid::from(batch.batch_id).to_string());
+    assert!(host.questions(&scope, true).await.unwrap().is_empty());
+    let answers = BatchAnswers::from([
+        (
+            "city".into(),
+            BatchAnswer::Answered {
+                selected: vec![],
+                custom: Some("Maoming".into()),
+            },
+        ),
+        (
+            "airports".into(),
+            BatchAnswer::Answered {
+                selected: vec!["pek".into(), "pkx".into()],
+                custom: None,
+            },
+        ),
+    ]);
+    let saved = host
+        .save_question_batch(&scope, batch.batch_id, 0, answers.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved.status, BatchStatus::Open);
+    assert_eq!(requests.requests().len(), 1);
+    let resumed = run_turn_for(
+        &host,
+        &scope,
+        TurnInput::QuestionBatchReply {
+            batch_id: batch.batch_id,
+            revision: saved.revision,
+            answers,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(resumed.reply.as_deref(), Some("I can check both airports."));
+    let requests = requests.requests();
+    let message = requests[1].messages.last().unwrap();
+    assert_eq!(message.role, ModelRole::User);
+    let reply: serde_json::Value = serde_json::from_str(&message.text).unwrap();
+    assert_eq!(reply["source"], "user-question-reply");
+    assert_eq!(reply["items"][0]["custom"], "Maoming");
+    assert_eq!(reply["items"][1]["selected"], json!(["pkx", "pek"]));
+    assert_eq!(
+        reply["items"][1]["option_labels"],
+        json!(["Daxing", "Capital"])
+    );
+}

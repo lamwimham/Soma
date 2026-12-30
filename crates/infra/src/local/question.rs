@@ -10,9 +10,11 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use uuid::Uuid;
 
-use super::SqliteAgentStore;
+use super::{question_batch, SqliteAgentStore};
 
-const QUESTION_COLUMNS: &str = "agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at";
+const QUESTION_COLUMNS: &str = "agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at,
+    (SELECT input_message_id FROM tasks t WHERE t.agent_did = user_questions.agent_did
+      AND t.conversation_id = user_questions.conversation_id AND t.task_id = user_questions.turn_id)";
 
 #[async_trait]
 impl QuestionStore for SqliteAgentStore {
@@ -57,25 +59,19 @@ impl QuestionStore for SqliteAgentStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| unavailable())?;
             expire_questions_in(&tx, &scope.agent_did, now)?;
-            let sql = if include_resolved {
-                "SELECT agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at
-                 FROM user_questions
-                 WHERE agent_did = ?1 AND conversation_id = ?2
-                 ORDER BY created_at, seq
-                 LIMIT 100"
-            } else {
-                "SELECT agent_did, question_id, project_id, conversation_id, turn_id, source, kind, prompt, options, allow_free_text, blocking, status, answer, created_at, updated_at, answered_at, expires_at, consumed_at
-                 FROM user_questions
-                 WHERE agent_did = ?1 AND conversation_id = ?2 AND status = 'pending'
-                 ORDER BY created_at, seq
-                 LIMIT 100"
-            };
-            let mut statement = tx.prepare(sql).map_err(|_| unavailable())?;
+            let mut statement = tx
+                .prepare(&format!(
+                    "SELECT {QUESTION_COLUMNS} FROM user_questions
+                 WHERE agent_did = ?1 AND conversation_id = ?2 AND (?3 OR status = 'pending')
+                 ORDER BY (status = 'pending') DESC, seq DESC LIMIT 100"
+                ))
+                .map_err(|_| unavailable())?;
             let rows = statement
                 .query_map(
                     params![
                         scope.agent_did.as_str(),
-                        Uuid::from(scope.conversation_id).to_string()
+                        Uuid::from(scope.conversation_id).to_string(),
+                        include_resolved
                     ],
                     read_question,
                 )
@@ -219,8 +215,18 @@ impl QuestionStore for SqliteAgentStore {
                     ],
                 )
                 .map_err(|_| unavailable())?;
+            let cancelled_batches = tx
+                .execute(
+                    "UPDATE question_batches SET status = 'cancelled'
+                 WHERE agent_did = ?1 AND status = 'open' AND conversation_id = ?2",
+                    params![
+                        scope.agent_did.as_str(),
+                        Uuid::from(scope.conversation_id).to_string()
+                    ],
+                )
+                .map_err(|_| unavailable())?;
             tx.commit().map_err(|_| unavailable())?;
-            Ok(changed)
+            Ok(changed + cancelled_batches)
         })
         .await
     }
@@ -252,8 +258,10 @@ impl QuestionStore for SqliteAgentStore {
                     params![now.to_rfc3339(), agent_did.as_str(), project],
                 )
                 .map_err(|_| unavailable())?;
+            let cancelled_batches =
+                question_batch::cancel_for_project(&tx, &agent_did, project_id)?;
             tx.commit().map_err(|_| unavailable())?;
-            Ok(changed)
+            Ok(changed + cancelled_batches)
         })
         .await
     }
@@ -289,25 +297,7 @@ pub(super) fn resolve_for_turn(
     {
         return Err(QuestionStoreError::NotFound);
     }
-    let available: bool = tx
-        .query_row(
-            "SELECT EXISTS(
-            SELECT 1 FROM conversations c
-            LEFT JOIN projects p ON p.agent_did = c.agent_did AND p.project_id = c.project_id
-            WHERE c.agent_did = ?1 AND c.conversation_id = ?2 AND c.role = 'lead'
-              AND c.project_id IS ?3 AND (c.project_id IS NULL OR p.status <> 'archived')
-        )",
-            params![
-                scope.agent_did.as_str(),
-                Uuid::from(scope.conversation_id).to_string(),
-                question.project_id.map(|id| Uuid::from(id).to_string())
-            ],
-            |row| row.get(0),
-        )
-        .map_err(|_| unavailable())?;
-    if !available {
-        return Err(QuestionStoreError::NotFound);
-    }
+    ensure_lead_assignment(tx, scope, question.project_id)?;
     match question.status {
         QuestionStatus::Expired => return Err(QuestionStoreError::Expired),
         QuestionStatus::Pending if question.is_expired(now) => {
@@ -321,6 +311,33 @@ pub(super) fn resolve_for_turn(
     question.consumed_at = Some(now);
     update_question(tx, &question)?;
     reply_for(question)
+}
+
+pub(super) fn ensure_lead_assignment(
+    connection: &Connection,
+    scope: &ConversationScope,
+    project_id: Option<ProjectId>,
+) -> Result<(), QuestionStoreError> {
+    let available: bool = connection
+        .query_row(
+            "SELECT EXISTS(
+            SELECT 1 FROM conversations c
+            LEFT JOIN projects p ON p.agent_did = c.agent_did AND p.project_id = c.project_id
+            WHERE c.agent_did = ?1 AND c.conversation_id = ?2 AND c.role = 'lead'
+              AND c.project_id IS ?3 AND (c.project_id IS NULL OR p.status <> 'archived')
+        )",
+            params![
+                scope.agent_did.as_str(),
+                Uuid::from(scope.conversation_id).to_string(),
+                project_id.map(|id| Uuid::from(id).to_string())
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|_| unavailable())?;
+    if !available {
+        return Err(QuestionStoreError::NotFound);
+    }
+    Ok(())
 }
 
 pub(super) fn consume_answered_in(
@@ -552,6 +569,7 @@ fn read_question(row: &Row<'_>) -> rusqlite::Result<UserQuestion> {
             .map(|value| parse_uuid::<TaskId>(&value))
             .transpose()
             .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        origin_message_id: row.get(18)?,
         source: QuestionSource::parse(&source).ok_or(rusqlite::Error::InvalidQuery)?,
         kind: QuestionKind::parse(&kind).ok_or(rusqlite::Error::InvalidQuery)?,
         prompt: row.get(7)?,

@@ -2148,6 +2148,7 @@ async fn retry_resumes_from_the_committed_tool_step() {
             original.execution_id,
             0,
             TurnUpdate::ToolStep {
+                awaiting_input: false,
                 reasoning: None,
                 assistant_text: Some("Looking it up.".to_owned()),
                 calls: vec![agent_core::conversation::ToolCallRecord {

@@ -183,7 +183,9 @@ fn build_plan(
             message.message_id != input_message_id
                 && matches!(
                     message.body,
-                    MessageBody::User(_) | MessageBody::QuestionReply(_)
+                    MessageBody::User(_)
+                        | MessageBody::QuestionReply(_)
+                        | MessageBody::QuestionBatchReply(_)
                 )
         })
         .map(|message| message.message_id)
@@ -337,7 +339,7 @@ Tool-call rules:
 function names, arguments, reasoning, or XML-like tags such as <tool_call> in message content.
 - When calling tools, emit the tool calls together in a single atomic output, with no text, tags, \
 extra line breaks, reasoning traces, or explanations before or after them.
-- Arguments must be valid JSON, concise (at most 500 characters), and contain only the minimal \
+- Arguments must be valid JSON, concise, and contain only the minimal \
 control parameters the tool needs; never include earlier tool results, raw content, HTML, or \
 long text.
 - Do not repeat the same tool call (identical name and arguments) unless the previous call \
@@ -346,7 +348,9 @@ failed.
 Clarification rule:
 - When completing the task requires a critical user preference, missing information, or a choice between options, and this request provides a tool that asks the user a clarification or choice question, call that tool before proceeding instead of guessing or asking only in plain text.
 - Ask only for details that are actually needed; keep the prompt concise, use bounded options when the choice is discrete, and allow free text when useful. After asking, wait for the user's answer instead of continuing with assumptions. If no such tool is available, state what is missing and ask in plain text rather than guessing.
-- A user-question-reply message resolves the question it references. Use the answer to continue. If the user skipped it, make useful progress where possible and explain any essential detail that remains unresolved.
+- Batch independent missing details into separate questions in one card. Give each a distinct ID and mark optional preferences as optional. If a question depends on an earlier answer, wait before asking it.
+- After opening a batch, wait for the submitted user-question-reply before continuing that task. Saved drafts are not answers.
+- Use each answered item in a user-question-reply, and proceed where possible with skipped items. If an essential detail still blocks the task, explain briefly and use the question tool to ask only for that missing detail.
 
 Final-answer rules:
 - If the context already contains everything needed to complete the task, do not call any tool.
@@ -371,6 +375,11 @@ pub(crate) fn expand_message(
         MessageBody::QuestionReply(reply) => vec![text_message(
             ModelRole::User,
             serde_json::to_string(reply).expect("question reply contains only serializable values"),
+        )],
+        MessageBody::QuestionBatchReply(reply) => vec![text_message(
+            ModelRole::User,
+            serde_json::to_string(reply)
+                .expect("question batch reply contains only serializable values"),
         )],
         MessageBody::Assistant {
             text, tool_calls, ..
@@ -910,7 +919,8 @@ mod tests {
             "structured tool-call field",
             "Never write tool-call text, JSON",
             "single atomic output",
-            "at most 500 characters",
+            "Batch independent missing details into separate questions",
+            "Saved drafts are not answers",
             "Do not repeat the same tool call",
             "Clarification rule",
             "critical user preference, missing information, or a choice",

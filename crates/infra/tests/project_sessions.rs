@@ -286,6 +286,7 @@ async fn migrates_v4_conversations_into_a_default_project_without_losing_history
         connection
             .execute_batch(
                 "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE question_batches;
                  DROP TABLE user_questions;
                  DROP TABLE projects;
                  DROP INDEX conversations_by_project;
@@ -303,7 +304,7 @@ async fn migrates_v4_conversations_into_a_default_project_without_losing_history
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 
     let default = store
         .default_project(&agent())
@@ -377,6 +378,7 @@ async fn rolls_back_a_failed_v4_to_v5_migration() {
         connection
             .execute_batch(
                 "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE question_batches;
                  DROP TABLE user_questions;
                  DROP TABLE projects;
                  DROP INDEX conversations_by_project;

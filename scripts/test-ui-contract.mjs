@@ -404,7 +404,7 @@ assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_re
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
 assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('aliases TEXT') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
 assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 7;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v6 to schema v7');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 8;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v7 to schema v8');
 assert.ok(localSchema.includes('CREATE TABLE user_questions') && localV6.includes('CREATE TABLE user_questions') && localV6.includes('FOREIGN KEY (agent_did, conversation_id)'), 'schema v6 must persist session-scoped user questions');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
@@ -440,11 +440,11 @@ assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/te
 
 // 13. AskQuestion persistence, inline UI, and accessibility (#220).
 assert.ok(read('crates/core/src/question.rs').includes('pub trait QuestionStore') && read('crates/core/src/question.rs').includes('consume_answered_questions'), 'core question contract must expose lifecycle and once-only answer consumption');
-for (const marker of ['pub async fn questions', 'pub async fn answer_question', 'pub async fn decline_question']) {
+for (const marker of ['pub async fn questions', 'pub async fn answer_question', 'pub async fn decline_question', 'pub async fn question_batches', 'pub async fn save_question_batch', 'pub async fn submit_question_batch']) {
   assert.ok(commands.includes(marker), `Tauri must expose ${marker}`);
 }
-assert.ok(read('crates/app/src/catalog.rs').includes('ui.question.title') && read('crates/app/src/catalog.rs').includes('a11y.question_panel') && read('crates/app/src/catalog.rs').includes('error.question_expired'), 'question copy must live in the message catalog');
-assert.ok(read('ui/index.html').includes('id="questionPanel"') && read('ui/index.html').includes('data-i18n-aria-label="a11y.question_panel"'), 'inline question panel must be a labelled region');
+assert.ok(read('crates/app/src/catalog.rs').includes('ui.question.title') && read('crates/app/src/catalog.rs').includes('ui.question.batch.title') && read('crates/app/src/catalog.rs').includes('error.question_expired'), 'question copy must live in the message catalog');
+assert.ok(!read('ui/index.html').includes('id="questionPanel"') && read('ui/conversation.js').includes('appendQuestions(stepEl, step.questions, ctx)'), 'cards must render in the originating turn outside folded process details');
 for (const marker of ['renderQuestionCard', 'renderQuestions', 'loadQuestions', "'answer_question'", "'decline_question'", 'aria-pressed', 'ui.question.required', 'ui.question.later']) {
   assert.ok(app.includes(marker), `app.js must implement the inline question contract marker ${marker}`);
 }

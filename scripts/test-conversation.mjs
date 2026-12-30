@@ -18,6 +18,9 @@ const conversationSource = read('ui/conversation.js')
   .replace("'./markdown.js'", JSON.stringify(markdownUrl));
 const conversation = await import(moduleUrl(conversationSource));
 const model = await import(moduleUrl(read('ui/conversation-model.js')));
+const { renderQuestionBatch } = await import(moduleUrl(
+  read('ui/question-batch.js').replace("'./dom.js'", JSON.stringify(domUrl)),
+));
 
 const markdownLabels = {
   code: 'Code',
@@ -160,6 +163,10 @@ function createFakeDocument() {
       child.parentNode = this;
       this._children.push(child);
       return child;
+    }
+
+    append(...children) {
+      children.forEach((child) => this.appendChild(child));
     }
 
     insertBefore(child, reference) {
@@ -1017,5 +1024,82 @@ await (async () => {
   passed += 1;
   console.log(`ok ${passed} - assistant reply copy action provides success/failure feedback`);
 })();
+
+check('saves incomplete question batches and displays the submitted card in the original turn', () => {
+  const doc = createFakeDocument();
+  const batch = {
+    batch_id: 'batch', origin_message_id: 1, status: 'open', revision: 0, answers: {},
+    questions: [
+      { id: 'city', prompt: 'Where?', required: true, allow_free_text: true, options: [] },
+      {
+        id: 'airport', prompt: 'Which airports?', required: true, multi_select: true,
+        allow_free_text: false, options: [{ id: 'pek', label: 'Capital' }, { id: 'pkx', label: 'Daxing' }],
+      },
+      { id: 'direct', prompt: 'Direct only?', required: false, allow_free_text: true, options: [] },
+    ],
+  };
+  const messages = [
+    { message_id: 1, role: 'user', text: 'Plan a trip' },
+    { message_id: 2, role: 'assistant', tool_calls: [
+      { call_id: 'ask', name: 'ask_question', outcome: 'result', interaction_id: 'batch' },
+    ] },
+    { message_id: 3, role: 'assistant', text: 'When you are ready.' },
+  ];
+  let saved;
+  let submitted;
+  const previousDoc = globalThis.document;
+  globalThis.document = doc;
+  const thread = doc.createElement('div');
+  const render = (card) => conversation.renderConversation(
+    thread, model.projectConversation(messages, { questions: [card] }), {
+      document: doc, labels, markdownLabels,
+      renderQuestion: (question) => renderQuestionBatch(question, {
+        onEdit() {},
+        onSave: (answers) => { saved = answers; },
+        onSubmit: (answers) => { submitted = answers; },
+        text: (key) => key,
+        formatText: (key, args) => `${key} ${args.count}/${args.total}`,
+      }),
+    },
+  );
+  try {
+    render(batch);
+    const card = thread.querySelector('.question-batch');
+    assert.ok(thread.firstChild.classList.contains('is-folded'));
+    assert.ok(!card.parentNode.parentNode.classList.contains('is-process-only'));
+    assert.ok(thread.querySelector('.turn-step-process').hidden);
+    const city = card.querySelector('input');
+    city.value = 'Maoming';
+    city.listeners.input[0]();
+    card.querySelector('.question-later').click();
+    assert.equal(saved.city.custom, 'Maoming');
+    assert.equal(Object.keys(saved).length, 1);
+    card.querySelector('.question-submit').click();
+    assert.equal(submitted, undefined);
+    assert.ok(!card.querySelectorAll('.question-error')[1].hidden);
+    render({ ...batch, revision: 1, answers: saved });
+    const restored = thread.querySelector('.question-batch');
+    assert.equal(restored.querySelector('input').value, 'Maoming');
+    for (const button of restored.querySelectorAll('.question-option')) button.click();
+    restored.querySelector('.question-submit').click();
+    assert.deepEqual(submitted.airport.selected, ['pek', 'pkx']);
+    messages.push(
+      { message_id: 4, role: 'user', text: 'Maoming', interaction_id: 'batch' },
+      { message_id: 5, role: 'assistant', text: 'Resumed reply.' },
+    );
+    render({ ...batch, revision: 1, status: 'submitted', answers: {
+      ...submitted, direct: { status: 'skipped' },
+    } });
+    const submittedCard = thread.firstChild.querySelector('.question-batch');
+    assert.equal(submittedCard.dataset.status, 'submitted');
+    assert.match(submittedCard.textContent, /Maoming/);
+    assert.match(submittedCard.textContent, /Capital · Daxing/);
+    assert.equal(submittedCard.querySelector('input'), null);
+    assert.equal(thread.lastChild.querySelector('.user-bubble'), null);
+    assert.equal(thread.lastChild.querySelector('.turn-answer').textContent, 'Resumed reply.');
+  } finally {
+    globalThis.document = previousDoc;
+  }
+});
 
 console.log(`\n${passed} conversation rendering checks passed`);

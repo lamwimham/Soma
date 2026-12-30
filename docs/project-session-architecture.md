@@ -120,7 +120,23 @@ and Worker Full Access sandbox enforcement; security boundaries are recorded in
   earlier versions are delivered as user messages on the Session's next successful admission.
 - Workers cannot invoke or continue user questions. Archiving or deleting a Project cancels its
   pending and undelivered questions. The existing blocking flag still controls the desktop composer.
-  Same-Turn waits and batched questions are separate follow-up work.
+  Schema v8 adds QuestionBatch as an independent aggregate for a single AskQuestion call.
+  The existing single-question API and records remain readable and answerable.
+- The batch tool accepts `questions[]` with distinct item IDs, bounded prompts/options,
+  required and multi-select flags, and an optional recommended choice. The Agent closes the
+  originating execution after recording a successful batch tool result. The batch stays open
+  while the user fills it in, with one revision-checked snapshot of answered and explicitly
+  skipped items. Drafts are not included in model context.
+- Continue validates required items, treats blank optional items as skipped, and atomically
+  changes the batch to submitted, persists one `user-question-reply` message, and admits a new
+  Turn in the originating Lead Session. The desktop uses the batch ID as the admission request
+  ID so a replay does not run the provider again. The reply contains the batch ID, origin Turn
+  ID, and each item's ID, prompt, answer or skip, selected option labels, and custom text.
+- The transcript anchors the card to the persisted tool result, with the originating Turn as
+  a fallback. The card remains visible when process details are folded. A resolved card shows
+  the answer in place; the continuation keeps its own Turn and hides a duplicate answer bubble
+  when the card is visible. Archival, deletion, reassignment, or configured expiry resolves
+  open batches. Same-Turn waiting remains a separate protocol.
 - `ActionConfirmation` for bookings, payments, sends, or other external side effects remains a
   separate, stronger contract with exact scope binding, expiry, single-use consumption, explicit
   user confirmation, and audit. Existing automatic app-signed evidence never satisfies it.

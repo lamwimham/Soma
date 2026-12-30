@@ -12,6 +12,9 @@ use agent_core::question::{
     MAX_QUESTION_OPTIONS, MAX_QUESTION_OPTION_DESCRIPTION_BYTES, MAX_QUESTION_OPTION_ID_BYTES,
     MAX_QUESTION_OPTION_LABEL_BYTES, MAX_QUESTION_PROMPT_BYTES,
 };
+use agent_core::question_batch::{
+    normalize_questions, BatchQuestion, QuestionBatch, QuestionBatchStore, MAX_BATCH_QUESTIONS,
+};
 use agent_core::skill::SkillMetadata;
 use agent_infra::local::SqliteAgentStore;
 use async_trait::async_trait;
@@ -24,49 +27,87 @@ pub(crate) const ASK_QUESTION_ACTION: &str = "question.ask";
 pub(crate) const ASK_QUESTION_RESOURCE: &str = "question/pending";
 
 pub(crate) fn ask_question_definition() -> ModelToolDefinition {
+    let id = json!({"type": "string", "minLength": 1, "maxLength": MAX_QUESTION_OPTION_ID_BYTES});
+    let prompt = json!({"type": "string", "minLength": 1, "maxLength": MAX_QUESTION_PROMPT_BYTES});
+    let options = json!({
+        "type": "array",
+        "maxItems": MAX_QUESTION_OPTIONS,
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label"],
+            "properties": {
+                "id": id,
+                "label": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION_OPTION_LABEL_BYTES},
+                "description": {"type": "string", "maxLength": MAX_QUESTION_OPTION_DESCRIPTION_BYTES}
+            }
+        }
+    });
     ModelToolDefinition {
         name: ASK_QUESTION_TOOL.to_owned(),
-        description: "Ask the user a clarification or choice question in this conversation. Use this when you need a preference, missing detail, or decision before continuing. The question is saved and shown to the user; after calling it, wait for the user's answer instead of guessing. Options are optional for free-text clarification questions; choice questions require at least one option. Never ask for secrets or credentials.".to_owned(),
+        description: "Ask for needed user input. Use questions for independent details the user can answer separately, or prompt for a single question. After opening a card, wait for the user's submission. Never ask for secrets or credentials.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["prompt"],
+            "oneOf": [{"required": ["prompt"]}, {"required": ["questions"]}],
             "properties": {
-                "prompt": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": MAX_QUESTION_PROMPT_BYTES,
-                    "description": "The question shown to the user."
-                },
-                "kind": {
-                    "type": "string",
-                    "enum": ["clarification", "choice"],
-                    "description": "Defaults to choice when options are present, otherwise clarification."
-                },
-                "options": {
-                    "type": "array",
-                    "maxItems": MAX_QUESTION_OPTIONS,
+                "prompt": prompt,
+                "kind": {"type": "string", "enum": ["clarification", "choice"]},
+                "options": options,
+                "allow_free_text": {"type": "boolean", "default": true},
+                "blocking": {"type": "boolean", "default": true, "description": "Require the user to handle the card before composing a normal message."},
+                "questions": {
+                    "type": "array", "minItems": 1, "maxItems": MAX_BATCH_QUESTIONS,
                     "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["id", "label"],
+                        "type": "object", "additionalProperties": false, "required": ["id", "prompt"],
                         "properties": {
-                            "id": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION_OPTION_ID_BYTES},
-                            "label": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION_OPTION_LABEL_BYTES},
-                            "description": {"type": "string", "maxLength": MAX_QUESTION_OPTION_DESCRIPTION_BYTES}
+                            "id": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION_OPTION_ID_BYTES, "pattern": "^[A-Za-z0-9_-]+$"},
+                            "prompt": prompt,
+                            "required": {"type": "boolean", "default": true},
+                            "options": options,
+                            "multi_select": {"type": "boolean", "default": false},
+                            "recommended_option_id": id,
+                            "allow_free_text": {"type": "boolean", "default": true}
                         }
                     }
-                },
-                "allow_free_text": {
-                    "type": "boolean",
-                    "description": "Whether the user may enter text in addition to options. Defaults to true."
-                },
-                "blocking": {
-                    "type": "boolean",
-                    "description": "Whether the question should block normal composition until answered or skipped. Defaults to true."
                 }
             }
         }),
+    }
+}
+
+struct BatchArguments {
+    questions: Vec<BatchQuestion>,
+    blocking: bool,
+}
+
+enum AskArguments {
+    Single(ParsedQuestion),
+    Batch(BatchArguments),
+}
+
+fn parse_arguments(arguments: &Value) -> Result<AskArguments, &'static str> {
+    if let Some(value) = arguments.get("questions") {
+        let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
+        if object
+            .keys()
+            .any(|key| key != "questions" && key != "blocking")
+        {
+            return Err(INVALID_ARGUMENTS);
+        }
+        let mut questions: Vec<BatchQuestion> =
+            serde_json::from_value(value.clone()).map_err(|_| INVALID_ARGUMENTS)?;
+        normalize_questions(&mut questions).map_err(|_| INVALID_ARGUMENTS)?;
+        let blocking = match object.get("blocking") {
+            Some(value) => value.as_bool().ok_or(INVALID_ARGUMENTS)?,
+            None => true,
+        };
+        Ok(AskArguments::Batch(BatchArguments {
+            questions,
+            blocking,
+        }))
+    } else {
+        parse_single(arguments).map(AskArguments::Single)
     }
 }
 
@@ -78,7 +119,7 @@ struct ParsedQuestion {
     blocking: bool,
 }
 
-fn parse_arguments(arguments: &Value) -> Result<ParsedQuestion, &'static str> {
+fn parse_single(arguments: &Value) -> Result<ParsedQuestion, &'static str> {
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
     if object.keys().any(|key| {
         !["prompt", "kind", "options", "allow_free_text", "blocking"].contains(&key.as_str())
@@ -189,6 +230,10 @@ impl AskQuestionExecutor {
 
 #[async_trait]
 impl ToolExecutor for AskQuestionExecutor {
+    fn waits_for_user_input(&self, outcome: &ToolOutcome) -> bool {
+        matches!(outcome, ToolOutcome::Result { value } if value.get("batch_id").is_some())
+    }
+
     fn prepare(
         &self,
         arguments: &Value,
@@ -228,6 +273,34 @@ impl ToolExecutor for AskQuestionExecutor {
             return error(PERMISSION_DENIED);
         }
         let project_id = assignment.and_then(|assignment| assignment.project_id);
+        let parsed = match parsed {
+            AskArguments::Single(question) => question,
+            AskArguments::Batch(arguments) => {
+                let batch = match QuestionBatch::new(
+                    context.scope.clone(),
+                    project_id,
+                    context.task_id,
+                    arguments.blocking,
+                    arguments.questions,
+                    now,
+                    None,
+                ) {
+                    Ok(batch) => batch,
+                    Err(_) => return error(INVALID_ARGUMENTS),
+                };
+                return match self.store.create_batch(batch).await {
+                    Ok(batch) => ToolOutcome::Result {
+                        value: json!({
+                            "batch_id": batch.batch_id,
+                            "question_ids": batch.questions.iter().map(|question| &question.id).collect::<Vec<_>>(),
+                            "status": "open",
+                            "blocking": batch.blocking
+                        }),
+                    },
+                    Err(_) => error(TOOL_FAILED),
+                };
+            }
+        };
         let question = match UserQuestion::new(
             context.agent_did.clone(),
             project_id,

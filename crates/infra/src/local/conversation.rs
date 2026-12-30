@@ -8,12 +8,14 @@ use agent_core::conversation::{
 };
 use agent_core::identity::ExecutionId;
 use agent_core::question::{QuestionReply, QuestionReplyOutcome, QuestionResolution};
+use agent_core::question_batch::QuestionBatchReply;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Params, Row, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{conversation_unavailable, question, SqliteAgentStore};
+use super::{conversation_unavailable, question, question_batch, SqliteAgentStore};
 
 type StoreError = ConversationStoreError;
 
@@ -180,7 +182,7 @@ fn admit(
             params![agent, request],
         )?
         .ok_or(StoreError::Unavailable)?;
-        return if matches_input(tx, keys, &execution, input)? {
+        return if matches_input(tx, scope, keys, &execution, input)? {
             Ok(Admission::Existing(execution))
         } else {
             Err(StoreError::RequestConflict)
@@ -198,7 +200,9 @@ fn admit(
     let execution_key = execution_id.to_string();
     let created_at = now.to_rfc3339();
     let (task, input_message_id, previous_execution_id) = match input {
-        TurnInput::UserMessage(_) | TurnInput::QuestionReply { .. } => {
+        TurnInput::UserMessage(_)
+        | TurnInput::QuestionReply { .. }
+        | TurnInput::QuestionBatchReply { .. } => {
             tx.execute(
                 "INSERT INTO conversations (agent_did, conversation_id, started_at)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
@@ -231,6 +235,16 @@ fn admit(
                 } => {
                     let reply =
                         question::resolve_for_turn(tx, scope, *question_id, resolution, now)?;
+                    insert_question_reply(tx, keys, &execution_key, reply, &created_at)?
+                }
+                TurnInput::QuestionBatchReply {
+                    batch_id,
+                    revision,
+                    answers,
+                } => {
+                    let reply = question_batch::resolve_for_turn(
+                        tx, scope, *batch_id, *revision, answers, now,
+                    )?;
                     insert_question_reply(tx, keys, &execution_key, reply, &created_at)?
                 }
                 TurnInput::Retry(_) => unreachable!(),
@@ -295,6 +309,7 @@ fn admit(
 
 fn matches_input(
     connection: &Connection,
+    scope: &ConversationScope,
     keys: &Keys<'_>,
     execution: &Execution,
     input: &TurnInput,
@@ -315,15 +330,12 @@ fn matches_input(
                 |row| row.get(0),
             )
             .map_err(conversation_unavailable),
-        TurnInput::QuestionReply {
-            question_id,
-            resolution,
-        } => {
+        TurnInput::QuestionReply { .. } | TurnInput::QuestionBatchReply { .. } => {
             let raw: Option<String> = connection
                 .query_row(
                     "SELECT text FROM conversation_messages
-                 WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id = ?3
-                   AND source = 'user-question-reply'",
+                     WHERE agent_did = ?1 AND conversation_id = ?2 AND message_id = ?3
+                       AND source = 'user-question-reply'",
                     params![keys.agent, keys.conversation, execution.input_message_id],
                     |row| row.get(0),
                 )
@@ -332,19 +344,45 @@ fn matches_input(
             let Some(raw) = raw else {
                 return Ok(false);
             };
-            let reply: QuestionReply =
+            let reply: StoredQuestionReply =
                 serde_json::from_str(&raw).map_err(conversation_unavailable)?;
-            Ok(reply.question_id == *question_id
-                && match (reply.outcome, resolution) {
-                    (
-                        QuestionReplyOutcome::Answered { answer, .. },
-                        QuestionResolution::Answer(expected),
-                    ) => answer == question::normalize_answer(expected.clone()),
-                    (QuestionReplyOutcome::Skipped, QuestionResolution::Skip) => true,
-                    _ => false,
-                })
+            match (input, reply) {
+                (
+                    TurnInput::QuestionReply {
+                        question_id,
+                        resolution,
+                    },
+                    StoredQuestionReply::Single(reply),
+                ) => Ok(reply.question_id == *question_id
+                    && match (reply.outcome, resolution) {
+                        (
+                            QuestionReplyOutcome::Answered { answer, .. },
+                            QuestionResolution::Answer(expected),
+                        ) => answer == question::normalize_answer(expected.clone()),
+                        (QuestionReplyOutcome::Skipped, QuestionResolution::Skip) => true,
+                        _ => false,
+                    }),
+                (
+                    TurnInput::QuestionBatchReply {
+                        batch_id,
+                        revision,
+                        answers,
+                    },
+                    StoredQuestionReply::Batch(reply),
+                ) => Ok(question_batch::matches_reply(
+                    connection, scope, *batch_id, *revision, answers, &reply,
+                )?),
+                _ => Ok(false),
+            }
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredQuestionReply {
+    Single(QuestionReply),
+    Batch(QuestionBatchReply),
 }
 
 fn latest(connection: &Connection, keys: &Keys<'_>) -> Result<Option<Execution>, StoreError> {
@@ -426,6 +464,7 @@ fn commit(
             assistant_text,
             reasoning,
             calls,
+            awaiting_input,
         } => {
             if calls.is_empty()
                 || calls.iter().any(|call| {
@@ -447,7 +486,11 @@ fn commit(
                 &created_at,
             )?;
             insert_calls(tx, keys, &execution_key, message_id, calls)?;
-            (ExecutionState::Running, "running")
+            if awaiting_input {
+                (ExecutionState::Completed, "completed")
+            } else {
+                (ExecutionState::Running, "running")
+            }
         }
         TurnUpdate::Complete { reply, reasoning } => {
             if reply.trim().is_empty() {
@@ -506,7 +549,7 @@ fn insert_question_reply(
     connection: &Connection,
     keys: &Keys<'_>,
     execution: &str,
-    reply: QuestionReply,
+    reply: impl Serialize,
     created_at: &str,
 ) -> Result<i64, StoreError> {
     let text = serde_json::to_string(&reply).map_err(conversation_unavailable)?;
@@ -924,9 +967,10 @@ fn read_message(row: &Row<'_>, message_id: i64) -> rusqlite::Result<Conversation
         "user" => {
             let text: String = row.get(3)?;
             if row.get::<_, Option<String>>(11)?.is_some() {
-                MessageBody::QuestionReply(
-                    serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                )
+                match serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery)? {
+                    StoredQuestionReply::Single(reply) => MessageBody::QuestionReply(reply),
+                    StoredQuestionReply::Batch(reply) => MessageBody::QuestionBatchReply(reply),
+                }
             } else {
                 MessageBody::User(text)
             }

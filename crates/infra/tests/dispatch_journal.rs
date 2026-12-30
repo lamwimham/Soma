@@ -152,6 +152,7 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
         connection
             .execute_batch(
                 "ALTER TABLE conversation_messages DROP COLUMN source;
+                 DROP TABLE question_batches;
                  DROP TABLE user_questions;
                  DROP TABLE tool_attempts;
                  DROP TABLE compaction_checkpoints;
@@ -172,5 +173,5 @@ fn migrates_a_v1_database_to_the_dispatch_journal_schema() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }

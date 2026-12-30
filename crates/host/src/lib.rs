@@ -57,6 +57,7 @@ use agent_core::project::{
     SessionRole, SessionSummary,
 };
 use agent_core::question::{QuestionAnswer, QuestionStore, QuestionStoreError, UserQuestion};
+use agent_core::question_batch::{BatchAnswers, QuestionBatch, QuestionBatchStore};
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
 use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
@@ -1306,6 +1307,28 @@ impl DesktopHost {
         Ok(self
             .store
             .list_questions(scope, include_resolved, now)
+            .await?)
+    }
+
+    pub async fn question_batches(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Vec<QuestionBatch>, HostError> {
+        self.ensure_agent(scope)?;
+        Ok(self.store.list_batches(scope, self.now()?).await?)
+    }
+
+    pub async fn save_question_batch(
+        &self,
+        scope: &ConversationScope,
+        batch_id: agent_core::identity::QuestionBatchId,
+        revision: u32,
+        answers: BatchAnswers,
+    ) -> Result<QuestionBatch, HostError> {
+        self.ensure_agent(scope)?;
+        Ok(self
+            .store
+            .save_batch(scope, batch_id, revision, answers, self.now()?)
             .await?)
     }
 

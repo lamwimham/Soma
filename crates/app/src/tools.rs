@@ -97,6 +97,10 @@ pub enum Invocation {
 /// 已知工具名的注册执行器。校验与执行分离，循环在两个阶段之间完成授权。
 #[async_trait::async_trait]
 pub trait ToolExecutor: Send + Sync {
+    fn waits_for_user_input(&self, _outcome: &ToolOutcome) -> bool {
+        false
+    }
+
     fn prepare(
         &self,
         arguments: &Value,
@@ -155,6 +159,10 @@ impl RegisteredTool {
 
     pub(crate) fn resource(&self) -> &str {
         &self.resource
+    }
+
+    pub(crate) fn waits_for_user_input(&self, outcome: &ToolOutcome) -> bool {
+        self.executor.waits_for_user_input(outcome)
     }
 
     pub(crate) fn effect(&self) -> ToolEffect {
