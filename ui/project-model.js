@@ -21,6 +21,20 @@ export function activeProjects(projects) {
   );
 }
 
+export function projectDisplayName(project, projects) {
+  const matches = projects.filter((item) => item.name === project.name);
+  if (matches.length < 2) return project.name;
+  // 同名项目使用稳定的标识后缀，置顶、搜索和最近使用排序都不会改变标签。
+  let length = 6;
+  while (matches.some((item) =>
+    item.project_id !== project.project_id &&
+    item.project_id.slice(-length) === project.project_id.slice(-length)
+  )) {
+    length++;
+  }
+  return `${project.name} · ${project.project_id.slice(-length)}`;
+}
+
 export function filterProjects(projects, query) {
   const needle = String(query || '').trim().toLowerCase();
   const list = Array.isArray(projects) ? projects : [];

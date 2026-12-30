@@ -66,6 +66,10 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   [desktop security](desktop-security.md)).
 - `translate` renders a catalog key with named arguments for dynamic copy.
 
+On macOS the main window enables `acceptFirstMouse` in `src-tauri/tauri.conf.json`. This
+delivers the first click to the WebView when the window is inactive, so a project-switcher
+button does not require a second click just to activate Soma.
+
 ## UI direction
 
 The selected direction is a DSH-aligned single-window frame for Soma's single conversation:

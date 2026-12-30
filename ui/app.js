@@ -17,6 +17,7 @@ import {
   mergeTargets,
   orderProjects,
   parseAliases,
+  projectDisplayName,
   resolveInitialProjectId,
 } from './project-model.js';
 import {
@@ -92,8 +93,7 @@ const state = {
     defaultProjectId: null,
     activeProjectId: null,
     pinnedProjects: [],
-    projectSwitcherProjects: null,
-    projectSearchQuery: '',
+    projectSwitcher: null,
   };
 
   const sessionStore = createSessionStore();
@@ -380,7 +380,7 @@ const state = {
   }
 
   function focusComposer() {
-    if (state.providerReady && !state.busy && !state.projectSwitcherProjects) {
+    if (state.providerReady && !state.busy && !state.projectSwitcher) {
       $('composerInput').focus({ preventScroll: true });
     }
   }
@@ -1310,7 +1310,7 @@ const state = {
     else pinned.add(projectId);
     state.pinnedProjects = Array.from(pinned);
     persistPinnedProjects();
-    if (state.projectSwitcherProjects) renderProjectSwitcher();
+    if (state.projectSwitcher) renderProjectSwitcher();
     if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
       renderProjectsControl();
     }
@@ -1332,8 +1332,9 @@ const state = {
     const label = $('projectChipLabel');
     if (!chip || !label) return;
     const project = activeProject();
-    const name = project ? project.name : text('ui.project.inbox');
-    label.textContent = name;
+    const projects = state.projectSwitcher?.projects ?? activeProjects(state.projects);
+    const name = project ? projectDisplayName(project, projects) : text('ui.project.inbox');
+    if (label.textContent !== name) label.textContent = name;
     chip.setAttribute(
       'aria-label',
       formatText('a11y.project_chip', { name }),
@@ -1365,7 +1366,7 @@ const state = {
       create(
         'span',
         'project-switcher-name',
-        inbox ? text('ui.project.inbox') : project.name,
+        inbox ? text('ui.project.inbox') : projectDisplayName(project, state.projectSwitcher.projects),
       ),
     );
     const meta = inbox ? '' : projectMeta(project);
@@ -1394,20 +1395,16 @@ const state = {
 
   function renderProjectSwitcher() {
     const list = $('projectSwitcherList');
-    if (!list || !state.projectSwitcherProjects) return;
+    if (!list || !state.projectSwitcher) return;
     list.replaceChildren();
-    const query = state.projectSearchQuery || '';
+    const { projects, query } = state.projectSwitcher;
     const inboxLabel = text('ui.project.inbox');
     const inboxVisible =
       !query.trim() || inboxLabel.toLowerCase().includes(query.trim().toLowerCase());
     if (inboxVisible) {
       list.append(projectSwitcherRow(null, true));
     }
-    const { pinned, recent } = orderProjects(
-      state.projectSwitcherProjects,
-      state.pinnedProjects,
-      query,
-    );
+    const { pinned, recent } = orderProjects(projects, state.pinnedProjects, query);
     const addSection = (headingKey, projects) => {
       if (!projects.length) return;
       list.append(create('p', 'project-switcher-section', text(headingKey)));
@@ -1423,22 +1420,23 @@ const state = {
   function openProjectSwitcher() {
     const panel = $('projectSwitcher');
     const chip = $('projectChip');
-    if (!panel || !chip) return;
+    if (!panel || !chip || state.projectSwitcher) return;
     // 异步刷新只更新目录，展开期间保留列表，避免替换按下中的按钮。
-    state.projectSwitcherProjects = activeProjects(state.projects);
-    state.projectSearchQuery = '';
+    let close;
+    const closed = new Promise((resolve) => { close = resolve; });
+    state.projectSwitcher = { projects: activeProjects(state.projects), query: '', closed, close };
     panel.hidden = false;
     chip.setAttribute('aria-expanded', 'true');
     const search = $('projectSearchInput');
     if (search) search.value = '';
     renderProjectSwitcher();
-    if (search) search.focus({ preventScroll: true });
   }
 
   function closeProjectSwitcher(options = {}) {
     const { restoreFocus = true } = options;
-    if (!state.projectSwitcherProjects) return;
-    state.projectSwitcherProjects = null;
+    const switcher = state.projectSwitcher;
+    if (!switcher) return;
+    state.projectSwitcher = null;
     const panel = $('projectSwitcher');
     const chip = $('projectChip');
     if (panel) panel.hidden = true;
@@ -1446,10 +1444,12 @@ const state = {
       chip.setAttribute('aria-expanded', 'false');
       if (restoreFocus) chip.focus({ preventScroll: true });
     }
+    updateProjectChip();
+    switcher.close();
   }
 
   function toggleProjectSwitcher() {
-    if (state.projectSwitcherProjects) closeProjectSwitcher();
+    if (state.projectSwitcher) closeProjectSwitcher();
     else openProjectSwitcher();
   }
 
@@ -1473,6 +1473,10 @@ const state = {
     } catch (error) {
       if (selection === projectSelection) throw error;
       return;
+    }
+    // 恢复会话会改变工作台宽度。菜单再次展开时，等待关闭并重新核对选择。
+    while (state.projectSwitcher && selection === projectSelection) {
+      await state.projectSwitcher.closed;
     }
     if (selection !== projectSelection) return;
     const composer = $('composerInput');
@@ -1548,7 +1552,7 @@ const state = {
     state.pinnedProjects = state.pinnedProjects.filter((id) =>
       state.projects.some((project) => project.project_id === id),
     );
-    updateProjectChip();
+    if (!state.projectSwitcher) updateProjectChip();
     if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
       renderProjectsControl();
     }
@@ -1565,7 +1569,9 @@ const state = {
         summary: null,
         aliases: [],
       });
-      await loadProjectOverview();
+      // 先使用创建结果，目录刷新与会话切换并行，避免旧目录覆盖新项目。
+      state.projects = [...state.projects.filter((project) => project.project_id !== created.project_id), created];
+      void loadProjectOverview();
       await activateProject(created.project_id, selection, { focus: true });
       showWorkspaceToast(text('ui.project.created'));
       if (shell.state.controlOpen && shell.state.controlSection === 'projects') {
@@ -4071,7 +4077,8 @@ const state = {
     });
     $('projectChip').addEventListener('click', toggleProjectSwitcher);
     $('projectSearchInput').addEventListener('input', (event) => {
-      state.projectSearchQuery = event.target.value || '';
+      if (!state.projectSwitcher) return;
+      state.projectSwitcher.query = event.target.value || '';
       renderProjectSwitcher();
     });
     $('projectSearchInput').addEventListener('keydown', (event) => {
@@ -4104,7 +4111,7 @@ const state = {
       $('projectsCreateBtn').addEventListener('click', () => createProjectAndSwitch());
     }
     document.addEventListener('click', (event) => {
-      if (!state.projectSwitcherProjects) return;
+      if (!state.projectSwitcher) return;
       const panel = $('projectSwitcher');
       const chip = $('projectChip');
       if (
@@ -4159,7 +4166,7 @@ const state = {
         closeOpenWithDialog();
       } else if (!$('previewModal').hidden) {
         closePreview();
-      } else if (state.projectSwitcherProjects) {
+      } else if (state.projectSwitcher) {
         closeProjectSwitcher();
       } else {
         shell.handleEscape();
