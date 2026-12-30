@@ -12,7 +12,7 @@ use std::process::Stdio;
 
 use agent_app::{
     Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, OUTPUT_TOO_LARGE, PERMISSION_DENIED,
-    TOOL_FAILED, WORKSPACE_UNAVAILABLE,
+    SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED, WORKSPACE_UNAVAILABLE,
 };
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
@@ -24,15 +24,22 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::sandbox::{apply_environment, sandbox_profile, RunDirectory, SANDBOX_EXEC};
-use crate::workspace::{validate_relative_path, WorkspaceResolver};
+use crate::workspace::{is_in_scripts_dir, validate_relative_path, WorkspaceResolver, SCRIPTS_DIR};
 
 pub(crate) const RUN_SCRIPT_TOOL: &str = "run_script";
 pub(crate) const RUN_SCRIPT_ACTION: &str = "workspace.script";
 pub(crate) const RUN_SCRIPT_RESOURCE: &str = "workspace/script";
+pub(crate) const LIST_SCRIPTS_TOOL: &str = "list_scripts";
+pub(crate) const LIST_SCRIPTS_ACTION: &str = "workspace.list_scripts";
+pub(crate) const LIST_SCRIPTS_RESOURCE: &str = "workspace/scripts";
 
 const MAX_SCRIPT_ARGS: usize = 16;
 const MAX_SCRIPT_ARG_BYTES: usize = 1024;
 const MAX_SCRIPT_ARG_TOTAL_BYTES: usize = 4096;
+const MAX_LISTED_SCRIPTS: usize = 100;
+const MAX_SCAN_ENTRIES: usize = 2_000;
+const MAX_SCRIPT_DEPTH: usize = 16;
+const MAX_SCRIPT_PATH_BYTES: usize = 512;
 
 struct Interpreter {
     label: &'static str,
@@ -42,7 +49,7 @@ struct Interpreter {
 pub(crate) fn run_script_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: RUN_SCRIPT_TOOL.to_owned(),
-        description: "Run a script file inside the agent workspace. The path is relative to the workspace root. Supported extensions: .py (python3), .sh (/bin/sh), and .bash (/bin/bash). Pass arguments as an array of strings. The working directory is the workspace root. The active permission mode is stated in the session context: Read Only cannot run scripts; Workspace Write confines file writes to the workspace and a per-run temporary directory and allows outbound network access; Full Access runs directly with the user's permissions. Outbound network access is available in Workspace Write and Full Access: attempt the network request instead of assuming it is blocked, and report actual failures from exit_code, stdout, and stderr. Returns exit_code, stdout, and stderr, including non-zero exits.".to_owned(),
+        description: "Run a script file inside the agent workspace. The path is relative to the workspace root and must be under the scripts/ directory (for example scripts/probe.py); write_file only allows .py, .sh, and .bash files there. Supported extensions: .py (python3), .sh (/bin/sh), and .bash (/bin/bash). Pass arguments as an array of strings. The working directory is the workspace root. The active permission mode is stated in the session context: Read Only cannot run scripts; Workspace Write confines file writes to the workspace and a per-run temporary directory and allows outbound network access; Full Access runs directly with the user's permissions. Outbound network access is available in Workspace Write and Full Access: attempt the network request instead of assuming it is blocked, and report actual failures from exit_code, stdout, and stderr. Returns exit_code, stdout, and stderr, including non-zero exits.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -52,7 +59,7 @@ pub(crate) fn run_script_definition() -> ModelToolDefinition {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 512,
-                    "description": "Relative path to a .py, .sh, or .bash script inside the workspace.",
+                    "description": "Relative path to a .py, .sh, or .bash script under the workspace scripts/ directory, for example scripts/probe.py.",
                 },
                 "args": {
                     "type": "array",
@@ -65,6 +72,85 @@ pub(crate) fn run_script_definition() -> ModelToolDefinition {
                 },
             },
         }),
+    }
+}
+
+pub(crate) fn list_scripts_definition() -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: LIST_SCRIPTS_TOOL.to_owned(),
+        description: "List script files under the workspace scripts/ directory that run_script can execute. Read-only and available in every permission mode. Returns workspace-relative paths (including the scripts/ prefix) with their interpreter (.py -> python3, .sh -> sh, .bash -> bash) and byte size. Symlinks and non-script files are excluded. Call this before run_script when you do not know which script files already exist; do not assume a script exists. Scripts must be created with write_file under scripts/.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {},
+        }),
+    }
+}
+
+pub(crate) struct ListScriptsExecutor {
+    workspace: WorkspaceResolver,
+}
+
+impl ListScriptsExecutor {
+    pub(crate) fn new(workspace: WorkspaceResolver) -> Self {
+        Self { workspace }
+    }
+}
+
+#[async_trait]
+impl ToolExecutor for ListScriptsExecutor {
+    fn prepare(
+        &self,
+        arguments: &Value,
+        _config: &agent_app::agent::AgentLoopConfig,
+    ) -> Result<Invocation, &'static str> {
+        parse_list_arguments(arguments)?;
+        Ok(Invocation::External {
+            name: LIST_SCRIPTS_TOOL.to_owned(),
+            arguments: arguments.clone(),
+        })
+    }
+
+    async fn execute(
+        &self,
+        context: &ToolContext<'_>,
+        invocation: &Invocation,
+        _skill: Option<&SkillMetadata>,
+    ) -> ToolOutcome {
+        let Invocation::External { name, arguments } = invocation else {
+            return error(TOOL_FAILED);
+        };
+        if name != LIST_SCRIPTS_TOOL {
+            return error(TOOL_FAILED);
+        }
+        if parse_list_arguments(arguments).is_err() {
+            return error(INVALID_ARGUMENTS);
+        }
+        let workspace = match self.workspace.resolve(context.scope).await {
+            Ok(workspace) => workspace,
+            Err(_) => return error(WORKSPACE_UNAVAILABLE),
+        };
+        let listing = match list_scripts(&workspace.root) {
+            Ok(listing) => listing,
+            Err(()) => return error(TOOL_FAILED),
+        };
+        let scripts = listing
+            .scripts
+            .iter()
+            .map(|entry| {
+                json!({
+                    "path": entry.path,
+                    "interpreter": entry.interpreter,
+                    "bytes": entry.bytes,
+                })
+            })
+            .collect::<Vec<_>>();
+        ToolOutcome::Result {
+            value: json!({
+                "scripts": scripts,
+                "truncated": listing.truncated,
+            }),
+        }
     }
 }
 
@@ -220,9 +306,15 @@ fn parse_arguments(arguments: &Value) -> Result<ScriptArguments, &'static str> {
         .get("path")
         .and_then(Value::as_str)
         .ok_or(INVALID_ARGUMENTS)?;
-    validate_relative_path(relative)?;
-    if interpreter_for(relative).is_none() {
+    let components = validate_relative_path(relative)?;
+    // 与 write_file 相同：解析后统一使用规范化路径作为脚本标识与结果回写。
+    let relative = components.join("/");
+    if interpreter_for(&relative).is_none() {
         return Err(INVALID_ARGUMENTS);
+    }
+    // 脚本统一存放在工作区 `scripts/` 下，避免与用户文档混放并保证发现与执行范围一致。
+    if !is_in_scripts_dir(&components) {
+        return Err(SCRIPT_OUTSIDE_SCRIPTS_DIR);
     }
     let mut args = Vec::new();
     if let Some(value) = object.get("args") {
@@ -243,10 +335,125 @@ fn parse_arguments(arguments: &Value) -> Result<ScriptArguments, &'static str> {
             args.push(arg.to_owned());
         }
     }
-    Ok(ScriptArguments {
-        relative: relative.to_owned(),
-        args,
-    })
+    Ok(ScriptArguments { relative, args })
+}
+
+struct ScriptListing {
+    scripts: Vec<ScriptEntry>,
+    truncated: bool,
+}
+
+struct ScriptEntry {
+    path: String,
+    interpreter: &'static str,
+    bytes: u64,
+}
+
+struct ScanBudget {
+    entries_left: usize,
+}
+
+fn parse_list_arguments(arguments: &Value) -> Result<(), &'static str> {
+    match arguments.as_object() {
+        Some(object) if object.is_empty() => Ok(()),
+        _ => Err(INVALID_ARGUMENTS),
+    }
+}
+
+fn list_scripts(root: &Path) -> Result<ScriptListing, ()> {
+    let mut listing = ScriptListing {
+        scripts: Vec::new(),
+        truncated: false,
+    };
+    let mut budget = ScanBudget {
+        entries_left: MAX_SCAN_ENTRIES,
+    };
+    // 只扫描固定的 `scripts/` 目录；目录缺失时返回空列表，符号链接或非目录不跟随。
+    let scripts_root = root.join(SCRIPTS_DIR);
+    match fs::symlink_metadata(&scripts_root) {
+        Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_dir() => {
+            let canonical_root = fs::canonicalize(root).map_err(|_| ())?;
+            let canonical_scripts = fs::canonicalize(&scripts_root).map_err(|_| ())?;
+            if !canonical_scripts.starts_with(&canonical_root) {
+                return Err(());
+            }
+            collect_scripts(&scripts_root, SCRIPTS_DIR, 0, &mut budget, &mut listing)?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(()),
+    }
+    listing
+        .scripts
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(listing)
+}
+
+fn collect_scripts(
+    directory: &Path,
+    relative: &str,
+    depth: usize,
+    budget: &mut ScanBudget,
+    listing: &mut ScriptListing,
+) -> Result<(), ()> {
+    if listing.truncated {
+        return Ok(());
+    }
+    let read_dir = match fs::read_dir(directory) {
+        Ok(read_dir) => read_dir,
+        Err(_) if depth == 0 => return Err(()),
+        Err(_) => return Ok(()),
+    };
+    let mut children = read_dir.flatten().collect::<Vec<_>>();
+    children.sort_by_key(|entry| entry.file_name());
+    for entry in children {
+        if listing.truncated {
+            return Ok(());
+        }
+        if budget.entries_left == 0 {
+            listing.truncated = true;
+            return Ok(());
+        }
+        budget.entries_left -= 1;
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(_) => continue,
+        };
+        let metadata = match fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let path = if relative.is_empty() {
+            name
+        } else {
+            format!("{relative}/{name}")
+        };
+        if path.len() > MAX_SCRIPT_PATH_BYTES {
+            listing.truncated = true;
+            continue;
+        }
+        if metadata.is_dir() {
+            if depth + 1 < MAX_SCRIPT_DEPTH {
+                collect_scripts(&entry.path(), &path, depth + 1, budget, listing)?;
+            }
+        } else if metadata.is_file() {
+            if let Some(interpreter) = interpreter_for(&path) {
+                if listing.scripts.len() >= MAX_LISTED_SCRIPTS {
+                    listing.truncated = true;
+                    return Ok(());
+                }
+                listing.scripts.push(ScriptEntry {
+                    path,
+                    interpreter: interpreter.label,
+                    bytes: metadata.len(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn interpreter_for(relative: &str) -> Option<Interpreter> {
@@ -321,6 +528,27 @@ fn error(code: &'static str) -> ToolOutcome {
 mod tests {
     use super::*;
 
+    struct TempWorkspace(PathBuf);
+
+    impl TempWorkspace {
+        fn new(label: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("soma-scripts-{label}-{}", uuid::Uuid::now_v7()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn accepts_supported_script_extensions_and_bounded_arguments() {
         assert_eq!(interpreter_for("scripts/demo.py").unwrap().label, "python3");
@@ -335,6 +563,35 @@ mod tests {
         assert_eq!(parsed.relative, "scripts/demo.py");
         assert_eq!(parsed.args, vec!["--flag", "value"]);
         assert!(parse_arguments(&json!({"path": "scripts/demo.py"})).is_ok());
+    }
+
+    #[test]
+    fn normalizes_accepted_script_paths() {
+        let parsed = parse_arguments(&json!({"path": "scripts//./demo.py"})).unwrap();
+        assert_eq!(parsed.relative, "scripts/demo.py");
+    }
+
+    #[test]
+    fn rejects_scripts_outside_the_scripts_directory() {
+        for path in [
+            "weather_fetch.py",
+            "tools/check.sh",
+            "nested/deep/tool.bash",
+        ] {
+            assert_eq!(
+                parse_arguments(&json!({"path": path})).err(),
+                Some(SCRIPT_OUTSIDE_SCRIPTS_DIR),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            parse_arguments(&json!({"path": "scripts/demo.txt"})).err(),
+            Some(INVALID_ARGUMENTS)
+        );
+        assert_eq!(
+            parse_arguments(&json!({"path": "scripts"})).err(),
+            Some(INVALID_ARGUMENTS)
+        );
     }
 
     #[test]
@@ -379,6 +636,114 @@ mod tests {
         assert!(profile.contains("(allow network-outbound)"));
         assert!(!profile.contains("(allow network-inbound"));
         assert!(!profile.contains("(allow network-bind"));
+    }
+
+    #[test]
+    fn list_scripts_accepts_only_an_empty_object() {
+        let definition = list_scripts_definition();
+        assert_eq!(definition.name, LIST_SCRIPTS_TOOL);
+        assert_eq!(definition.input_schema["type"], "object");
+        assert!(parse_list_arguments(&json!({})).is_ok());
+        assert!(parse_list_arguments(&json!({"path": "scripts"})).is_err());
+        assert!(parse_list_arguments(&json!([])).is_err());
+    }
+
+    #[test]
+    fn lists_runnable_scripts_recursively_without_following_symlinks() {
+        let workspace = TempWorkspace::new("list");
+        fs::create_dir_all(workspace.path().join("scripts/tools/deep")).unwrap();
+        fs::write(
+            workspace.path().join("scripts/weather_fetch.py"),
+            "print('weather')",
+        )
+        .unwrap();
+        fs::write(workspace.path().join("scripts/tools/check.sh"), "echo ok").unwrap();
+        fs::write(
+            workspace.path().join("scripts/tools/deep/tool.bash"),
+            "echo deep",
+        )
+        .unwrap();
+        fs::write(workspace.path().join("notes.txt"), "not a script").unwrap();
+        // 工作区根目录的脚本不属于 scripts/，发现与执行都不接受。
+        fs::write(workspace.path().join("root_level.py"), "print('root')").unwrap();
+        fs::create_dir(workspace.path().join("scripts/folder.py")).unwrap();
+        let outside_dir = TempWorkspace::new("list-outside");
+        let outside = outside_dir.path().join("outside.py");
+        fs::write(&outside, "print('outside')").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&outside, workspace.path().join("scripts/linked.py")).unwrap();
+            symlink(
+                workspace.path().join("scripts/tools"),
+                workspace.path().join("scripts/linked_tools"),
+            )
+            .unwrap();
+        }
+
+        let listing = list_scripts(workspace.path()).unwrap();
+        assert!(!listing.truncated);
+        let paths: Vec<&str> = listing
+            .scripts
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "scripts/tools/check.sh",
+                "scripts/tools/deep/tool.bash",
+                "scripts/weather_fetch.py"
+            ]
+        );
+        assert_eq!(listing.scripts[0].interpreter, "sh");
+        assert_eq!(listing.scripts[1].interpreter, "bash");
+        assert_eq!(listing.scripts[2].interpreter, "python3");
+        assert_eq!(listing.scripts[2].bytes, "print('weather')".len() as u64);
+    }
+
+    #[test]
+    fn lists_nothing_when_the_scripts_directory_is_missing_or_not_a_directory() {
+        let workspace = TempWorkspace::new("list-missing");
+        fs::write(workspace.path().join("root_level.py"), "pass").unwrap();
+        let listing = list_scripts(workspace.path()).unwrap();
+        assert!(listing.scripts.is_empty());
+        assert!(!listing.truncated);
+
+        fs::write(workspace.path().join("scripts"), "not a directory").unwrap();
+        let listing = list_scripts(workspace.path()).unwrap();
+        assert!(listing.scripts.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_follow_a_symlinked_scripts_directory() {
+        let workspace = TempWorkspace::new("list-linked-dir");
+        let outside = TempWorkspace::new("list-linked-outside");
+        fs::write(outside.path().join("outside.py"), "print('outside')").unwrap();
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join("scripts")).unwrap();
+
+        let listing = list_scripts(workspace.path()).unwrap();
+        assert!(listing.scripts.is_empty());
+        assert!(!listing.truncated);
+    }
+
+    #[test]
+    fn bounds_listed_scripts_and_reports_truncation() {
+        let workspace = TempWorkspace::new("truncated");
+        fs::create_dir_all(workspace.path().join("scripts")).unwrap();
+        for index in 0..(MAX_LISTED_SCRIPTS + 1) {
+            fs::write(
+                workspace
+                    .path()
+                    .join(format!("scripts/script_{index:03}.py")),
+                "pass",
+            )
+            .unwrap();
+        }
+        let listing = list_scripts(workspace.path()).unwrap();
+        assert!(listing.truncated);
+        assert_eq!(listing.scripts.len(), MAX_LISTED_SCRIPTS);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Milestone and business-requirement alignment
 
 - Aligned: 2026-12-29 after the local macOS MVP, Desktop IA core delivery, Context Compaction,
-  Results/Activity split, user-facing prompt style (#195), Conversation Rendering delivery
+  Artifacts/Activity split, user-facing prompt style (#195), Conversation Rendering delivery
   (#197–#199, #204/#205, #208/#209), and maintenance cleanup (#212).
 - Scope decision (2026-12-27): the desktop MVP is the **local macOS 14+ Apple silicon** app. It
   does not require notarization, Windows x64, or MCP configuration-editing UI. Windows x64
@@ -30,8 +30,8 @@ started and is out of scope until a separate product decision.
 | M2 Local desktop agent | Conversation workflow, memory, Skills, provider, English UI, local macOS packaging | Complete. The Chat UI, first-run setup, three permission modes, Memory/Skills/MCP drawers, Stop/Retry, streamed replies, and local acceptance evidence landed. A local Developer ID-signed app and DMG run on macOS | #36 and #115 closed with [desktop acceptance](desktop-acceptance.md); #113 moved to the Post-MVP milestone | M2 complete for the local macOS MVP. Notarization, Windows, and MCP connection editing are post-MVP |
 | M3 Controlled tools | MCP/Wasm tool-calling, sources, recovery, and authorization through the shared gateway | Complete for the local macOS MVP. Host tests cover Wasm/MCP, recovery, limits, and policy; the real provider invoked a configured MCP tool, and the MCP drawer read resources, prompts, remote Skills, and listed Skill files with automatic signed evidence | #40 and #41 closed; [M3 acceptance](m3-acceptance.md) records evidence. #112 closed for the delivered status/catalog/connect/read/manage UI; remaining connection editing and credential references are split to #149 in Post-MVP | M3 complete for the local macOS MVP. Third-party MCP validation, desktop Wasm configuration, and Windows are post-MVP |
 | Context Compaction (#10) | Token budgeting, deterministic retention, model-assisted summaries, checkpoint inspection | Complete | #153–#156 closed; Context Workbench tab and conversation divider shipped (#155); milestone closed | Complete |
-| Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Results/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Results artifact split, Activity trace, and user-facing prompt style landed; Conversation Rendering supplies structured process data | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (design-gated), #164 extension tabs (deferred); Workers moved to #14; remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; Browser needs an isolation/origin ADR/spike |
-| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Complete. Safe GFM DOM Markdown rendering/streaming (#197); structured turns, reasoning/tool rows, folding (#198); schema v4 ordered blocks/tool durations and live process events (#199); streaming response budget enforcement (#204/#206); live process ordering, reasoning finalization, and request-id-scoped window events (#205/#207); specialized tool result cards and Results/Preview links (#208/#210); assistant reply copy action and presentation polish (#209/#211) | #187 tracking issue closed; #197–#199, #204, #205, #208, #209 implemented; milestone closed | Complete; structured data and live-event scoping are foundations for future Workers |
+| Desktop IA: Control Center & Three-Column Workspace (#11) | DSH-aligned single-window shell, Workbench, Control Center, and reserved Workers column | Active. Floating/DSH shell, Workbench dock with Files/Preview/Artifacts/Activity/Context/Terminal, conversation maximize, type-aware file open, split/dedupe rules, Artifacts split, Activity trace, and user-facing prompt style landed; Conversation Rendering supplies structured process data | #158, #159, #169, #171, #173, #175, #178, #179, #193, #195 closed; open #163 Browser (design-gated), #164 extension tabs (deferred); Workers moved to #14; remaining scope in [desktop UI direction](desktop-ui-rooms.md) | Core Workbench shipped; Browser needs an isolation/origin ADR/spike |
+| Conversation Rendering (#12) | DSH-aligned safe Markdown and structured conversation process | Complete. Safe GFM DOM Markdown rendering/streaming (#197); structured turns, reasoning/tool rows, folding (#198); schema v4 ordered blocks/tool durations and live process events (#199); streaming response budget enforcement (#204/#206); live process ordering, reasoning finalization, and request-id-scoped window events (#205/#207); specialized tool result cards and Artifacts/Preview links (#208/#210); assistant reply copy action and presentation polish (#209/#211) | #187 tracking issue closed; #197–#199, #204, #205, #208, #209 implemented; milestone closed | Complete; structured data and live-event scoping are foundations for future Workers |
 | Maintenance & architecture backlog | Remove low-risk debt and record deferred design boundaries | #212 removed the dead reasoning duration contract, redundant committed `ToolView.state`, and unused workspace/crate dependencies; Cargo checks are warning-free. #213 tracks deferred reasoning retention/privacy decisions; blocks/layering moved to #216 | #212 closed; #213 open (no milestone) | Revisit #213 before M4/sync or private reasoning providers; low-risk cleanup is complete |
 | M4 Identity & sync | Device pairing and E2E CRDT sync | Not started | #50 | Not scheduled; start only after an explicit next-increment decision |
 | M5 Resilience & edge | Execution ownership, checkpoint handoff, headless/edge clients | Not started; headless CLI deferred | #51, #114 | Not scheduled |
@@ -96,7 +96,7 @@ started and is out of scope until a separate product decision.
 - Headless CLI / local daemon (#114, M5) is deferred; pulling it forward requires a new ADR under
   ADR-0001's revisit rule.
 - OAuth connector flows, a marketplace, and a first-class deliverables/export model are not part
-  of the shipped local MVP. The Results shelf collects successful tool artifacts (#193) but is not
+  of the shipped local MVP. The Artifacts shelf collects successful tool artifacts (#193) but is not
   a full deliverables system.
 - Remote MCP Skills remain source-labelled content; they do not gain tool authority.
 - Workspace scripts run only through the dedicated `run_script` tool within the policy and
@@ -117,7 +117,7 @@ The shipped desktop follows the DSH-aligned shell and Workbench direction in
 - **Voice room:** ASR/TTS, microphone capture, transcript/privacy policy, and a room switch. No fake
   microphone affordance is shown.
 - **Deliverables / artifacts:** generated files with storage, provenance, preview, and export;
-  beyond the Results artifact shelf.
+  beyond the Artifacts shelf.
 - **Compact / separate window:** multi-window Tauri management or a compact mode.
 - **MCP connection configuration and credential references (#149):** add/edit `mcp.json` entries
   and resolve credential references without secret exposure (Post-MVP).

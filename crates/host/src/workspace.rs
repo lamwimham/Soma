@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use agent_app::agent::AgentLoopConfig;
 use agent_app::{
     Invocation, ToolContext, ToolExecutor, FILE_NOT_FOUND, FILE_NOT_TEXT, FILE_TOO_LARGE,
-    INVALID_ARGUMENTS, TOOL_FAILED, WORKSPACE_UNAVAILABLE,
+    INVALID_ARGUMENTS, SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED, WORKSPACE_UNAVAILABLE,
 };
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::ProjectId;
@@ -40,6 +40,7 @@ pub(crate) const WORKSPACE_GLOB_ACTION: &str = "workspace.glob";
 pub(crate) const WORKSPACE_GREP_TOOL: &str = "workspace_grep";
 pub(crate) const WORKSPACE_GREP_ACTION: &str = "workspace.grep";
 pub(crate) const WORKSPACE_SEARCH_RESOURCE: &str = "workspace/search";
+pub(crate) const SCRIPTS_DIR: &str = "scripts";
 
 const MAX_WRITE_FILE_BYTES: usize = 256 * 1024;
 const MAX_READ_FILE_BYTES: usize = 128 * 1024;
@@ -105,7 +106,7 @@ pub(crate) fn canonical_root(path: &Path) -> Result<PathBuf, HostError> {
 pub(crate) fn write_file_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: WRITE_FILE_TOOL.to_owned(),
-        description: "Create or replace a UTF-8 text file inside the agent workspace. The path is relative to the workspace root; use forward slashes for subdirectories. File writes are unavailable in Read Only mode.".to_owned(),
+        description: "Create or replace a UTF-8 text file inside the agent workspace. The path is relative to the workspace root; use forward slashes for subdirectories. Script files (.py, .sh, .bash) must be written under scripts/ (for example scripts/fetch.py) because run_script only executes scripts from that directory. File writes are unavailable in Read Only mode.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -1122,11 +1123,29 @@ fn parse_write_file_arguments(arguments: &Value) -> Result<(String, String), &'s
         .get("content")
         .and_then(Value::as_str)
         .ok_or(INVALID_ARGUMENTS)?;
-    validate_relative_path(relative)?;
+    let components = validate_relative_path(relative)?;
     if content.len() > MAX_WRITE_FILE_BYTES {
         return Err(INVALID_ARGUMENTS);
     }
-    Ok((relative.to_owned(), content.to_owned()))
+    // 回写规范化路径，避免 `notes/./todo.txt` 与 `notes/todo.txt` 被当作两个产物。
+    let relative = components.join("/");
+    if is_script_extension(&relative) && !is_in_scripts_dir(&components) {
+        return Err(SCRIPT_OUTSIDE_SCRIPTS_DIR);
+    }
+    Ok((relative, content.to_owned()))
+}
+
+/// 判断路径扩展名是否属于 `run_script` 支持的可执行脚本类型。
+pub(crate) fn is_script_extension(path: &str) -> bool {
+    matches!(
+        Path::new(path).extension().and_then(|ext| ext.to_str()),
+        Some("py" | "sh" | "bash")
+    )
+}
+
+/// 规范化后的相对路径首段是否为工作区固定的 `scripts` 目录。
+pub(crate) fn is_in_scripts_dir(components: &[String]) -> bool {
+    components.first().map(String::as_str) == Some(SCRIPTS_DIR)
 }
 
 /// 只接受由普通路径段组成的相对路径；绝对路径、`.`、`..` 和空路径都拒绝。
@@ -1637,6 +1656,53 @@ mod tests {
             );
         }
         assert!(parse_write_file_arguments(&json!({"path": "a.txt", "content": "x"})).is_ok());
+    }
+
+    #[test]
+    fn requires_scripts_to_live_under_the_scripts_directory() {
+        for path in [
+            "weather_fetch.py",
+            "tools/check.sh",
+            "nested/deep/tool.bash",
+        ] {
+            assert_eq!(
+                parse_write_file_arguments(&json!({"path": path, "content": "pass"})),
+                Err(SCRIPT_OUTSIDE_SCRIPTS_DIR),
+                "{path}"
+            );
+        }
+        for path in [
+            "scripts/weather_fetch.py",
+            "scripts/tools/check.sh",
+            "scripts/deep/tool.bash",
+        ] {
+            assert_eq!(
+                parse_write_file_arguments(&json!({"path": path, "content": "pass"}))
+                    .unwrap()
+                    .0,
+                path
+            );
+        }
+        // 非脚本文件不受 scripts/ 约束。
+        assert!(
+            parse_write_file_arguments(&json!({"path": "notes/todo.txt", "content": "x"})).is_ok()
+        );
+    }
+
+    #[test]
+    fn normalizes_accepted_relative_paths() {
+        assert_eq!(
+            parse_write_file_arguments(&json!({"path": "notes/./todo.txt", "content": "x"}))
+                .unwrap()
+                .0,
+            "notes/todo.txt"
+        );
+        assert_eq!(
+            parse_write_file_arguments(&json!({"path": "notes//todo.txt", "content": "x"}))
+                .unwrap()
+                .0,
+            "notes/todo.txt"
+        );
     }
 
     #[test]

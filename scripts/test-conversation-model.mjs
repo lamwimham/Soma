@@ -82,6 +82,7 @@ check('projects legacy history into turns, steps, process items, and a visible f
           name: 'write_file',
           outcome: 'result',
           summary: 'File written: notes/todo.txt',
+          path: 'notes/todo.txt',
           body: '{"path":"notes/todo.txt","bytes":3}',
         },
       ],
@@ -168,6 +169,8 @@ check('projects optional ordered blocks with reasoning, tools, and final answer 
           name: 'run_script',
           outcome: 'result',
           summary: 'Tool completed.',
+          path: 'scripts/demo.py',
+          exit_code: 0,
           body: '{"path":"scripts/demo.py","exit_code":0}',
           duration_ms: 320,
           state: 'running',
@@ -252,7 +255,7 @@ check('appends unreferenced tool calls and handles malformed records safely', ()
   assert.deepEqual(onlyInvalid, []);
 });
 
-check('normalizes tool states, durations, and target paths from legacy fields', () => {
+check('normalizes tool states, durations, and structured paths without parsing bodies', () => {
   const tools = [
     {
       call_id: 'a',
@@ -260,13 +263,14 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
       outcome: 'result',
       summary: 'File written: docs/a.md',
       body: '…',
+      path: 'docs/a.md',
       duration_ms: 40,
     },
     {
       call_id: 'b',
       name: 'write_file',
       outcome: 'result',
-      summary: 'File written: ignored.txt',
+      summary: 'File written: docs/a.md',
       body: '{"path":"notes/b.txt","bytes":2}',
     },
     {
@@ -299,6 +303,15 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
     },
     { call_id: 'g', name: 'custom', state: 'preparing' },
     { call_id: 'h', name: 'custom', state: 'running', duration_ms: -1 },
+    {
+      call_id: 'i',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Tool completed.',
+      path: 'scripts/check.py',
+      exit_code: 2,
+      body: '{"path":"scripts/check.py","exit_code":2}',
+    },
   ];
   const turns = projectConversation([
     { message_id: 30, role: 'user', text: 'tools' },
@@ -309,7 +322,7 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
   assert.equal(projected[0].state, 'ok');
   assert.equal(projected[0].path, 'docs/a.md');
   assert.equal(projected[0].durationMs, 40);
-  assert.equal(projected[1].path, 'notes/b.txt');
+  assert.equal(projected[1].path, '', 'missing structured path is not recovered from body or summary');
   assert.equal(projected[2].state, 'stopped');
   assert.equal(projected[3].state, 'stopped');
   assert.equal(projected[4].state, 'error');
@@ -317,6 +330,8 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
   assert.equal(projected[6].state, 'preparing');
   assert.equal(projected[7].state, 'preparing');
   assert.equal(projected[7].durationMs, null);
+  assert.equal(projected[8].path, 'scripts/check.py');
+  assert.equal(projected[8].exitCode, 2);
   assert.equal(turns[0].durationMs, null, 'missing timestamps produce no computed duration');
 });
 

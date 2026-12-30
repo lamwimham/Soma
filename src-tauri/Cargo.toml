@@ -1,7 +1,7 @@
 # Standalone desktop host crate. It is intentionally outside the root workspace.
 [package]
 name = "soma-desktop"
-version = "0.4.0"
+version = "0.4.2"
 edition = "2021"
 rust-version = "1.89"
 
@@ -14,7 +14,8 @@ tauri-build = { version = "2", features = [] }
 agent-core = { path = "../crates/core" }
 agent-app = { path = "../crates/app" }
 agent-infra = { path = "../crates/infra" }
-agent-host = { path = "../crates/host" }
+# 桌面端不启用本地 Wasm 插件运行时（wasmtime）；需要时打开 agent-host 的 wasm-plugins。
+agent-host = { path = "../crates/host", default-features = false }
 
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

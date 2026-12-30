@@ -26,7 +26,7 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer turn
   and a dropped command future still releases the handle.
 - `history` returns committed messages (with `message_id`) and their tool-call summaries/bodies
-  for the current conversation; the UI renders the thread and the Results shelf from it.
+  for the current conversation; the UI renders the thread and the Artifacts shelf from it.
 - `context_checkpoint` returns the latest compaction checkpoint metadata for the current scope
   (bounded summary, shadowed message range, model, prompt version, tokens, timestamp, checkpoint
   id) or stable `context_not_found` when none exists. The summary is read-only untrusted content
@@ -53,7 +53,7 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   current limitations are described in [MCP lifecycle](mcp-lifecycle.md). `dispatches` and
   `resolve_dispatch` remain available for
   later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
-  `load_skill`, `run_script`, or an MCP tool) also appear in the thread and Results shelf.
+  `load_skill`, `run_script`, or an MCP tool) also appear in the thread and Artifacts shelf.
 - `workspace_list` and `workspace_read` expose lazy read-only workspace browsing (bounded,
   symlink/escape rejecting, shared workspace errors). `choose_workspace_folder` opens the native
   folder picker from Rust; `set_workspace_root` validates an existing absolute folder, rejects an
@@ -84,7 +84,7 @@ See [desktop UI direction](desktop-ui-rooms.md) for the shipped details and foll
 
 The UI renders only catalog output and structured values. Tool outcome summaries are rendered
 from catalog keys (memory match count, loaded Skill id, or a stable error code); the raw
-structured result stays in the result preview. Error messages carry a stable code and a
+structured result stays in the bounded conversation card or Activity detail. Error messages carry a stable code and a
 translated message; action identities and structured facts stay locale-independent. Timestamps
 are stored in UTC and rendered at the presentation boundary when shown. Model output, tool
 bodies, and user text are inserted as text, never as HTML; fixed icon markup is the only HTML
@@ -96,7 +96,7 @@ The first-run card collects provider id (currently `deepseek`), HTTPS endpoint, 
 key. `configure_provider` validates the input, assembles the new host runtime, stores the key
 through the M1 credential boundary in `credentials.json` in the app-data directory (0600
 permissions on Unix), writes only non-secret fields atomically to `provider.json`, and replaces
-the runtime when no turn is active. A key is never written to `provider.json`, chat, Results,
+the runtime when no turn is active. A key is never written to `provider.json`, chat, Artifacts,
 logs, or audit. Soma does not use the OS keychain. The local echo provider is development-only,
 does not write `provider.json`, and is marked as such in the UI.
 

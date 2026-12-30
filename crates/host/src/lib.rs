@@ -33,9 +33,11 @@ use agent_app::skill::{
     SkillSource,
 };
 use agent_app::{
-    Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS,
-    OUTPUT_TOO_LARGE, TIMEOUT, TOOL_FAILED, UNKNOWN_OUTCOME, UNKNOWN_TOOL,
+    Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS, TIMEOUT,
+    TOOL_FAILED, UNKNOWN_TOOL,
 };
+#[cfg(feature = "wasm-plugins")]
+use agent_app::{OUTPUT_TOO_LARGE, UNKNOWN_OUTCOME};
 use agent_core::audit::{
     AuditApprovalOutcome, AuditCode, AuditCorrelation, AuditEventBody, AuditEventDraft,
     AuditEventError, AuditExecutionOutcome, AuditSink, AuditStoreError, AuditSubject,
@@ -79,6 +81,7 @@ use agent_infra::mcp::{
 };
 use agent_infra::mcp_transport::InfraMcpTransportFactory;
 use agent_infra::model::{ChatCompletionsProvider, ModelTransport, ModelTransportError};
+#[cfg(feature = "wasm-plugins")]
 use agent_infra::wasm::{normalize_output, WasmError, WasmLimits, WasmModule};
 use agent_plugin_sdk::manifest::PluginManifest;
 use async_trait::async_trait;
@@ -299,6 +302,12 @@ impl DesktopHost {
         if policy.revision().is_none() {
             return Err(HostError::PolicyUnavailable);
         }
+        // 未编译 Wasm 运行时（wasm-plugins 关闭）时拒绝带 Wasm 工具的配置，
+        // 避免调用方误以为工具已可用。
+        #[cfg(not(feature = "wasm-plugins"))]
+        if !config.wasm_tools.is_empty() {
+            return Err(HostError::InvalidConfig);
+        }
         let default_root = match &config.workspace_root {
             Some(root) => Some(workspace::canonical_root(root)?),
             None => None,
@@ -453,6 +462,19 @@ impl DesktopHost {
                 .map_err(|_| HostError::InvalidConfig)?;
             #[cfg(target_os = "macos")]
             {
+                let action = ActionId::try_from(scripts::LIST_SCRIPTS_ACTION.to_owned())
+                    .map_err(|_| HostError::InvalidConfig)?;
+                tools
+                    .register(
+                        scripts::list_scripts_definition(),
+                        action,
+                        scripts::LIST_SCRIPTS_RESOURCE.to_owned(),
+                        ToolEffect::ReadOnly,
+                        Arc::new(scripts::ListScriptsExecutor::new(
+                            workspace_resolver.clone(),
+                        )),
+                    )
+                    .map_err(|_| HostError::InvalidConfig)?;
                 let action = ActionId::try_from(scripts::RUN_SCRIPT_ACTION.to_owned())
                     .map_err(|_| HostError::InvalidConfig)?;
                 tools
@@ -470,48 +492,55 @@ impl DesktopHost {
                     .map_err(|_| HostError::InvalidConfig)?;
             }
         }
-        let mut wasm_plugins = HashMap::new();
-        for setup in &config.wasm_tools {
-            let executor: Arc<dyn ToolExecutor> = match &setup.destination {
-                Some(destination) => Arc::new(HostNetworkExecutor {
-                    destination: destination.clone(),
-                    transport: Arc::clone(
-                        config
-                            .http_transport
-                            .as_ref()
-                            .ok_or(HostError::InvalidConfig)?,
-                    ),
-                    timeout: config.loop_config.tool_call_timeout,
-                    max_output: config.loop_config.max_tool_output_bytes,
-                }),
-                None => {
-                    let module = WasmModule::compile(&setup.module_bytes, WasmLimits::default())
-                        .map_err(|_| HostError::InvalidConfig)?;
-                    Arc::new(HostWasmExecutor {
-                        module,
+        #[cfg(feature = "wasm-plugins")]
+        let wasm_plugins = {
+            let mut wasm_plugins = HashMap::new();
+            for setup in &config.wasm_tools {
+                let executor: Arc<dyn ToolExecutor> = match &setup.destination {
+                    Some(destination) => Arc::new(HostNetworkExecutor {
+                        destination: destination.clone(),
+                        transport: Arc::clone(
+                            config
+                                .http_transport
+                                .as_ref()
+                                .ok_or(HostError::InvalidConfig)?,
+                        ),
                         timeout: config.loop_config.tool_call_timeout,
                         max_output: config.loop_config.max_tool_output_bytes,
-                    })
-                }
-            };
-            tools
-                .register(
-                    setup.definition.clone(),
-                    setup.action.clone(),
-                    setup.resource.clone(),
-                    setup.effect,
-                    executor,
-                )
-                .map_err(|_| HostError::InvalidConfig)?;
-            wasm_plugins.insert(
-                setup.definition.name.clone(),
-                WasmPluginPolicy {
-                    artifact: setup.artifact.clone(),
-                    manifest: setup.manifest.clone(),
-                    destination: setup.destination.clone(),
-                },
-            );
-        }
+                    }),
+                    None => {
+                        let module =
+                            WasmModule::compile(&setup.module_bytes, WasmLimits::default())
+                                .map_err(|_| HostError::InvalidConfig)?;
+                        Arc::new(HostWasmExecutor {
+                            module,
+                            timeout: config.loop_config.tool_call_timeout,
+                            max_output: config.loop_config.max_tool_output_bytes,
+                        })
+                    }
+                };
+                tools
+                    .register(
+                        setup.definition.clone(),
+                        setup.action.clone(),
+                        setup.resource.clone(),
+                        setup.effect,
+                        executor,
+                    )
+                    .map_err(|_| HostError::InvalidConfig)?;
+                wasm_plugins.insert(
+                    setup.definition.name.clone(),
+                    WasmPluginPolicy {
+                        artifact: setup.artifact.clone(),
+                        manifest: setup.manifest.clone(),
+                        destination: setup.destination.clone(),
+                    },
+                );
+            }
+            wasm_plugins
+        };
+        #[cfg(not(feature = "wasm-plugins"))]
+        let wasm_plugins = HashMap::new();
         Ok(Self {
             config,
             store,
@@ -2372,12 +2401,14 @@ fn mcp_output_value(output: McpToolOutput) -> serde_json::Value {
     })
 }
 
+#[cfg(feature = "wasm-plugins")]
 struct HostWasmExecutor {
     module: WasmModule,
     timeout: Duration,
     max_output: usize,
 }
 
+#[cfg(feature = "wasm-plugins")]
 #[async_trait]
 impl ToolExecutor for HostWasmExecutor {
     fn prepare(
@@ -2436,6 +2467,7 @@ impl ToolExecutor for HostWasmExecutor {
 }
 
 /// 已授权目标的宿主网络执行器；输入/输出为 JSON 字符串。
+#[cfg(feature = "wasm-plugins")]
 struct HostNetworkExecutor {
     destination: HttpsEndpoint,
     transport: Arc<dyn HttpTransport>,
@@ -2443,6 +2475,7 @@ struct HostNetworkExecutor {
     max_output: usize,
 }
 
+#[cfg(feature = "wasm-plugins")]
 #[async_trait]
 impl ToolExecutor for HostNetworkExecutor {
     fn prepare(

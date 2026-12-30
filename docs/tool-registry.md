@@ -28,7 +28,9 @@
   executors, so the loop has one dispatch path. `ToolContext` carries the target
   `ConversationScope`; when `HostConfig.workspace_root` is set, the desktop host registers
   `write_file` with action `workspace.write` and macOS `run_script` with action
-  `workspace.script`. Both are side-effecting and resolve the Session/Project workspace at
+  `workspace.script`. `write_file` accepts script extensions only under the workspace `scripts/`
+  directory and rejects other script paths with `script_outside_scripts_dir`. Both are
+  side-effecting and resolve the Session/Project workspace at
   execution: Project Sessions use their validated Project root and Inbox Sessions use the
   configured default root. Missing Project roots fail with `workspace_unavailable`. The
   `ask_question` tool (action `question.ask`, resource `question/pending`) is registered as a
@@ -81,7 +83,12 @@ denied-no-dispatch case.
 ## Workspace script execution
 
 When `HostConfig.workspace_root` is set on macOS, `agent-host` registers `run_script` as a
-side-effecting tool with the L2 action `workspace.script` and resource `workspace/script`.
+side-effecting tool with the L2 action `workspace.script` and resource `workspace/script`, plus
+the read-only `list_scripts` discovery tool with the L1 local action `workspace.list_scripts`
+and resource `workspace/scripts`. `list_scripts` reports only workspace-relative `.py`, `.sh`,
+and `.bash` regular files under `scripts/` that `run_script` accepts, sorted and bounded, and
+remains available in Read Only mode. `run_script` rejects paths outside `scripts/` with
+`script_outside_scripts_dir`.
 `Read Only` rejects it; `Workspace Write` invokes the interpreter through the macOS Seatbelt
 profile anchored at the target Session/Project root, allowing outbound network access while
 keeping file writes confined; `Full Access` invokes it directly except

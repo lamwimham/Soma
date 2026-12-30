@@ -514,44 +514,72 @@ check('activity groups tool calls by turn in chronological order and reads optio
   assert.equal(workbench.toolDurationMs(null), null);
 });
 
-check('artifacts keep successful outputs, drop process-only/error calls, and dedupe by target', () => {
+check('artifacts keep only successful produced files and merge runs by path', () => {
   assert.equal(typeof workbench.collectArtifacts, 'function');
+  assert.equal(typeof workbench.isArtifactToolCall, 'function');
   const tools = [
     { call_id: 'm1', name: 'memory_search', outcome: 'result', summary: '1 memory matches', body: '{"matches":[]}' },
     { call_id: 's1', name: 'load_skill', outcome: 'result', summary: 'Skill loaded: x', body: '{"id":"x"}' },
     { call_id: 'l1', name: 'workspace_list', outcome: 'result', summary: 'Listed', body: '{"entries":1}' },
-    { call_id: 'rd1', name: 'workspace_read', outcome: 'result', summary: 'Read a.txt', body: '{"path":"a.txt"}' },
+    { call_id: 'rd1', name: 'workspace_read', outcome: 'result', summary: 'Read a.txt', path: 'a.txt', body: '{"path":"a.txt"}' },
+    { call_id: 'q1', name: 'ask_question', outcome: 'result', summary: 'Asked a question.', body: '{"batch_id":"q"}' },
+    { call_id: 'mcp1', name: 'mcp/tavily/tavily_search', outcome: 'result', summary: 'Tool completed.', body: '{"results":[]}' },
     { call_id: 'e1', name: 'run_script', outcome: 'error', summary: 'Tool failed: permission_denied', body: 'permission_denied' },
-    { call_id: 'w1', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":1}' },
-    { call_id: 'r1', name: 'run_script', outcome: 'result', summary: 'Tool completed.', body: '{"path":"scripts/demo.py","exit_code":0}' },
-    { call_id: 'w2', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":2}' },
-    { call_id: 'r2', name: 'run_script', outcome: 'result', summary: 'Tool completed.', body: '{"path":"scripts/demo.py","exit_code":0}' },
-    { call_id: 'mcp1', name: 'mcp/web_search', outcome: 'result', summary: 'Tool completed.', body: '{"items":[]}' },
-    { call_id: 'w3', name: 'write_file', outcome: 'result', summary: 'File written: src/app.js', body: '{"path":"src/app.js","bytes":3}' },
-    { call_id: 'w4', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":4}' },
+    { call_id: 'e2', name: 'write_file', outcome: 'error', summary: 'Tool failed: permission_denied', path: 'notes/blocked.txt', body: 'permission_denied' },
+    { call_id: 'rx', name: 'run_script', outcome: 'result', summary: 'Tool completed.', path: 'scripts/fail.py', exit_code: 1, body: '{"path":"scripts/fail.py","exit_code":1}' },
+    { call_id: 'w1', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', path: 'notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":1}' },
+    { call_id: 'r1', name: 'run_script', outcome: 'result', summary: 'Tool completed.', path: 'scripts/demo.py', exit_code: 0, body: '{"path":"scripts/demo.py","exit_code":0}' },
+    { call_id: 'w2', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', path: 'notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":2}' },
+    { call_id: 'r2', name: 'run_script', outcome: 'result', summary: 'Tool completed.', path: 'scripts/demo.py', exit_code: 0, body: '{"path":"scripts/demo.py","exit_code":0}' },
+    { call_id: 'w3', name: 'write_file', outcome: 'result', summary: 'File written: src/app.js', path: 'src/app.js', body: '{"path":"src/app.js","bytes":3}' },
+    { call_id: 'w4', name: 'write_file', outcome: 'result', summary: 'File written: notes/todo.txt', path: 'notes/todo.txt', body: '{"path":"notes/todo.txt","bytes":4}' },
+    { call_id: 'ws', name: 'write_file', outcome: 'result', summary: 'File written: scripts/same.py', path: 'scripts/same.py', body: '{"path":"scripts/same.py","bytes":5}' },
+    { call_id: 'rs', name: 'run_script', outcome: 'result', summary: 'Tool completed.', path: 'scripts/same.py', exit_code: 0, body: '{"path":"scripts/same.py","exit_code":0}' },
+    { call_id: 'call_1', name: 'write_file', outcome: 'result', summary: 'File written: turn/one.txt', path: 'turn/one.txt', body: '{"path":"turn/one.txt","bytes":1}' },
+    { call_id: 'call_1', name: 'write_file', outcome: 'result', summary: 'File written: turn/two.txt', path: 'turn/two.txt', body: '{"path":"turn/two.txt","bytes":1}' },
+    { call_id: 'legacy', name: 'write_file', outcome: 'result', summary: 'File written: docs/plan.md', body: '{"path":"docs/plan.md","bytes":1}' },
     null,
   ];
   const artifacts = workbench.collectArtifacts(tools);
   assert.deepEqual(
     artifacts.map((artifact) => [artifact.kind, artifact.path, artifact.tool.call_id]),
     [
-      ['script', 'scripts/demo.py', 'r2'],
-      ['output', '', 'mcp1'],
-      ['file', 'src/app.js', 'w3'],
+      ['file', 'turn/two.txt', 'call_1'],
+      ['file', 'turn/one.txt', 'call_1'],
+      ['file', 'scripts/same.py', 'rs'],
       ['file', 'notes/todo.txt', 'w4'],
+      ['file', 'src/app.js', 'w3'],
+      ['script', 'scripts/demo.py', 'r2'],
     ],
   );
+  const todo = artifacts.find((artifact) => artifact.path === 'notes/todo.txt');
+  assert.deepEqual(todo.callIds, ['w1', 'w2', 'w4'], 'merged entries keep every contributing call id');
+  const same = artifacts.find((artifact) => artifact.path === 'scripts/same.py');
+  assert.deepEqual(same.callIds, ['ws', 'rs'], 'write and run on the same path merge into one file entry');
+  assert.equal(same.kind, 'file');
   assert.deepEqual(workbench.collectArtifacts(null), []);
-  const fallbacks = workbench.collectArtifacts([
-    { call_id: 'f1', name: 'write_file', outcome: 'result', summary: 'File written: docs/plan.md', body: '…' },
-    { call_id: 'f2', name: 'run_script', outcome: 'result', summary: 'Tool completed.', body: '{"path":"scripts/long.py","stdout":"…"' },
+});
+
+check('artifact eligibility is explicit and ignores localized summaries and truncated bodies', () => {
+  const call = (overrides) => ({ call_id: 'c', name: 'write_file', outcome: 'result', ...overrides });
+  assert.equal(workbench.isArtifactToolCall(call({ path: 'notes/todo.txt' })), true);
+  assert.equal(workbench.isArtifactToolCall(call({ path: 'notes/todo.txt', outcome: 'error' })), false);
+  assert.equal(workbench.isArtifactToolCall(call({ name: 'run_script', path: 'a.py', exit_code: 0 })), true);
+  assert.equal(workbench.isArtifactToolCall(call({ name: 'run_script', path: 'a.py', exit_code: 1 })), false);
+  assert.equal(workbench.isArtifactToolCall(call({ name: 'run_script', path: 'a.py' })), false);
+  assert.equal(workbench.isArtifactToolCall(call({ name: 'ask_question', path: 'a.txt' })), false);
+  assert.equal(workbench.isArtifactToolCall(call({ name: 'mcp/tavily/tavily_search', path: 'a.txt' })), false);
+  assert.equal(workbench.isArtifactToolCall(call({ name: 'write_file' })), false);
+  assert.equal(workbench.isArtifactToolCall(null), false);
+
+  const artifacts = workbench.collectArtifacts([
+    { call_id: 'loc', name: 'write_file', outcome: 'result', path: 'notes/b.txt', summary: '已写入文件：notes/b.txt', body: '{"path":"other.txt","bytes":1}' },
+    { call_id: 'raw', name: 'write_file', outcome: 'result', summary: 'File written: docs/plan.md', body: '{"path":"docs/plan.md","bytes":1}' },
+    { call_id: 'trunc', name: 'mcp/fetch', outcome: 'result', summary: 'Tool completed.', body: '{"note":"see \\"path\\":\\"/etc/passwd\\"","a":"xxxxxxxx"' },
   ]);
   assert.deepEqual(
-    fallbacks.map((artifact) => [artifact.kind, artifact.path, artifact.tool.call_id]),
-    [
-      ['file', 'docs/plan.md', 'f1'],
-      ['script', 'scripts/long.py', 'f2'],
-    ],
+    artifacts.map((artifact) => [artifact.kind, artifact.path, artifact.tool.call_id]),
+    [['file', 'notes/b.txt', 'loc']],
   );
 });
 

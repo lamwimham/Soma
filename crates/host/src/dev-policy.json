@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": 7,
+  "revision": 8,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
@@ -9,6 +9,7 @@
     {"action_id": "workspace.read", "max_data_scope": "agent_private"},
     {"action_id": "workspace.glob", "max_data_scope": "agent_private"},
     {"action_id": "workspace.grep", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.list_scripts", "max_data_scope": "agent_private"},
     {"action_id": "question.ask", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},

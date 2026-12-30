@@ -29,7 +29,7 @@ fn facts(id: &str) -> ActionFacts {
             destination: ActionDestination::Local,
             plugin: None,
         },
-        policy_revision: 9.try_into().unwrap(),
+        policy_revision: 10.try_into().unwrap(),
     }
 }
 
@@ -120,6 +120,13 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
         ),
         (
             "workspace.grep",
+            ActionDestination::Local,
+            Allow,
+            AllowedByPolicy,
+            Some(L1),
+        ),
+        (
+            "workspace.list_scripts",
             ActionDestination::Local,
             Allow,
             AllowedByPolicy,
@@ -217,7 +224,7 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
         assert_eq!(result.decision(), decision, "{id}");
         assert_eq!(result.reason(), reason, "{id}");
         assert_eq!(result.risk(), risk, "{id}");
-        assert_eq!(result.policy_revision().unwrap().get(), 9);
+        assert_eq!(result.policy_revision().unwrap().get(), 10);
         assert_eq!(result.binding(), action.binding());
         assert_eq!(result.constraints().is_none(), decision == Deny);
         assert_eq!(result, policy.evaluate(&action, VERIFIED, None));
@@ -235,7 +242,7 @@ fn scope_trust_and_revision_fail_closed() {
     let mut sensitive = facts("memory.read");
     sensitive.target.data_scope = DataScope::Sensitive;
     let mut stale = facts("memory.read");
-    stale.policy_revision = 6.try_into().unwrap();
+    stale.policy_revision = 7.try_into().unwrap();
 
     for (facts, trust, reason) in [
         (cross_agent, VERIFIED, CrossAgentResource),
@@ -277,7 +284,7 @@ fn invalid_and_missing_policy_deny_without_a_revision() {
         assert_eq!(result.reason(), PolicyReason::InvalidPolicy, "{invalid}");
         assert_eq!(result.policy_revision(), None);
     }
-    let empty = LocalPolicy::load(Some(r#"{"schema_version":1,"revision":9,"rules":[]}"#));
+    let empty = LocalPolicy::load(Some(r#"{"schema_version":1,"revision":10,"rules":[]}"#));
     assert_eq!(
         empty.evaluate(&action, VERIFIED, None).reason(),
         PolicyReason::ActionNotAllowed
@@ -304,7 +311,7 @@ fn overlapping_rules_raise_risk_and_explicit_denial_takes_precedence() {
             "decision": "require_approval",
             "reason": "approval_required_by_policy",
             "risk": "l2",
-            "policy_revision": 9,
+            "policy_revision": 10,
             "constraints": {"max_data_scope": "public", "plugin_capability": null},
         })
     );
@@ -443,7 +450,7 @@ fn mcp_approval_is_scoped_to_the_configured_endpoint_and_tool() {
 fn network_policy() -> LocalPolicy {
     let document = json!({
         "schema_version": 1,
-        "revision": 9,
+        "revision": 10,
         "rules": [{
             "action_id": "wasm.network_outbound",
             "destination": "https://api.example.test/net",

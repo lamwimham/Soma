@@ -7,6 +7,11 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+default = ["wasm-plugins"]
+# 本地 Wasm 工具运行时；桌面端以 default-features = false 关闭，需要时再打开。
+wasm-plugins = ["agent-infra/wasm-runtime"]
+
 [dependencies]
 agent-core = { workspace = true }
 agent-app = { workspace = true }

@@ -290,6 +290,7 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool_details",
     "ui.conversation.tool.write_file",
     "ui.conversation.tool.run_script",
+    "ui.conversation.tool.list_scripts",
     "ui.conversation.tool.ask_question",
     "ui.conversation.tool.memory_search",
     "ui.conversation.tool.load_skill",
@@ -334,21 +335,11 @@ const UI_KEYS: &[&str] = &[
     "ui.results.subtitle",
     "ui.results.section",
     "ui.results.empty",
-    "ui.results.kind",
     "ui.results.kind_file",
     "ui.results.kind_script",
-    "ui.results.kind_output",
     "ui.results.outcome_result",
     "ui.results.outcome_error",
-    "ui.results.preview",
-    "ui.results.tool",
-    "ui.results.call",
-    "ui.results.outcome",
-    "ui.results.summary",
-    "ui.results.body",
-    "ui.results.close",
     "ui.results.open_file",
-    "ui.results.view",
     "a11y.message_input",
     "a11y.message_list",
     "a11y.markdown_copy",
@@ -359,10 +350,10 @@ const UI_KEYS: &[&str] = &[
     "a11y.send",
     "a11y.working",
     "a11y.results",
+    "a11y.results_count",
     "a11y.provider",
     "a11y.close",
     "a11y.setup",
-    "a11y.result_preview",
     "a11y.stop",
     "a11y.memory",
     "a11y.memory_list",
@@ -696,6 +687,12 @@ pub struct ToolView {
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// 产出型工具（write_file / run_script）成功后的规范化工作区相对路径。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// run_script 成功结果的结构化退出码；UI 不得解析截断 body 来判断成败。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -2800,6 +2797,7 @@ fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
             .and_then(|id| Uuid::parse_str(id).ok()),
         _ => None,
     };
+    let (path, exit_code) = tool_artifact_fields(record);
     ToolView {
         interaction_id,
         call_id: record.call_id.clone(),
@@ -2808,6 +2806,34 @@ fn tool_view(record: &ToolCallRecord, translator: &Translator) -> ToolView {
         summary,
         body,
         duration_ms: record.duration_ms,
+        path,
+        exit_code,
+    }
+}
+
+/// 产物归属只认结构化结果：write_file / run_script 成功后的规范化路径与退出码。
+/// 其他工具即使 body 里出现 `path` 也不暴露，避免 MCP 载荷被误当作产物。
+fn tool_artifact_fields(record: &ToolCallRecord) -> (Option<String>, Option<i32>) {
+    let ToolOutcome::Result { value } = &record.outcome else {
+        return (None, None);
+    };
+    match record.name.as_str() {
+        "write_file" | "run_script" => {
+            let path = value
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .and_then(agent_core::workspace::normalize_relative_path);
+            let exit_code = if record.name == "run_script" {
+                value
+                    .get("exit_code")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|code| i32::try_from(code).ok())
+            } else {
+                None
+            };
+            (path, exit_code)
+        }
+        _ => (None, None),
     }
 }
 
@@ -2873,6 +2899,13 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .and_then(serde_json::Value::as_array)
                     .map_or(0, Vec::len);
                 translator.translate("tool.workspace_grep_matches", &[("count", &count.to_string())])
+            }
+            "list_scripts" => {
+                let count = value
+                    .get("scripts")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.scripts_found", &[("count", &count.to_string())])
             }
             "ask_question" => translator.translate("tool.question_asked", &[]),
             _ => translator.translate("tool.result", &[]),
@@ -3134,6 +3167,15 @@ mod tests {
             ),
             "1 matches"
         );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "list_scripts",
+                &result(serde_json::json!({"scripts": [{"path": "a.py"}, {"path": "b.sh"}]}))
+            ),
+            "2 scripts found"
+
+        );
     }
 
     #[test]
@@ -3296,6 +3338,79 @@ mod tests {
         let view = serde_json::to_value(tool_view(&failed, &translator)).unwrap();
         assert!(view.get("state").is_none());
         assert_eq!(view["duration_ms"], 5);
+    }
+
+    #[test]
+    fn tool_view_exposes_normalized_artifact_path_and_exit_code() {
+        let translator = Translator::default();
+        let write = ToolCallRecord {
+            call_id: "w1".to_owned(),
+            name: "write_file".to_owned(),
+            arguments: serde_json::json!({"path": "notes/./todo.txt", "content": "x"}),
+            outcome: result(serde_json::json!({"path": "notes/./todo.txt", "bytes": 1})),
+            duration_ms: None,
+        };
+        let view = serde_json::to_value(tool_view(&write, &translator)).unwrap();
+        assert_eq!(view["path"], "notes/todo.txt");
+        assert!(view.get("exit_code").is_none());
+
+        let run = ToolCallRecord {
+            call_id: "r1".to_owned(),
+            name: "run_script".to_owned(),
+            arguments: serde_json::json!({"path": "scripts/demo.py"}),
+            outcome: result(
+                serde_json::json!({"path": "scripts/demo.py", "exit_code": 2, "stdout": "", "stderr": ""}),
+            ),
+            duration_ms: Some(12),
+        };
+        let view = serde_json::to_value(tool_view(&run, &translator)).unwrap();
+        assert_eq!(view["path"], "scripts/demo.py");
+        assert_eq!(view["exit_code"], 2);
+
+        for record in [
+            ToolCallRecord {
+                call_id: "read".to_owned(),
+                name: "workspace_read".to_owned(),
+                arguments: serde_json::json!({"path": "a.txt"}),
+                outcome: result(serde_json::json!({"path": "a.txt", "content": "x"})),
+                duration_ms: None,
+            },
+            ToolCallRecord {
+                call_id: "ask".to_owned(),
+                name: "ask_question".to_owned(),
+                arguments: serde_json::json!({"question": "Which?"}),
+                outcome: result(serde_json::json!({"batch_id": "batch"})),
+                duration_ms: None,
+            },
+            ToolCallRecord {
+                call_id: "mcp".to_owned(),
+                name: "mcp/tavily/tavily_search".to_owned(),
+                arguments: serde_json::json!({"query": "x"}),
+                outcome: result(serde_json::json!({"path": "nested.txt", "results": []})),
+                duration_ms: None,
+            },
+            ToolCallRecord {
+                call_id: "denied".to_owned(),
+                name: "write_file".to_owned(),
+                arguments: serde_json::json!({"path": "notes/blocked.txt", "content": "x"}),
+                outcome: ToolOutcome::Error {
+                    code: "permission_denied".to_owned(),
+                },
+                duration_ms: None,
+            },
+        ] {
+            let view = serde_json::to_value(tool_view(&record, &translator)).unwrap();
+            assert!(
+                view.get("path").is_none(),
+                "{} must not expose an artifact path",
+                record.name
+            );
+            assert!(
+                view.get("exit_code").is_none(),
+                "{} must not expose a script exit code",
+                record.name
+            );
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": 9,
+  "revision": 10,
   "deny_actions": ["conversation.save"],
   "rules": [
     {"action_id": "conversation.open", "max_data_scope": "agent_private"},
@@ -15,6 +15,7 @@
     {"action_id": "workspace.read", "max_data_scope": "agent_private"},
     {"action_id": "workspace.glob", "max_data_scope": "agent_private"},
     {"action_id": "workspace.grep", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.list_scripts", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
     {"action_id": "terminal.input", "max_data_scope": "agent_private"},

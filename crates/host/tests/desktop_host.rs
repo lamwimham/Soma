@@ -32,9 +32,11 @@ use agent_core::security::ActionPlugin;
 use agent_core::security::PreparedAction;
 use agent_core::security::{ActionId, HttpsEndpoint, PermissionMode, PermissionModeHandle};
 use agent_core::skill::{SkillId, SkillScope};
+#[cfg(feature = "wasm-plugins")]
+use agent_host::HttpTransport;
 use agent_host::{
-    ActionApprover, DesktopHost, HostConfig, HostError, HttpTransport, McpSetup, ModelCredential,
-    ProjectDraft, TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
+    ActionApprover, DesktopHost, HostConfig, HostError, McpSetup, ModelCredential, ProjectDraft,
+    TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
 };
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::local::SqliteAgentStore;
@@ -53,7 +55,7 @@ use uuid::Uuid;
 
 const POLICY: &str = r#"{
   "schema_version": 1,
-  "revision": 9,
+  "revision": 10,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
@@ -63,6 +65,7 @@ const POLICY: &str = r#"{
     {"action_id": "workspace.glob", "max_data_scope": "agent_private"},
     {"action_id": "workspace.grep", "max_data_scope": "agent_private"},
     {"action_id": "question.ask", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.list_scripts", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
     {"action_id": "terminal.input", "max_data_scope": "agent_private"},
@@ -902,6 +905,7 @@ fn wasm_setup(module: &str) -> WasmToolSetup {
     }
 }
 
+#[cfg(feature = "wasm-plugins")]
 fn wasm_call(call_id: &str, input: &str) -> ModelToolCall {
     ModelToolCall {
         call_id: call_id.to_owned(),
@@ -910,6 +914,26 @@ fn wasm_call(call_id: &str, input: &str) -> ModelToolCall {
     }
 }
 
+#[cfg(not(feature = "wasm-plugins"))]
+#[tokio::test]
+async fn wasm_tools_fail_closed_when_the_runtime_is_not_compiled_in() {
+    let directory = TempDirectory::new("wasm-disabled");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.policy_document = Some(WASM_POLICY.to_owned());
+    config.wasm_tools = vec![wasm_setup(WASM_ECHO)];
+    let provider = ScriptedProvider::scripted(Vec::new());
+    let clock_for_host = Arc::clone(&clock);
+    let result = DesktopHost::open(
+        config,
+        Some(provider),
+        Arc::new(move || clock_for_host.now()),
+    );
+    assert!(matches!(result, Err(HostError::InvalidConfig)));
+}
+
+#[cfg(feature = "wasm-plugins")]
 #[tokio::test]
 async fn wasm_tool_runs_through_the_plugin_policy_after_approval() {
     let directory = TempDirectory::new("wasm");
@@ -960,6 +984,7 @@ async fn wasm_tool_runs_through_the_plugin_policy_after_approval() {
     );
 }
 
+#[cfg(feature = "wasm-plugins")]
 #[tokio::test]
 async fn wasm_tool_without_a_policy_rule_never_executes() {
     let directory = TempDirectory::new("wasm-denied");
@@ -991,6 +1016,7 @@ async fn wasm_tool_without_a_policy_rule_never_executes() {
     );
 }
 
+#[cfg(feature = "wasm-plugins")]
 const NETWORK_POLICY: &str = r#"{
   "schema_version": 1,
   "revision": 7,
@@ -1015,6 +1041,7 @@ const NETWORK_POLICY: &str = r#"{
   ]
 }"#;
 
+#[cfg(feature = "wasm-plugins")]
 fn network_setup() -> WasmToolSetup {
     let mut setup = wasm_setup(WASM_ECHO);
     setup.action = ActionId::try_from("wasm.network_outbound".to_owned()).unwrap();
@@ -1026,6 +1053,7 @@ fn network_setup() -> WasmToolSetup {
     setup
 }
 
+#[cfg(feature = "wasm-plugins")]
 #[tokio::test]
 async fn network_tool_posts_to_the_bound_destination_after_approval() {
     let directory = TempDirectory::new("wasm-network-run");
@@ -1056,6 +1084,7 @@ async fn network_tool_posts_to_the_bound_destination_after_approval() {
     );
 }
 
+#[cfg(feature = "wasm-plugins")]
 #[tokio::test]
 async fn denied_network_tool_makes_no_request() {
     let directory = TempDirectory::new("wasm-network-denied");
@@ -1085,11 +1114,13 @@ async fn denied_network_tool_makes_no_request() {
     );
 }
 
+#[cfg(feature = "wasm-plugins")]
 struct FakeTransport {
     calls: AtomicUsize,
     response: Vec<u8>,
 }
 
+#[cfg(feature = "wasm-plugins")]
 #[async_trait]
 impl HttpTransport for FakeTransport {
     async fn post(
@@ -2615,12 +2646,76 @@ async fn workspace_search_tools_reject_escapes_and_bad_patterns() {
     }
 }
 
+#[tokio::test]
+async fn write_file_keeps_scripts_under_the_scripts_directory() {
+    let directory = TempDirectory::new("workspace-scripts-dir");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(write_file(
+            "call_root_script",
+            "weather_fetch.py",
+            "print('weather')",
+        ))),
+        Ok(tool_response(write_file(
+            "call_scripts_script",
+            "scripts/weather_fetch.py",
+            "print('weather')",
+        ))),
+        Ok(text_response("Done.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Write a script.".to_owned()))
+        .await
+        .unwrap();
+    let rejected = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_root_script")
+        .expect("root script tool record");
+    assert_eq!(
+        rejected.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "script_outside_scripts_dir".to_owned()
+        }
+    );
+    assert!(!workspace.join("weather_fetch.py").exists());
+    let accepted = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_scripts_script")
+        .expect("scripts tool record");
+    assert_eq!(
+        accepted.outcome,
+        agent_core::conversation::ToolOutcome::Result {
+            value: json!({"path": "scripts/weather_fetch.py", "bytes": "print('weather')".len()})
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("scripts/weather_fetch.py")).unwrap(),
+        "print('weather')"
+    );
+}
+
 #[cfg(target_os = "macos")]
 fn run_script(call_id: &str, path: &str, args: &[&str]) -> ModelToolCall {
     ModelToolCall {
         call_id: call_id.to_owned(),
         name: "run_script".to_owned(),
         arguments: json!({"path": path, "args": args}),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn list_scripts(call_id: &str) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "list_scripts".to_owned(),
+        arguments: json!({}),
     }
 }
 
@@ -2641,9 +2736,9 @@ async fn run_script_rejects_script_execution_in_read_only_mode() {
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
     let workspace = directory.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("denied.py"),
+        workspace.join("scripts/denied.py"),
         "open('should-not-exist.txt', 'w').write('bad')",
     )
     .unwrap();
@@ -2654,7 +2749,7 @@ async fn run_script_rejects_script_execution_in_read_only_mode() {
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(run_script(
             "call_script_denied",
-            "denied.py",
+            "scripts/denied.py",
             &[],
         ))),
         Ok(text_response("Denied.")),
@@ -2676,6 +2771,42 @@ async fn run_script_rejects_script_execution_in_read_only_mode() {
         }
     );
     assert!(!workspace.join("should-not-exist.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn run_script_rejects_scripts_outside_the_scripts_directory() {
+    let directory = TempDirectory::new("script-outside-scripts-dir");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("weather_fetch.py"), "print('weather')").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_root",
+            "weather_fetch.py",
+            &[],
+        ))),
+        Ok(text_response("Rejected.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Run it.".to_owned()))
+        .await
+        .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_root")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "script_outside_scripts_dir".to_owned()
+        }
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -2720,8 +2851,9 @@ async fn run_script_sandboxes_workspace_writes_and_reads_while_allowing_network(
         }
         None
     });
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("probe.py"),
+        workspace.join("scripts/probe.py"),
         r#"import json, os, pathlib, socket, sys
 workspace = pathlib.Path(os.getcwd())
 outside = pathlib.Path(sys.argv[1])
@@ -2758,7 +2890,7 @@ print(json.dumps(report))
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(run_script(
             "call_script_probe",
-            "probe.py",
+            "scripts/probe.py",
             &[outside.to_str().unwrap(), &port.to_string()],
         ))),
         Ok(text_response("Probe complete.")),
@@ -2796,11 +2928,11 @@ async fn run_script_full_access_runs_without_seatbelt() {
     let agent = did("did:web:agent.example");
     let workspace = directory.path().join("workspace");
     let outside = directory.path().join("outside");
-    std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("read_outside.py"),
+        workspace.join("scripts/read_outside.py"),
         "import pathlib, sys; print(pathlib.Path(sys.argv[1]).read_text(), end='')",
     )
     .unwrap();
@@ -2811,7 +2943,7 @@ async fn run_script_full_access_runs_without_seatbelt() {
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(run_script(
             "call_script_full",
-            "read_outside.py",
+            "scripts/read_outside.py",
             &[outside.join("secret.txt").to_str().unwrap()],
         ))),
         Ok(text_response("Full access complete.")),
@@ -2840,9 +2972,9 @@ async fn run_script_timeout_kills_descendant_processes() {
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
     let workspace = directory.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("slow.py"),
+        workspace.join("scripts/slow.py"),
         r#"import pathlib, subprocess, sys, time
 child = subprocess.Popen([
     sys.executable,
@@ -2859,7 +2991,7 @@ time.sleep(30)
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(run_script(
             "call_script_slow",
-            "slow.py",
+            "scripts/slow.py",
             &[],
         ))),
         Ok(text_response("Timed out.")),
@@ -2890,9 +3022,9 @@ async fn run_script_cancellation_kills_descendant_processes() {
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
     let workspace = directory.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("slow.py"),
+        workspace.join("scripts/slow.py"),
         r#"import pathlib, subprocess, sys, time
 child = subprocess.Popen([
     sys.executable,
@@ -2908,7 +3040,7 @@ time.sleep(30)
     config.workspace_root = Some(workspace.clone());
     let provider = ScriptedProvider::scripted(vec![Ok(tool_response(run_script(
         "call_script_cancel",
-        "slow.py",
+        "scripts/slow.py",
         &[],
     )))]);
     let host = open_host(config, provider, &clock);
@@ -2961,16 +3093,20 @@ async fn run_script_runs_posix_shell_scripts() {
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
     let workspace = directory.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("hello.sh"),
+        workspace.join("scripts/hello.sh"),
         "printf 'shell-ok\\n' > shell.txt\ncat shell.txt\n",
     )
     .unwrap();
     let mut config = host_config(&directory, &agent, Vec::new(), &clock);
     config.workspace_root = Some(workspace.clone());
     let provider = ScriptedProvider::scripted(vec![
-        Ok(tool_response(run_script("call_script_sh", "hello.sh", &[]))),
+        Ok(tool_response(run_script(
+            "call_script_sh",
+            "scripts/hello.sh",
+            &[],
+        ))),
         Ok(text_response("Shell complete.")),
     ]);
     let host = open_host(config, provider, &clock);
@@ -2995,14 +3131,74 @@ async fn run_script_runs_posix_shell_scripts() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn list_scripts_lists_runnable_workspace_scripts_in_read_only_mode() {
+    let directory = TempDirectory::new("list-scripts");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("scripts/tools")).unwrap();
+    std::fs::write(
+        workspace.join("scripts/weather_fetch.py"),
+        "print('weather')",
+    )
+    .unwrap();
+    std::fs::write(workspace.join("scripts/tools/check.sh"), "echo ok").unwrap();
+    std::fs::write(workspace.join("notes.txt"), "not a script").unwrap();
+    // 工作区根目录的脚本不属于 scripts/，不应出现在清单中。
+    std::fs::write(workspace.join("root_level.py"), "print('root')").unwrap();
+    let outside = directory.path().join("outside.py");
+    std::fs::write(&outside, "print('outside')").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, workspace.join("scripts/linked.py")).unwrap();
+    let permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = permission_mode.clone();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(list_scripts("call_list_scripts"))),
+        Ok(text_response("Listed.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    permission_mode.set(PermissionMode::ReadOnly);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("List executable scripts.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_list_scripts")
+        .expect("list_scripts tool record");
+    let agent_core::conversation::ToolOutcome::Result { value } = &record.outcome else {
+        panic!("expected list result, got {:?}", record.outcome);
+    };
+    assert_eq!(value["truncated"], false);
+    let scripts = value["scripts"].as_array().unwrap();
+    let paths: Vec<&str> = scripts
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["scripts/tools/check.sh", "scripts/weather_fetch.py"]
+    );
+    assert_eq!(scripts[0]["interpreter"], "sh");
+    assert_eq!(scripts[1]["interpreter"], "python3");
+    assert_eq!(scripts[1]["bytes"], "print('weather')".len());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn run_script_returns_nonzero_exit_codes_and_bounds_output() {
     let directory = TempDirectory::new("script-exit");
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
     let workspace = directory.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
     std::fs::write(
-        workspace.join("fail.py"),
+        workspace.join("scripts/fail.py"),
         "import sys; print('failed', file=sys.stderr); sys.exit(3)",
     )
     .unwrap();
@@ -3014,7 +3210,7 @@ async fn run_script_returns_nonzero_exit_codes_and_bounds_output() {
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(run_script(
             "call_script_fail",
-            "fail.py",
+            "scripts/fail.py",
             &[],
         ))),
         Ok(text_response("Script failed.")),
@@ -3037,7 +3233,7 @@ async fn run_script_returns_nonzero_exit_codes_and_bounds_output() {
     assert_eq!(value["exit_code"], 3);
     assert_eq!(value["stderr"], "failed\n");
 
-    std::fs::write(workspace.join("big.py"), "print('x' * 512)").unwrap();
+    std::fs::write(workspace.join("scripts/big.py"), "print('x' * 512)").unwrap();
     let config = {
         let mut config = host_config(&directory, &agent, Vec::new(), &clock);
         config.workspace_root = Some(workspace);
@@ -3045,7 +3241,11 @@ async fn run_script_returns_nonzero_exit_codes_and_bounds_output() {
         config
     };
     let provider = ScriptedProvider::scripted(vec![
-        Ok(tool_response(run_script("call_script_big", "big.py", &[]))),
+        Ok(tool_response(run_script(
+            "call_script_big",
+            "scripts/big.py",
+            &[],
+        ))),
         Ok(text_response("Output was too large.")),
     ]);
     let host = open_host(config, provider, &clock);
@@ -3791,8 +3991,9 @@ async fn worker_script_forces_restricted_sandbox_in_full_access_mode() {
     let secret = project_b.join("secret.txt");
     std::fs::write(&secret, "beta-secret").unwrap();
     let escape = project_b.join("escape.txt");
+    std::fs::create_dir_all(project_a.join("scripts")).unwrap();
     std::fs::write(
-        project_a.join("probe.py"),
+        project_a.join("scripts/probe.py"),
         r#"import json, pathlib, sys
 report = {}
 try:
@@ -3816,7 +4017,7 @@ print(json.dumps(report))
     let provider = ScriptedProvider::scripted(vec![
         Ok(tool_response(run_script(
             "call_worker_probe",
-            "probe.py",
+            "scripts/probe.py",
             &[secret.to_str().unwrap(), escape.to_str().unwrap()],
         ))),
         Ok(text_response("Done.")),

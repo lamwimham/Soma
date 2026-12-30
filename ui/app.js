@@ -42,6 +42,7 @@ const listen = (event, handler) => tauri.event.listen(event, handler);
 const TOOL_TITLE_KEYS = Object.freeze({
   write_file: 'ui.conversation.tool.write_file',
   run_script: 'ui.conversation.tool.run_script',
+  list_scripts: 'ui.conversation.tool.list_scripts',
   ask_question: 'ui.conversation.tool.ask_question',
   memory_search: 'ui.conversation.tool.memory_search',
   load_skill: 'ui.conversation.tool.load_skill',
@@ -77,7 +78,6 @@ const state = {
     mcpOutputs: {},
     mcpSkillFiles: {},
     mcpPromptArgs: {},
-    previewTrigger: null,
     contextCheckpoint: null,
     contextError: '',
     compactedExpanded: false,
@@ -484,7 +484,9 @@ const state = {
   function conversationActions() {
     return {
       openFile: openWorkspacePath,
-      openResults: () => openResource('soma-resource://results'),
+      openResults: (callId, path) => {
+        if (openResource('soma-resource://results')) revealArtifact(callId, path);
+      },
     };
   }
 
@@ -1019,32 +1021,53 @@ const state = {
   }
 
   function artifactKindLabel(kind) {
-    if (kind === 'file') return text('ui.results.kind_file');
-    if (kind === 'script') return text('ui.results.kind_script');
-    return text('ui.results.kind_output');
+    return text(kind === 'script' ? 'ui.results.kind_script' : 'ui.results.kind_file');
   }
 
   function artifactKindIcon(kind) {
-    if (kind === 'file') return 'fileFilled';
-    if (kind === 'script') return 'terminal';
-    return 'check';
+    return kind === 'script' ? 'terminal' : 'fileFilled';
   }
 
-  function openArtifact(artifact, trigger) {
-    if (artifact.kind === 'file' && artifact.path) {
-      openWorkspacePath(artifact.path);
-      return;
+  function openArtifact(artifact) {
+    if (artifact && artifact.path) openWorkspacePath(artifact.path);
+  }
+
+  let artifactRevealTimer = null;
+
+  /** 定位并短暂高亮 Artifacts 条目；按 path 优先、callId 兜底，找不到时停留在列表。 */
+  function revealArtifact(callId, path) {
+    let target = null;
+    for (const container of resultsContainers) {
+      const buttons = Array.from(container.querySelectorAll('.artifact'));
+      target =
+        buttons.find((button) => {
+          if (path && button.dataset.artifactPath === path) return true;
+          if (!callId) return false;
+          return String(button.dataset.callId || '')
+            .split(' ')
+            .includes(callId);
+        }) || null;
+      if (target) break;
     }
-    openPreview(artifact.tool, trigger);
+    if (!target) return false;
+    if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest' });
+    if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+    target.classList.add('is-located');
+    if (artifactRevealTimer) clearTimeout(artifactRevealTimer);
+    artifactRevealTimer = setTimeout(() => {
+      target.classList.remove('is-located');
+      artifactRevealTimer = null;
+    }, 1600);
+    return true;
   }
 
   function artifactButton(artifact) {
-    const tool = artifact.tool;
-    const canOpenFile = artifact.kind === 'file' && !!artifact.path;
+    const tool = artifact.tool || {};
     const button = create('button', 'artifact');
     button.type = 'button';
-    button.title = text(canOpenFile ? 'ui.results.open_file' : 'ui.results.view');
-    button.dataset.callId = tool.call_id || '';
+    button.title = text('ui.results.open_file');
+    button.dataset.callId = (artifact.callIds || [tool.call_id || '']).filter(Boolean).join(' ');
+    button.dataset.artifactPath = artifact.path || '';
     button.dataset.artifactKind = artifact.kind;
     const icon = create('span', 'artifact-icon');
     setIcon(icon, artifactKindIcon(artifact.kind));
@@ -1053,13 +1076,13 @@ const state = {
     top.append(create('span', 'artifact-kind', artifactKindLabel(artifact.kind)));
     info.append(
       top,
-      create('strong', '', artifact.path || tool.summary || tool.name || ''),
+      create('strong', '', artifact.path || tool.name || ''),
       create('span', 'artifact-meta', tool.name || ''),
     );
     const arrow = create('span', 'artifact-arrow');
     setIcon(arrow, 'arrow');
     button.append(icon, info, arrow);
-    button.addEventListener('click', () => openArtifact(artifact, button));
+    button.addEventListener('click', () => openArtifact(artifact));
     return button;
   }
 
@@ -1069,6 +1092,10 @@ const state = {
       workbenchIntro('ui.results.eyebrow', 'ui.results.title', 'ui.results.subtitle'),
     );
     const section = create('section', 'result-section');
+    section.setAttribute(
+      'aria-label',
+      formatText('a11y.results_count', { count: String(artifacts.length) }),
+    );
     const heading = create('h3', 'result-heading');
     heading.append(document.createTextNode(`${text('ui.results.section')} `));
     heading.append(create('span', '', String(artifacts.length)));
@@ -2351,6 +2378,7 @@ const state = {
 
   function createResultsTab() {
     const page = create('div', 'results-page');
+    page.setAttribute('aria-label', text('a11y.results'));
     const body = create('div', 'drawer-body results-body');
     page.append(body);
     resultsContainers.add(body);
@@ -3724,44 +3752,6 @@ const state = {
     }
   }
 
-  function openPreview(tool, trigger) {
-    const body = $('previewBody');
-    body.replaceChildren();
-    const meta = create('div', 'preview-meta');
-    meta.append(create('span', 'preview-kind', text('ui.results.kind')), create('span', '', tool.name || ''));
-    const title = create('h3', 'preview-title', tool.summary || tool.name || '');
-    title.id = 'previewTitle';
-    const grid = create('div', 'preview-grid');
-    const rows = [
-      [text('ui.results.tool'), tool.name || ''],
-      [text('ui.results.call'), tool.call_id || ''],
-      [text('ui.results.outcome'), resultOutcomeLabel(tool.outcome)],
-      [text('ui.results.summary'), tool.summary || ''],
-    ];
-    rows.forEach(([label, value]) => {
-      grid.append(create('div', 'preview-label', label), create('div', 'preview-value', value));
-    });
-    body.append(meta, title, grid);
-    const raw = formatToolBody(tool);
-    if (raw) {
-      body.append(
-        create('p', 'preview-raw-label', text('ui.results.body')),
-        create('pre', 'preview-raw', raw),
-      );
-    }
-    state.previewTrigger = trigger || document.activeElement;
-    $('previewModal').hidden = false;
-    $('previewClose').focus({ preventScroll: true });
-  }
-
-  function closePreview() {
-    if ($('previewModal').hidden) return;
-    $('previewModal').hidden = true;
-    const trigger = state.previewTrigger;
-    state.previewTrigger = null;
-    if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
-  }
-
   /* ---------- turn lifecycle ---------- */
 
   function disableRetryButtons() {
@@ -4154,10 +4144,6 @@ const state = {
     };
     $('permissionMode').addEventListener('change', changePermissionMode);
     $('composerPermissionMode').addEventListener('change', changePermissionMode);
-    $('previewClose').addEventListener('click', closePreview);
-    $('previewModal').addEventListener('click', (event) => {
-      if (event.target === $('previewModal')) closePreview();
-    });
     $('openWithClose').addEventListener('click', closeOpenWithDialog);
     $('openWithModal').addEventListener('click', (event) => {
       if (event.target === $('openWithModal')) closeOpenWithDialog();
@@ -4166,8 +4152,7 @@ const state = {
       if (event.key !== 'Escape') return;
       if (!$('openWithModal').hidden) {
         closeOpenWithDialog();
-      } else if (!$('previewModal').hidden) {
-        closePreview();
+
       } else if (state.projectSwitcher) {
         closeProjectSwitcher();
       } else {

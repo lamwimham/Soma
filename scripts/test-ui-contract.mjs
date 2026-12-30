@@ -92,7 +92,7 @@ for (const command of ['open_workspace_file', 'open_workspace_file_with', 'list_
   assert.ok(commands.includes(`pub async fn ${command}`) || commands.includes(`pub fn ${command}`), `commands must define ${command}`);
   assert.ok(app.includes(command), `app.js must invoke ${command}`);
 }
-assert.equal(html.match(/id="previewModal"/g)?.length, 1, 'previewModal must appear exactly once');
+assert.ok(!html.includes('previewModal'), 'dead result preview modal must be removed');
 assert.ok(!html.includes('hidden> role='), 'index.html must not contain duplicated attribute text');
 for (const marker of ['id="openWithModal"', 'id="openWithClose"', 'id="openWithList"', 'id="openWithError"', 'id="openWithPath"']) {
   assert.ok(html.includes(marker), `index.html must include ${marker}`);
@@ -118,6 +118,8 @@ assert.ok(uiRooms.includes('Split right moves the active tab') && !uiRooms.inclu
 
 // 6. Results vs Activity information architecture (#179/#193).
 const workbenchSource = read('ui/workbench.js');
+const conversationSource = read('ui/conversation.js');
+const conversationModelSource = read('ui/conversation-model.js');
 for (const key of [
   'ui.results.eyebrow',
   'ui.results.title',
@@ -126,9 +128,7 @@ for (const key of [
   'ui.results.empty',
   'ui.results.kind_file',
   'ui.results.kind_script',
-  'ui.results.kind_output',
   'ui.results.open_file',
-  'ui.results.view',
   'ui.activity.eyebrow',
   'ui.activity.title',
   'ui.activity.subtitle',
@@ -148,28 +148,41 @@ for (const key of [
   assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
 }
 assert.ok(!catalog.includes('"ui.activity.reveal"'), 'Activity must not keep the old open-result affordance copy');
+assert.ok(!catalog.includes('"ui.results.kind_output"') && !catalog.includes('"ui.results.view"'), 'Artifact shelf must not keep Output or result-preview labels');
 assert.ok(workbenchSource.includes('export function collectActivityTurns'), 'workbench helpers must group Activity by turn');
 assert.ok(workbenchSource.includes('export function toolDurationMs'), 'workbench helpers must read optional durations');
-assert.ok(workbenchSource.includes('export function collectArtifacts'), 'workbench helpers must collect deduped Results artifacts');
-for (const name of ['memory_search', 'load_skill', 'workspace_list', 'workspace_read', 'workspace_glob', 'workspace_grep']) {
-  assert.ok(workbenchSource.includes(`'${name}'`), `collectArtifacts must exclude process-only tool ${name}`);
+assert.ok(workbenchSource.includes('export function collectArtifacts'), 'workbench helpers must collect deduped Artifacts');
+assert.ok(workbenchSource.includes('export function isArtifactToolCall'), 'workbench helpers must expose the shared artifact eligibility check');
+assert.ok(workbenchSource.includes("write_file: 'file'") && workbenchSource.includes("run_script: 'script'"), 'artifact eligibility must be an explicit produced-file allowlist');
+for (const forbidden of ['PROCESS_ONLY_TOOLS', 'RESULTS_EXCLUDED_TOOLS', 'File written:', 'JSON.parse(body)', 'workspace_list', 'workspace_read', 'workspace_glob', 'workspace_grep', 'memory_search', 'load_skill']) {
+  assert.ok(!workbenchSource.includes(forbidden), `workbench.js must not infer artifacts through ${forbidden}`);
+
 }
+assert.ok(conversationSource.includes("from './workbench.js'") && conversationSource.includes('isArtifactToolCall'), 'conversation cards must share the artifact eligibility check');
+assert.ok(!conversationSource.includes('RESULTS_EXCLUDED_TOOLS'), 'conversation cards must not keep a duplicated exclusion list');
+assert.ok(!conversationModelSource.includes('File written:') && !conversationModelSource.includes('"path"'), 'conversation model must not parse paths from bodies or localized summaries');
 assert.ok(app.includes('collectActivityTurns'), 'app.js must render Activity from grouped turns');
-assert.ok(app.includes('collectArtifacts'), 'app.js must render Results from artifacts');
+assert.ok(app.includes('collectArtifacts'), 'app.js must render Artifacts from collected artifacts');
 assert.ok(app.includes('activity-timeline') && app.includes('activity-turn'), 'Activity must render a timeline grouped by turn');
 assert.ok(app.includes('outcome-badge'), 'Activity must render explicit outcome badges');
-assert.ok(app.includes("'ui.results.eyebrow'") && app.includes("'ui.results.title'") && app.includes("'ui.results.subtitle'"), 'Results must render its own page intro');
+assert.ok(app.includes("'ui.results.eyebrow'") && app.includes("'ui.results.title'") && app.includes("'ui.results.subtitle'"), 'Artifacts must render its own page intro');
+assert.ok(catalog.includes('("ui.results.title", "Artifacts")'), 'Results shelf must be surfaced as Artifacts');
+assert.ok(catalog.includes('("a11y.results", "Artifacts")'), 'Results accessibility label must match the Artifacts shelf');
 assert.ok(app.includes("'ui.activity.eyebrow'") && app.includes("'ui.activity.title'") && app.includes("'ui.activity.subtitle'"), 'Activity must render its own page intro');
 assert.ok(app.includes('ui.activity.duration_'), 'Activity must format optional durations');
 
 const resultsSource = app.slice(app.indexOf('/* ---------- results ---------- */'), app.indexOf('function renderActivityInto'));
-assert.ok(resultsSource.includes('function renderResultsInto(container, artifacts)'), 'Results must render collected artifacts rather than every tool call');
-assert.ok(app.includes('collectArtifacts(collectTools())'), 'Results tabs must feed collected artifacts into renderResultsInto');
-assert.ok(resultsSource.includes('function openArtifact'), 'Results must route file artifacts separately from output previews');
+assert.ok(resultsSource.includes('function renderResultsInto(container, artifacts)'), 'Artifacts must render collected artifacts rather than every tool call');
+assert.ok(app.includes('collectArtifacts(collectTools())'), 'Artifacts tabs must feed collected artifacts into renderResultsInto');
+assert.ok(resultsSource.includes('function openArtifact'), 'Artifacts must open produced files');
 assert.ok(resultsSource.includes('openWorkspacePath') && app.includes('function openWorkspacePath') && app.includes('openWorkspaceFileNatively') && app.includes('shell.openFile'), 'File artifacts must open in Preview or the native app');
-assert.ok(resultsSource.includes('kind_file') && resultsSource.includes('kind_script') && resultsSource.includes('kind_output'), 'Results must label artifact kinds');
+assert.ok(resultsSource.includes('kind_file') && resultsSource.includes('kind_script') && !resultsSource.includes('kind_output'), 'Artifacts must label produced files and script runs');
+assert.ok(resultsSource.includes('function revealArtifact') && app.includes('revealArtifact(callId, path)'), 'Artifact deep links must locate the matching shelf entry');
+assert.ok(app.includes("openResults: (callId, path)") && app.includes('dataset.artifactPath'), 'View in Artifacts must forward and match the structured target');
+assert.ok(app.includes("formatText('a11y.results_count'") && app.includes("text('a11y.results')"), 'Artifacts shelf must wire accessible labels and counts');
 const resultsCardSource = resultsSource.slice(resultsSource.indexOf('function artifactButton'));
-assert.ok(!resultsCardSource.includes('createOutcomeBadge'), 'Results cards must stay success/artifact-only rather than mirroring Activity outcomes');
+assert.ok(!resultsCardSource.includes('createOutcomeBadge'), 'Artifacts cards must stay success/artifact-only rather than mirroring Activity outcomes');
+assert.ok(!resultsCardSource.includes('openPreview'), 'Artifacts cards must not fall back to the result preview modal');
 
 const activitySource = app.slice(app.indexOf('function renderActivityInto'), app.indexOf('function updateWorkbenchViews'));
 assert.ok(activitySource.includes('activity-detail'), 'Activity steps must expand inline trace details');
@@ -181,8 +194,8 @@ assert.ok(app.includes("querySelectorAll('.tool-line')") && app.includes('is-loc
 assert.ok(!uiRooms.includes('Activity lists the same\n  calls with outcome and time'), 'docs must no longer describe Activity as the same list');
 assert.ok(uiRooms.includes('turn-grouped') || uiRooms.includes('grouped by turn'), 'docs must describe Activity grouping');
 assert.ok(uiRooms.includes('duration_ms'), 'docs must list follow-up Activity data fields');
-assert.ok(uiRooms.includes('#193') && uiRooms.includes('Results and Activity (#179, #193)'), 'docs must map the #193 split');
-assert.ok(uiRooms.includes('process-only') && uiRooms.includes('deduped'), 'docs must describe Results artifact filtering and dedupe');
+assert.ok(uiRooms.includes('#193') && uiRooms.includes('Artifacts and Activity (#179, #193'), 'docs must map the #193 split');
+assert.ok(uiRooms.includes('process-only') && uiRooms.includes('deduped'), 'docs must describe Artifacts shelf filtering and dedupe');
 assert.ok(uiRooms.includes('inline trace') && uiRooms.includes('Show in conversation'), 'docs must describe Activity inline trace and conversation locate');
 assert.ok(!uiRooms.includes('Selecting a step opens the matching result preview'), 'docs must not describe Activity opening the result preview');
 
@@ -322,8 +335,6 @@ assert.ok(uiRooms.includes('Conversation Markdown') && uiRooms.includes('#197'),
 assert.ok(read('docs/conversation-rendering.md').includes('Slice 1 implemented'), 'conversation rendering doc must record Slice 1 implementation status');
 
 // 10. Structured conversation turns (#198).
-const conversationModelSource = read('ui/conversation-model.js');
-const conversationSource = read('ui/conversation.js');
 for (const key of [
   'ui.conversation.worked',
   'ui.conversation.worked_for',
