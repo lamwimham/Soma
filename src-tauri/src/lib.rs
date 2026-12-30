@@ -2,6 +2,8 @@ mod approval;
 mod commands;
 mod credential_store;
 mod desktop;
+#[cfg(target_os = "macos")]
+mod first_click;
 mod mcp_config;
 mod mobile;
 mod private_file;
@@ -10,6 +12,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            first_click::install();
             desktop::init(app.handle())?;
             mobile::init(app.handle())?;
             Ok(())

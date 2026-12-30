@@ -68,7 +68,10 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 
 On macOS the main window enables `acceptFirstMouse` in `src-tauri/tauri.conf.json`. This
 delivers the first click to the WebView when the window is inactive, so a project-switcher
-button does not require a second click just to activate Soma.
+button does not require a second click just to activate Soma. Because AppKit does not dispatch
+a press while a window is still becoming key, the desktop host also installs a local
+mouse-down monitor (`src-tauri/src/first_click.rs`) that activates the app and makes the
+pointer window key before dispatch.
 
 ## UI direction
 
