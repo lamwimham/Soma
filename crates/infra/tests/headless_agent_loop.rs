@@ -27,8 +27,8 @@ use agent_core::hook::{
 };
 use agent_core::identity::{AgentDid, DeviceId, ExecutionId};
 use agent_core::memory::{
-    MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryStatus, MemoryStore,
-    MemoryStoreError,
+    MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryScopeKind, MemoryStatus,
+    MemoryStore, MemoryStoreError,
 };
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
@@ -591,6 +591,19 @@ impl MemoryStore for TestMemory {
         limit: usize,
     ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
         self.store.list(agent_did, status, limit).await
+    }
+
+    async fn list_in_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<&str>,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        self.store
+            .list_in_scope(agent_did, scope_kind, scope_id, status, limit)
+            .await
     }
 
     async fn delete(
