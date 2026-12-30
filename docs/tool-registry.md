@@ -83,7 +83,8 @@ denied-no-dispatch case.
 When `HostConfig.workspace_root` is set on macOS, `agent-host` registers `run_script` as a
 side-effecting tool with the L2 action `workspace.script` and resource `workspace/script`.
 `Read Only` rejects it; `Workspace Write` invokes the interpreter through the macOS Seatbelt
-profile anchored at the target Session/Project root; `Full Access` invokes it directly except
+profile anchored at the target Session/Project root, allowing outbound network access while
+keeping file writes confined; `Full Access` invokes it directly except
 for Worker Sessions, which still force **Workspace Write** confinement. The tool rejects
 absolute paths, traversal, symlinks, unknown extensions, and unbounded arguments. It returns the
 exit code and bounded stdout/stderr, and has a scrubbed environment plus process-group cleanup.

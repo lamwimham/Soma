@@ -1,4 +1,5 @@
 //! 工作区脚本与终端共享的 macOS Seatbelt 配置、运行临时目录和安全环境变量。
+//! Workspace Write 保留工作区文件隔离，并允许出站网络连接（不开放监听或入站）。
 
 use std::ffi::OsString;
 use std::fs;
@@ -68,6 +69,7 @@ pub(crate) fn sandbox_profile(
 (allow file-read*
   (literal "/")
   (literal "/var")
+  (literal "/etc")
   (subpath "/System")
   (subpath "/usr")
   (subpath "/bin")
@@ -85,6 +87,7 @@ pub(crate) fn sandbox_profile(
   (subpath {workspace})
   (subpath {run_directory}))
 (allow file-write* (subpath {workspace}) (subpath {run_directory}) (literal "/dev/null") (literal "/dev/tty"))
+(allow network-outbound)
 (allow process-exec*)
 (allow process-fork)
 (allow sysctl-read)
