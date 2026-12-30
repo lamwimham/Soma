@@ -151,7 +151,7 @@ assert.ok(!catalog.includes('"ui.activity.reveal"'), 'Activity must not keep the
 assert.ok(workbenchSource.includes('export function collectActivityTurns'), 'workbench helpers must group Activity by turn');
 assert.ok(workbenchSource.includes('export function toolDurationMs'), 'workbench helpers must read optional durations');
 assert.ok(workbenchSource.includes('export function collectArtifacts'), 'workbench helpers must collect deduped Results artifacts');
-for (const name of ['memory_search', 'load_skill', 'workspace_list', 'workspace_read']) {
+for (const name of ['memory_search', 'load_skill', 'workspace_list', 'workspace_read', 'workspace_glob', 'workspace_grep']) {
   assert.ok(workbenchSource.includes(`'${name}'`), `collectArtifacts must exclude process-only tool ${name}`);
 }
 assert.ok(app.includes('collectActivityTurns'), 'app.js must render Activity from grouped turns');
@@ -343,6 +343,8 @@ for (const key of [
   'ui.conversation.tool.load_skill',
   'ui.conversation.tool.workspace_read',
   'ui.conversation.tool.workspace_list',
+  'ui.conversation.tool.workspace_glob',
+  'ui.conversation.tool.workspace_grep',
   'ui.conversation.card_tool',
   'ui.conversation.card_summary',
   'ui.conversation.card_path',

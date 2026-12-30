@@ -45,6 +45,8 @@ const RESULTS_EXCLUDED_TOOLS = new Set([
   'load_skill',
   'workspace_list',
   'workspace_read',
+  'workspace_glob',
+  'workspace_grep',
 ]);
 
 function boundCardText(value, maxChars = MAX_CARD_TEXT) {

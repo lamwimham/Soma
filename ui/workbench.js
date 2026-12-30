@@ -50,6 +50,8 @@ const PROCESS_ONLY_TOOLS = new Set([
   'load_skill',
   'workspace_list',
   'workspace_read',
+  'workspace_glob',
+  'workspace_grep',
 ]);
 
 function toolArtifactPath(tool, name, body) {

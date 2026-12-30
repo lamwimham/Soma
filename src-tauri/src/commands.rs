@@ -295,6 +295,8 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool.load_skill",
     "ui.conversation.tool.workspace_read",
     "ui.conversation.tool.workspace_list",
+    "ui.conversation.tool.workspace_glob",
+    "ui.conversation.tool.workspace_grep",
     "ui.conversation.card_tool",
     "ui.conversation.card_summary",
     "ui.conversation.card_path",
@@ -2858,6 +2860,20 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                 }
                 None => translator.translate("tool.script_terminated", &[]),
             },
+            "workspace_glob" => {
+                let count = value
+                    .get("matches")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.workspace_matched", &[("count", &count.to_string())])
+            }
+            "workspace_grep" => {
+                let count = value
+                    .get("matches")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.workspace_grep_matches", &[("count", &count.to_string())])
+            }
             "ask_question" => translator.translate("tool.question_asked", &[]),
             _ => translator.translate("tool.result", &[]),
         },
@@ -3092,6 +3108,31 @@ mod tests {
                 &result(serde_json::json!({"path": "notes/todo.txt", "content": "hi"}))
             ),
             "Read notes/todo.txt"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "workspace_glob",
+                &result(serde_json::json!({
+                    "pattern": "**/*.py",
+                    "path": "",
+                    "matches": ["scripts/a.py", "scripts/b.py"],
+                    "truncated": false
+                }))
+            ),
+            "2 file matches"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "workspace_grep",
+                &result(serde_json::json!({
+                    "pattern": "needle",
+                    "matches": [{"path": "notes/todo.txt", "line": 1, "text": "needle"}],
+                    "truncated": false
+                }))
+            ),
+            "1 matches"
         );
     }
 

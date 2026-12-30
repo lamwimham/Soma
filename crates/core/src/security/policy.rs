@@ -122,7 +122,9 @@ impl ActionClass {
         Some(match action_id.as_str() {
             "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
             | "memory.write" | "skill.load" | "workspace.write" | "workspace.list"
-            | "workspace.read" | "question.ask" => Self::Local,
+            | "workspace.read" | "workspace.glob" | "workspace.grep" | "question.ask" => {
+                Self::Local
+            }
             "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
                 Self::Script
             }

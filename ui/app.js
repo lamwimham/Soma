@@ -47,6 +47,8 @@ const TOOL_TITLE_KEYS = Object.freeze({
   load_skill: 'ui.conversation.tool.load_skill',
   workspace_read: 'ui.conversation.tool.workspace_read',
   workspace_list: 'ui.conversation.tool.workspace_list',
+  workspace_glob: 'ui.conversation.tool.workspace_glob',
+  workspace_grep: 'ui.conversation.tool.workspace_grep',
 });
 
 const state = {
