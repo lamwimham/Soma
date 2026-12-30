@@ -407,6 +407,18 @@ impl DesktopHost {
                     workspace::WORKSPACE_READ_RESOURCE,
                     workspace::workspace_read_definition(),
                 ),
+                (
+                    workspace::WorkspaceReadTool::Glob,
+                    workspace::WORKSPACE_GLOB_ACTION,
+                    workspace::WORKSPACE_SEARCH_RESOURCE,
+                    workspace::workspace_glob_definition(),
+                ),
+                (
+                    workspace::WorkspaceReadTool::Grep,
+                    workspace::WORKSPACE_GREP_ACTION,
+                    workspace::WORKSPACE_SEARCH_RESOURCE,
+                    workspace::workspace_grep_definition(),
+                ),
             ] {
                 let action =
                     ActionId::try_from(action.to_owned()).map_err(|_| HostError::InvalidConfig)?;

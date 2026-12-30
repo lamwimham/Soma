@@ -53,13 +53,15 @@ use uuid::Uuid;
 
 const POLICY: &str = r#"{
   "schema_version": 1,
-  "revision": 8,
+  "revision": 9,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.list", "max_data_scope": "agent_private"},
     {"action_id": "workspace.read", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.glob", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.grep", "max_data_scope": "agent_private"},
     {"action_id": "question.ask", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
@@ -248,6 +250,22 @@ fn workspace_read(call_id: &str, arguments: serde_json::Value) -> ModelToolCall 
     ModelToolCall {
         call_id: call_id.to_owned(),
         name: "workspace_read".to_owned(),
+        arguments,
+    }
+}
+
+fn workspace_glob(call_id: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "workspace_glob".to_owned(),
+        arguments,
+    }
+}
+
+fn workspace_grep(call_id: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "workspace_grep".to_owned(),
         arguments,
     }
 }
@@ -2380,6 +2398,188 @@ async fn workspace_read_tools_resolve_each_sessions_project_root() {
             })
         }
     );
+}
+
+#[tokio::test]
+async fn workspace_search_tools_find_and_grep_in_read_only_mode_without_approval() {
+    let directory = TempDirectory::new("workspace-search-tools");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
+    std::fs::create_dir_all(workspace.join("notes")).unwrap();
+    std::fs::write(
+        workspace.join("scripts/fetch.py"),
+        "def fetch():\n    return 42\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.join("scripts/other.txt"), "def note\n").unwrap();
+    std::fs::write(workspace.join("notes/todo.md"), "call fetch later\n").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::ReadOnly);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(workspace_glob(
+            "call_glob",
+            json!({"pattern": "**/*.py"}),
+        ))),
+        Ok(tool_response(workspace_grep(
+            "call_grep",
+            json!({"pattern": "fetch", "glob": "scripts/*.py"}),
+        ))),
+        Ok(text_response("Found it.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Find fetch code.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Found it."));
+    let captured = requests.requests();
+    let names = captured[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"workspace_glob"));
+    assert!(names.contains(&"workspace_grep"));
+
+    let glob = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_glob")
+        .expect("workspace_glob record");
+    assert_eq!(
+        glob.outcome,
+        ToolOutcome::Result {
+            value: json!({
+                "pattern": "**/*.py",
+                "path": "",
+                "matches": ["scripts/fetch.py"],
+                "truncated": false
+            })
+        }
+    );
+    let grep = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_grep")
+        .expect("workspace_grep record");
+    assert_eq!(
+        grep.outcome,
+        ToolOutcome::Result {
+            value: json!({
+                "pattern": "fetch",
+                "matches": [
+                    {"path": "scripts/fetch.py", "line": 1, "text": "def fetch():"}
+                ],
+                "truncated": false
+            })
+        }
+    );
+
+    // L1 直通：只记录策略决定，不签发审批或 grant。
+    drop(host);
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 60).unwrap(),
+    )
+    .unwrap();
+    for action in ["workspace.glob", "workspace.grep"] {
+        let kinds = records
+            .iter()
+            .filter(|record| {
+                record
+                    .event
+                    .correlation
+                    .action_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == action)
+            })
+            .map(|record| record.event.body.kind())
+            .collect::<Vec<_>>();
+        assert!(
+            kinds.contains(&"policy_decision"),
+            "missing policy decision for {action}"
+        );
+        for forbidden in ["approval_outcome", "grant_issued", "grant_used"] {
+            assert!(
+                !kinds.contains(&forbidden),
+                "{action} must stay L1 without {forbidden}: {kinds:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn workspace_search_tools_reject_escapes_and_bad_patterns() {
+    let directory = TempDirectory::new("workspace-search-reject");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(workspace.join("notes.txt"), "needle\n").unwrap();
+    std::fs::write(outside.join("outside-secret-token.txt"), "needle\n").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(workspace_glob(
+            "call_glob_escape",
+            json!({"pattern": "../*.py"}),
+        ))),
+        Ok(tool_response(workspace_grep(
+            "call_grep_newline",
+            json!({"pattern": "needle\nmore"}),
+        ))),
+        Ok(text_response("Rejected.")),
+        Ok(tool_response(workspace_glob(
+            "call_glob_path",
+            json!({"pattern": "*.txt", "path": "../outside"}),
+        ))),
+        Ok(tool_response(workspace_grep(
+            "call_grep_path",
+            json!({"pattern": "needle", "path": "/etc"}),
+        ))),
+        Ok(text_response("Rejected again.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let rejected = run_turn(
+        &host,
+        TurnInput::UserMessage("Search bad paths.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let checked = run_turn(&host, TurnInput::UserMessage("Search again.".to_owned()))
+        .await
+        .unwrap();
+    assert!(!format!("{:?}", rejected.tool_calls).contains("outside-secret-token"));
+    assert!(!format!("{:?}", checked.tool_calls).contains("outside-secret-token"));
+    for (calls, call_id) in [
+        (&rejected.tool_calls, "call_glob_escape"),
+        (&rejected.tool_calls, "call_grep_newline"),
+        (&checked.tool_calls, "call_glob_path"),
+        (&checked.tool_calls, "call_grep_path"),
+    ] {
+        let record = calls
+            .iter()
+            .find(|record| record.call_id == call_id)
+            .unwrap_or_else(|| panic!("missing record {call_id}"));
+        assert_eq!(
+            record.outcome,
+            ToolOutcome::Error {
+                code: "invalid_arguments".to_owned()
+            },
+            "{call_id}"
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]

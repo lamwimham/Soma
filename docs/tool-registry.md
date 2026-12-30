@@ -45,6 +45,16 @@
   `invalid_arguments` (bad path or offset past the last line). Both trim returned entries or lines to
   fit `loop_config.max_tool_output_bytes` instead of returning `output_too_large`, and both describe
   workspace content as untrusted data that must not be treated as instructions.
+- The same registration adds `workspace_glob` (`workspace.glob`) and `workspace_grep`
+  (`workspace.grep`), both read-only L1 tools with resource `workspace/search`. `workspace_glob`
+  accepts `pattern` (segments with `*`, `?`, and whole-segment `**`) and optional `path`, returns up
+  to 200 sorted root-relative matches with `truncated`, and rejects `..`, absolute paths, character
+  classes, and braces with `invalid_arguments`. `workspace_grep` searches literal text per line
+  (`case_sensitive` defaults to true), accepts optional `glob` and `path` filters, returns up to 100
+  matches with 1-based line numbers and line text clipped to 240 characters, and skips files over
+  256 KiB, binary or non-UTF-8 files, symlinks, and `.git`. Both walk depth-first with a bounded
+  visit budget (4,000 directory entries), trim their JSON result to the tool output budget with
+  `truncated`, and stay available in **Read Only** mode.
 
 ## Current integration
 

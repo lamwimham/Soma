@@ -1407,7 +1407,7 @@ fn prepared_memory_read() -> PreparedAction {
             destination: ActionDestination::Local,
             plugin: None,
         },
-        policy_revision: 8.try_into().unwrap(),
+        policy_revision: 9.try_into().unwrap(),
     };
     let proposal =
         serde_json::from_value::<ActionProposal>(json!({"action_id": "memory.read"})).unwrap();
