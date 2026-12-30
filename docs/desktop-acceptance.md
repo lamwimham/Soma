@@ -458,7 +458,7 @@ This probe covers post-MVP #151. It does not change the M0–M3 completion recor
   point and no approval card or OS presence prompt was shown.
 - **Host verification** - `cargo test --locked -p agent-host --test desktop_host run_script_`
   passes seven tests on this host: Read Only rejection, sandboxed workspace writes with
-  outside reads/writes and network blocked, scrubbed environment, Full Access direct
+  outside reads/writes blocked and outbound network allowed, scrubbed environment, Full Access direct
   execution, non-zero exit codes plus output budget, timeout descendant cleanup, and
   cooperative-cancellation descendant cleanup. `cargo test -p agent-host --lib` also covers
   the desktop development policy's L2 `workspace.script` rule and the script argument/path

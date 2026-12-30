@@ -59,15 +59,15 @@ Terminal actions use local L2 `Script` classification in the policy catalog:
   action binding. `terminal_close` remains allowed so existing sessions can be cleaned up.
 - **Workspace Write** (default) runs the shell under the same macOS Seatbelt boundary as workspace
   scripts: reads/writes are limited to the workspace, the per-session `0700` temporary directory,
-  system/toolchain paths, and `/dev/tty`; network access is denied; `HOME` points at the session
-  temporary directory; the child environment is rebuilt from a safe allowlist and removes host
-  secrets.
+  system/toolchain paths, and `/dev/tty`; outbound network connections are allowed while inbound
+  and bind sockets remain denied; `HOME` points at the session temporary directory; the child
+  environment is rebuilt from a safe allowlist and removes host secrets.
 - **Full Access** runs the shell directly with the user's `PATH`/`HOME`, while still clearing
   host secrets, bounding input/output, and killing the process group on close or host drop.
 - Audit stores structured decisions/outcomes and the action correlation; raw terminal input,
   output, and environment values never enter audit records. Detached processes that call
   `setsid` leave the terminal process group (same documented limit as scripts); they remain under
-  the Seatbelt file/network boundary while the profile applies.
+  the Seatbelt file restrictions and network rules while the profile applies.
 
 ## Workbench surface
 

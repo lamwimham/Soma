@@ -2,7 +2,7 @@
 //!
 //! 脚本必须是工作区内、无符号链接的 `.py`、`.sh` 或 `.bash` 普通文件。`Read Only`
 //! 不执行脚本；`Workspace Write` 通过 `/usr/bin/sandbox-exec` 启动解释器，只允许读写
-//! 工作区与每次运行独立的临时目录，并禁止网络；`Full Access` 直接以当前用户权限启动
+//! 工作区与每次运行独立的临时目录，并允许出站网络访问；`Full Access` 直接以当前用户权限启动
 //! 解释器。两种模式都清空宿主环境、使用独立进程组，并在超时/取消丢弃 future 时杀掉
 //! 整个进程组。策略、审批证据、grant 和审计仍由宿主统一处理。
 
@@ -42,7 +42,7 @@ struct Interpreter {
 pub(crate) fn run_script_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: RUN_SCRIPT_TOOL.to_owned(),
-        description: "Run a script file inside the agent workspace. The path is relative to the workspace root. Supported extensions: .py (python3), .sh (/bin/sh), and .bash (/bin/bash). Pass arguments as an array of strings. The working directory is the workspace root. Workspace Write confines file writes to the workspace and a per-run temporary directory and disables network access; Full Access runs directly; Read Only cannot run scripts. Returns exit_code, stdout, and stderr, including non-zero exits.".to_owned(),
+        description: "Run a script file inside the agent workspace. The path is relative to the workspace root. Supported extensions: .py (python3), .sh (/bin/sh), and .bash (/bin/bash). Pass arguments as an array of strings. The working directory is the workspace root. Workspace Write confines file writes to the workspace and a per-run temporary directory while allowing outbound network access; Full Access runs directly; Read Only cannot run scripts. Returns exit_code, stdout, and stderr, including non-zero exits.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_allows_workspace_and_run_temp_but_denies_network() {
+    fn profile_allows_workspace_temp_and_outbound_network() {
         let workspace = Path::new("/Users/example/Soma Workspace");
         let run = Path::new("/private/var/folders/example/T/soma-script-run");
         let profile = sandbox_profile(workspace, run).unwrap();
@@ -362,7 +362,10 @@ mod tests {
         assert!(profile.contains("\"/Users/example/Soma Workspace\""));
         assert!(profile.contains("\"/private/var/folders/example/T/soma-script-run\""));
         assert!(profile.contains("(subpath \"/System\")"));
-        assert!(!profile.contains("(allow network"));
+        assert!(profile.contains("(literal \"/etc\")"));
+        assert!(profile.contains("(allow network-outbound)"));
+        assert!(!profile.contains("(allow network-inbound"));
+        assert!(!profile.contains("(allow network-bind"));
     }
 
     #[test]

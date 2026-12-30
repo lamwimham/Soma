@@ -2647,7 +2647,7 @@ async fn run_script_rejects_script_execution_in_read_only_mode() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn run_script_sandboxes_workspace_writes_reads_and_network() {
+async fn run_script_sandboxes_workspace_writes_and_reads_while_allowing_network() {
     let directory = TempDirectory::new("script-sandbox");
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
@@ -2656,6 +2656,37 @@ async fn run_script_sandboxes_workspace_writes_reads_and_network() {
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut buffer = [0u8; 4];
+                    let mut read = 0;
+                    while read < buffer.len() {
+                        match std::io::Read::read(&mut stream, &mut buffer[read..]) {
+                            Ok(0) | Err(_) => break,
+                            Ok(count) => read += count,
+                        }
+                    }
+                    if read == 0 {
+                        return None;
+                    }
+                    std::io::Write::write_all(&mut stream, &buffer[..read]).ok()?;
+                    return Some(buffer[..read].to_vec());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    });
     std::fs::write(
         workspace.join("probe.py"),
         r#"import json, os, pathlib, socket, sys
@@ -2678,10 +2709,11 @@ try:
 except OSError:
     report["outside_write"] = False
 try:
-    socket.create_connection(("127.0.0.1", 9), timeout=1).close()
-    report["network_blocked"] = False
+    with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=2) as connection:
+        connection.sendall(b"ping")
+        report["network_reply"] = connection.recv(4).decode()
 except OSError:
-    report["network_blocked"] = True
+    report["network_reply"] = None
 print(json.dumps(report))
 "#,
     )
@@ -2694,7 +2726,7 @@ print(json.dumps(report))
         Ok(tool_response(run_script(
             "call_script_probe",
             "probe.py",
-            &[outside.to_str().unwrap()],
+            &[outside.to_str().unwrap(), &port.to_string()],
         ))),
         Ok(text_response("Probe complete.")),
     ]);
@@ -2717,7 +2749,8 @@ print(json.dumps(report))
     assert_eq!(report["env_secret"], false);
     assert_eq!(report["outside_read"], false);
     assert_eq!(report["outside_write"], false);
-    assert_eq!(report["network_blocked"], true);
+    assert_eq!(report["network_reply"], "ping");
+    assert_eq!(server.join().unwrap(), Some(b"ping".to_vec()));
     assert!(workspace.join("inside.txt").exists());
     assert!(!outside.join("escape.txt").exists());
 }
