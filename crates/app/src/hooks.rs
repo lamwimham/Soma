@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use agent_core::conversation::ToolOutcome;
+use agent_core::conversation::{ExecutionStop, ToolOutcome};
 use agent_core::hook::{
     order_interceptors, order_observers, run_interceptors, run_interceptors_fail_open,
     run_observers, HookContext, HookDenial, HookPoint, HookRunLog, Interceptor, Observer,
@@ -65,6 +65,34 @@ pub struct ModelCallEvent {
     pub stop_reason: Option<ModelStopReason>,
 }
 
+/// 压缩观察器看到的结果分类；`Started` 只出现在 `PreCompact`，其余对应压缩步骤最终结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    Started,
+    Compacted,
+    Skipped,
+    Failed,
+    Denied,
+    Cancelled,
+    TimedOut,
+}
+
+/// `PreCompact` / `PostCompact` 载荷：触发压缩的模型轮次与后置结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionEvent {
+    pub trigger_round: u32,
+    pub outcome: CompactionOutcome,
+}
+
+/// `Stop` 载荷：`stop_outcome` 提交终态之前观察到的最终事实，观察器不可修改。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StopEvent {
+    pub reason: ExecutionStop,
+    pub model_rounds: u32,
+    pub tool_calls: u32,
+    pub duration_ms: u64,
+}
+
 /// 挂载到 `AgentLoop` 的 hook 集合；`Default` 为空，即恒等行为。
 #[derive(Default, Clone)]
 pub struct Hooks {
@@ -74,6 +102,9 @@ pub struct Hooks {
     post_model: Vec<Arc<dyn Observer<ModelCallEvent>>>,
     pre_tool: Vec<Arc<dyn Interceptor<ToolUseEvent>>>,
     post_tool: Vec<Arc<dyn Observer<ToolResultEvent>>>,
+    pre_compact: Vec<Arc<dyn Observer<CompactionEvent>>>,
+    post_compact: Vec<Arc<dyn Observer<CompactionEvent>>>,
+    stop: Vec<Arc<dyn Observer<StopEvent>>>,
 }
 
 impl Hooks {
@@ -123,6 +154,27 @@ impl Hooks {
         self
     }
 
+    /// 注册一个 `PreCompact` 观察器；重排规则与观察器构建器相同。
+    pub fn with_pre_compact(mut self, hook: Arc<dyn Observer<CompactionEvent>>) -> Self {
+        self.pre_compact.push(hook);
+        self.pre_compact = order_observers(std::mem::take(&mut self.pre_compact));
+        self
+    }
+
+    /// 注册一个 `PostCompact` 观察器。
+    pub fn with_post_compact(mut self, hook: Arc<dyn Observer<CompactionEvent>>) -> Self {
+        self.post_compact.push(hook);
+        self.post_compact = order_observers(std::mem::take(&mut self.post_compact));
+        self
+    }
+
+    /// 注册一个 `Stop` 观察器。
+    pub fn with_stop(mut self, hook: Arc<dyn Observer<StopEvent>>) -> Self {
+        self.stop.push(hook);
+        self.stop = order_observers(std::mem::take(&mut self.stop));
+        self
+    }
+
     pub fn context(&self) -> &[Arc<dyn Interceptor<ContextPlan>>] {
         &self.context
     }
@@ -145,6 +197,18 @@ impl Hooks {
 
     pub fn post_tool(&self) -> &[Arc<dyn Observer<ToolResultEvent>>] {
         &self.post_tool
+    }
+
+    pub fn pre_compact(&self) -> &[Arc<dyn Observer<CompactionEvent>>] {
+        &self.pre_compact
+    }
+
+    pub fn post_compact(&self) -> &[Arc<dyn Observer<CompactionEvent>>] {
+        &self.post_compact
+    }
+
+    pub fn stop(&self) -> &[Arc<dyn Observer<StopEvent>>] {
+        &self.stop
     }
 
     /// 运行 `UserPromptSubmit` 链；拒绝时调用方以失败停止结束本次执行。
@@ -247,6 +311,31 @@ impl Hooks {
         log: &mut HookRunLog,
     ) {
         run_observers(HookPoint::PostToolUse, &self.post_tool, cx, event, log).await;
+    }
+
+    /// 运行 `PreCompact` 观察器；失败只记录，不影响压缩流程。
+    pub async fn run_pre_compact(
+        &self,
+        cx: &HookContext<'_>,
+        event: &CompactionEvent,
+        log: &mut HookRunLog,
+    ) {
+        run_observers(HookPoint::PreCompact, &self.pre_compact, cx, event, log).await;
+    }
+
+    /// 运行 `PostCompact` 观察器；失败只记录，不改变压缩结果。
+    pub async fn run_post_compact(
+        &self,
+        cx: &HookContext<'_>,
+        event: &CompactionEvent,
+        log: &mut HookRunLog,
+    ) {
+        run_observers(HookPoint::PostCompact, &self.post_compact, cx, event, log).await;
+    }
+
+    /// 运行 `Stop` 观察器；在终态提交前读取最终事实，失败只记录，不改变停止结果。
+    pub async fn run_stop(&self, cx: &HookContext<'_>, event: &StopEvent, log: &mut HookRunLog) {
+        run_observers(HookPoint::Stop, &self.stop, cx, event, log).await;
     }
 }
 
@@ -457,6 +546,9 @@ mod tests {
         assert!(hooks.post_model().is_empty());
         assert!(hooks.pre_tool().is_empty());
         assert!(hooks.post_tool().is_empty());
+        assert!(hooks.pre_compact().is_empty());
+        assert!(hooks.post_compact().is_empty());
+        assert!(hooks.stop().is_empty());
     }
 
     #[tokio::test]

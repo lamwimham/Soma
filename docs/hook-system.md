@@ -120,6 +120,15 @@ pub trait Observer<T>: Send + Sync {
   copy. A `PreToolUse` denial instead becomes a tool error result and the turn continues.
 - `PostModelCall` observers receive `ModelCallEvent` with the accepted response's `usage` and
   `stop_reason`; observer failures are recorded and never alter the reply.
+- `PreCompact` / `PostCompact` are observer-only around `compact_context`: the pre event carries
+  `trigger_round` and `CompactionOutcome::Started`; the post event carries the same
+  `trigger_round` and the final outcome (`Compacted`, `Skipped`, `Failed`, `Denied`, `Cancelled`,
+  `TimedOut`). `Stop` is observer-only and runs in `stop_outcome` before the stop is committed
+  with `StopEvent { reason, model_rounds, tool_calls, duration_ms }`. Observer failures record
+  `Failed` and never change the turn outcome. Existing model-request and tool-outcome
+  authorization and audit remain in `PolicyAuthorizer` (`authorize_model_request`,
+  `record_tool_outcome`); they are not migrated into replaceable hooks, because a replaceable
+  hook must never be the only thing recording a policy decision.
 - `ContextAssemble` is fail-open and append-only in phase 1. After `ContextManager::plan` returns
   a draft, a hook's candidate plan is accepted only if the system message, tool list,
   `max_tokens`, and existing messages are unchanged and the serialized request stays within
