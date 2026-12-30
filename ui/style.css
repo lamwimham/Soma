@@ -1221,6 +1221,13 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 }
 .field input::placeholder, .memory-form input::placeholder { color: var(--caption); }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.memory-candidates { margin: 0 0 16px; padding: 12px; border: 0.5px solid rgba(65, 118, 230, 0.25); border-radius: var(--radius-md); background: var(--blue-soft); }
+.memory-candidates-title { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.memory-candidates-note { margin: 0 0 10px; font-size: 12px; line-height: 18px; color: var(--ink-2); }
+.memory-candidate { margin-bottom: 8px; background: var(--bg-base); }
+.memory-candidate:last-child { margin-bottom: 0; }
+.memory-confirm { border-color: transparent; background: var(--blue); color: #fff; }
+.memory-confirm:hover:not(:disabled) { background: var(--blue-hover); }
 .memory-form { display: flex; gap: 8px; margin: 0 0 10px; }
 .memory-form input { flex: 1; min-width: 0; }
 .memory-submit, .skill-refresh, .setup-connect {

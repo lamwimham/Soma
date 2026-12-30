@@ -68,9 +68,9 @@ application contracts](../crates/app/README.md)
 
 - Separate transient conversation context from retained memory items. Preserve the owner (`user_id`), `agent_did`, provenance, creation/update times, and source references from the ERD.
 - M2 delivers durable conversations plus a local retrieval path for retained memory. Every read, write, search, and deletion is scoped to the active `agent_did`. The user can inspect and delete retained items.
-- Only user-designated or explicitly confirmed information becomes long-term memory in the desktop MVP. Do not silently convert every prompt, model completion, tool result, or Skill instruction into durable memory.
-- Keep storage and retrieval ports independent from SQLite and vector extensions. M2 selects and documents a local search implementation with repeatable tests. A future embedding implementation can provide semantic ranking without changing identity, provenance, or authorization semantics.
-- Built-in memory search or recall is a read-only tool. Memory writes use a distinct action and policy decision. Memory text is untrusted data and cannot change tool permissions.
+- Only user-designated or explicitly confirmed information becomes long-term memory. Do not silently convert every prompt, model completion, tool result, or Skill instruction into durable memory. Phase 1 adds `memory_propose` (candidate pending user confirmation) and `memory_write` (explicit user remember) alongside `memory_search`; candidates are excluded from search and context until confirmed in the Memory pane. See [local memory contract](memory-contract.md).
+- Keep storage and retrieval ports independent from SQLite and vector extensions. Phase 1 adds a SQLite FTS5 index with a literal substring fallback and enforces scope, active status, and validity at query time; a future embedding implementation can provide semantic ranking without changing identity, provenance, or authorization semantics.
+- Built-in memory search or recall is a read-only tool. Memory writes use the distinct `memory.write` action and policy decision. Memory text is untrusted data and cannot change tool permissions. When `AgentLoopConfig.memory_context_enabled` is enabled (the desktop host enables it), the current UTC time and a bounded confirmed-profile summary enter the request as tagged user-role background data, never in the system prompt.
 
 ## Skills
 
@@ -118,7 +118,7 @@ Research was performed against OpenCode's MIT-licensed `dev` branch at commit [`
 
 | Milestone | Delivery |
 | --- | --- |
-| M2 | Durable local conversation and explicit long-term memory, an inspectable local search path, local Skill discovery and metadata, built-in `memory_search`, `load_skill`, and workspace-scoped `write_file`, and the bounded model loop needed for built-ins. |
+| M2 | Durable local conversation and explicit long-term memory, an inspectable local search path, local Skill discovery and metadata, built-in `memory_search`, `memory_propose`, `memory_write`, `load_skill`, and workspace-scoped `write_file`, and the bounded model loop needed for built-ins. |
 | M3 | Extend the loop to schema-validated external tool calls; run tools through M1 authorization, Wasmtime or configured MCP; add MCP connection/catalog lifecycle, and consume MCP Skills/resources/prompts only as explicit remote sources. |
 | M4+ | Synchronize selected memory and Skills across devices only after ownership, encryption, origin, and conflict semantics are designed. |
 

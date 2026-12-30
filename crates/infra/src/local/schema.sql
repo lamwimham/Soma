@@ -110,6 +110,23 @@ CREATE TABLE memory_items (
 CREATE INDEX memory_by_recency
     ON memory_items (agent_did, updated_seconds DESC, updated_nanos DESC, memory_id);
 
+CREATE VIRTUAL TABLE memory_fts USING fts5(
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER memory_items_fts_insert AFTER INSERT ON memory_items BEGIN
+    INSERT INTO memory_fts (rowid, content)
+    VALUES (new.rowid, COALESCE(json_extract(new.record, '$.content'), ''));
+END;
+CREATE TRIGGER memory_items_fts_delete AFTER DELETE ON memory_items BEGIN
+    DELETE FROM memory_fts WHERE rowid = old.rowid;
+END;
+CREATE TRIGGER memory_items_fts_update AFTER UPDATE ON memory_items BEGIN
+    DELETE FROM memory_fts WHERE rowid = old.rowid;
+    INSERT INTO memory_fts (rowid, content)
+    VALUES (new.rowid, COALESCE(json_extract(new.record, '$.content'), ''));
+END;
+
 CREATE TABLE tool_attempts (
     agent_did TEXT NOT NULL,
     conversation_id TEXT NOT NULL,

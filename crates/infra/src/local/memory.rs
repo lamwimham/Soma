@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryMatch, MemoryQuery, MemoryStore, MemoryStoreError,
+    MemoryId, MemoryItem, MemoryMatch, MemoryQuery, MemoryQueryError, MemoryStatus, MemoryStore,
+    MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
 use rusqlite::{params, OptionalExtension};
@@ -67,30 +70,82 @@ impl MemoryStore for SqliteAgentStore {
         let agent_did = agent_did.clone();
         let text = query.text.trim().to_owned();
         let limit = query.limit;
+        let as_of = query.as_of;
+        let fts = build_fts_query(&text);
         self.run(unavailable, move |connection| {
-            // 先按 Agent 隔离。文本为字面子串，匹配项用时间和 ID 稳定排序。
+            // 先按 Agent 隔离，再通过状态与作用域过滤。FTS5 命中与字面子串取并集，
+            // 兼容中文子串、标点和百分号等非词项查询，最后按更新时间与 ID 稳定排序。
+            let mut matches = Vec::new();
+            let mut seen = HashSet::new();
+            for id in search_candidate_ids(connection, &agent_did, &text, fts.as_deref())? {
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.insert(id.clone());
+                let record: Option<String> = connection
+                    .query_row(
+                        "SELECT record FROM memory_items WHERE agent_did = ?1 AND memory_id = ?2",
+                        params![agent_did.as_str(), id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| unavailable())?;
+                let Some(record) = record else {
+                    continue;
+                };
+                let item = decode(&agent_did, &id, &record)?;
+                if item.status != MemoryStatus::Active {
+                    continue;
+                }
+                if as_of.is_some_and(|now| !item.is_valid_at(now)) {
+                    continue;
+                }
+                matches.push(MemoryMatch {
+                    item,
+                    relevance: 1.0,
+                });
+                if matches.len() >= limit {
+                    break;
+                }
+            }
+            Ok(matches)
+        })
+        .await
+    }
+
+    async fn list(
+        &self,
+        agent_did: &AgentDid,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        if !(1..=MAX_MEMORY_QUERY_LIMIT).contains(&limit) {
+            return Err(MemoryStoreError::InvalidQuery(
+                MemoryQueryError::InvalidLimit,
+            ));
+        }
+        let agent_did = agent_did.clone();
+        let status = status_key(status);
+        self.run(unavailable, move |connection| {
             let mut stmt = connection
                 .prepare_cached(
                     "SELECT memory_id, record FROM memory_items
                      WHERE agent_did = ?1
-                       AND instr(lower(json_extract(record, '$.content')), lower(?2)) > 0
+                       AND COALESCE(json_extract(record, '$.status'), 'active') = ?2
                      ORDER BY updated_seconds DESC, updated_nanos DESC, memory_id
                      LIMIT ?3",
                 )
                 .map_err(|_| unavailable())?;
             let mut rows = stmt
-                .query(params![agent_did.as_str(), text, limit])
+                .query(params![agent_did.as_str(), status, limit])
                 .map_err(|_| unavailable())?;
-            let mut matches = Vec::new();
+            let mut items = Vec::new();
             while let Some(row) = rows.next().map_err(|_| unavailable())? {
                 let id: String = row.get(0).map_err(|_| unavailable())?;
                 let record: String = row.get(1).map_err(|_| unavailable())?;
-                matches.push(MemoryMatch {
-                    item: decode(&agent_did, &id, &record)?,
-                    relevance: 1.0,
-                });
+                items.push(decode(&agent_did, &id, &record)?);
             }
-            Ok(matches)
+            Ok(items)
         })
         .await
     }
@@ -114,6 +169,86 @@ impl MemoryStore for SqliteAgentStore {
             Ok(())
         })
         .await
+    }
+}
+
+fn search_candidate_ids(
+    connection: &rusqlite::Connection,
+    agent_did: &AgentDid,
+    text: &str,
+    fts: Option<&str>,
+) -> Result<Vec<String>, MemoryStoreError> {
+    let sql = if fts.is_some() {
+        "SELECT m.memory_id
+         FROM memory_items m
+         WHERE m.agent_did = ?1
+           AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
+           AND (
+               m.rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?2)
+               OR instr(
+                   lower(COALESCE(json_extract(m.record, '$.content'), '')),
+                   lower(?3)
+               ) > 0
+           )
+         ORDER BY m.updated_seconds DESC, m.updated_nanos DESC, m.memory_id"
+    } else {
+        "SELECT m.memory_id
+         FROM memory_items m
+         WHERE m.agent_did = ?1
+           AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
+           AND instr(
+               lower(COALESCE(json_extract(m.record, '$.content'), '')),
+               lower(?3)
+           ) > 0
+         ORDER BY m.updated_seconds DESC, m.updated_nanos DESC, m.memory_id"
+    };
+    let mut stmt = connection.prepare_cached(sql).map_err(|_| unavailable())?;
+    let mut ids = Vec::new();
+    if let Some(fts) = fts {
+        let mut rows = stmt
+            .query(params![agent_did.as_str(), fts, text])
+            .map_err(|_| unavailable())?;
+        while let Some(row) = rows.next().map_err(|_| unavailable())? {
+            ids.push(row.get(0).map_err(|_| unavailable())?);
+        }
+    } else {
+        let mut rows = stmt
+            .query(params![agent_did.as_str(), "", text])
+            .map_err(|_| unavailable())?;
+        while let Some(row) = rows.next().map_err(|_| unavailable())? {
+            ids.push(row.get(0).map_err(|_| unavailable())?);
+        }
+    }
+    Ok(ids)
+}
+
+/// 将查询文本转换为安全的 FTS5 词项查询；引号避免 OR/AND/NEAR 被当作操作符，
+/// 无法提取词项时退回字面子串匹配。
+fn build_fts_query(text: &str) -> Option<String> {
+    let terms = text
+        .split_whitespace()
+        .map(|token| {
+            token
+                .chars()
+                .filter(|character| character.is_alphanumeric())
+                .collect::<String>()
+        })
+        .filter(|token| !token.is_empty())
+        .map(|token| format!("\"{token}\""))
+        .collect::<Vec<_>>();
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" AND "))
+    }
+}
+
+fn status_key(status: MemoryStatus) -> &'static str {
+    match status {
+        MemoryStatus::Candidate => "candidate",
+        MemoryStatus::Active => "active",
+        MemoryStatus::Superseded => "superseded",
+        MemoryStatus::Archived => "archived",
     }
 }
 

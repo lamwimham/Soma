@@ -6,8 +6,9 @@
 
 - Each entry has a stable name, description, JSON-object input schema, a policy **action
   identity**, a **resource reference**, an **effect class** (`ReadOnly` / `SideEffecting`), and a
-  `ToolExecutor`. Built-ins declare `memory.read` /
-  `memory/query` and `skill.load` / `skill/catalog`.
+  `ToolExecutor`. Built-ins declare `memory.read` / `memory/query` for `memory_search`,
+  `memory.write` / `memory/entries` for `memory_propose` and `memory_write`, and
+  `skill.load` / `skill/catalog` for `load_skill`.
 - Names are lowercase ASCII, digits, `_`, with at most one `namespace/tool` slash; invalid names
   and non-object schemas are rejected at registration.
 - Duplicate names fail registration; the registry keeps registration order because definition
@@ -24,8 +25,13 @@
 - The loop passes the declared action identity and resource in the tool-call authorization facts;
   the host builds the action from those facts instead of matching tool names. Tools without a
   declared identity fail closed.
-- Built-in `memory_search` and `load_skill` are registered through the same API as external
-  executors, so the loop has one dispatch path. `ToolContext` carries the target
+- Built-in `memory_search`, `memory_propose`, `memory_write`, and `load_skill` are registered
+  through the same API as external executors, so the loop has one dispatch path.
+  `memory_search` is read-only and returns active, valid entries with status, scope, confidence,
+  pinned, and validity fields. `memory_propose` and `memory_write` are side-effecting tools:
+  propose creates a pending candidate that must be confirmed in the Memory pane, while write
+  saves an active entry for explicit user remember requests. Both require a `memory.write` policy
+  rule and are recorded through the dispatch journal. See [local memory contract](memory-contract.md). `ToolContext` carries the target
   `ConversationScope`; when `HostConfig.workspace_root` is set, the desktop host registers
   `write_file` with action `workspace.write` and macOS `run_script` with action
   `workspace.script`. `write_file` accepts script extensions only under the workspace `scripts/`
@@ -109,6 +115,15 @@ outbound network access, and Full Access direct execution) and tells it to attem
 requests instead of assuming they are blocked. The mode statement is informational; the host
 still enforces every action.
 See [script execution](script-execution.md).
+
+## Runtime memory context
+
+When `AgentLoopConfig.memory_context_enabled` is true, `ContextManager` appends a tagged
+user-role `<runtime-context>` message containing the current UTC time and a bounded
+`<memory-profile>` summary of confirmed active profile/preference/constraint/relationship/fact
+entries. The desktop host enables this flag; the default stays off for deterministic headless
+callers. The block is untrusted reference data, never part of the system prompt, and excludes
+candidates and expired or superseded entries. See [local memory contract](memory-contract.md).
 
 ## Remaining #37 work
 

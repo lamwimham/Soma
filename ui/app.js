@@ -45,6 +45,8 @@ const TOOL_TITLE_KEYS = Object.freeze({
   list_scripts: 'ui.conversation.tool.list_scripts',
   ask_question: 'ui.conversation.tool.ask_question',
   memory_search: 'ui.conversation.tool.memory_search',
+  memory_propose: 'ui.conversation.tool.memory_propose',
+  memory_write: 'ui.conversation.tool.memory_write',
   load_skill: 'ui.conversation.tool.load_skill',
   workspace_read: 'ui.conversation.tool.workspace_read',
   workspace_list: 'ui.conversation.tool.workspace_list',
@@ -68,6 +70,7 @@ const state = {
     streamText: '',
     activeStreamId: null,
     memoryItems: [],
+    memoryCandidates: [],
     memoryQuery: '',
     memoryBusy: false,
     skills: [],
@@ -2971,6 +2974,8 @@ const state = {
       loadProjectOverview();
     } else if (section === 'memory') {
       renderMemoryList();
+      renderMemoryCandidates();
+      loadMemoryCandidates();
       const input = $('memorySearchInput');
       if (input) input.focus({ preventScroll: true });
     } else if (section === 'skills') {
@@ -3025,6 +3030,77 @@ const state = {
     }
   }
 
+  function memoryScopeLabel(item) {
+    if (!item || !item.scope_kind) return '—';
+    const kind = String(item.scope_kind);
+    return item.scope_id ? `${kind}: ${item.scope_id}` : kind;
+  }
+
+  function renderMemoryCandidates() {
+    const section = $('memoryCandidates');
+    const list = $('memoryCandidateList');
+    if (!section || !list) return;
+    list.replaceChildren();
+    const candidates = Array.isArray(state.memoryCandidates) ? state.memoryCandidates : [];
+    section.hidden = candidates.length === 0;
+    candidates.forEach((item) => list.append(memoryCandidateCard(item)));
+  }
+
+  function memoryCandidateCard(item) {
+    const article = create('article', 'memory-item memory-candidate');
+    const head = create('div', 'memory-item-head');
+    head.append(
+      create('span', 'memory-kind', item.kind || 'fact'),
+      create('span', 'memory-time', formatMemoryTime(item.updated_at)),
+    );
+    article.append(head, create('p', 'memory-content', item.content || ''));
+    const actions = create('div', 'memory-actions');
+    const confirm = create('button', 'memory-action memory-confirm', text('ui.memory.confirm'));
+    confirm.type = 'button';
+    const dismiss = create('button', 'memory-action', text('ui.memory.dismiss'));
+    dismiss.type = 'button';
+    const settle = async (command, statusKey) => {
+      confirm.disabled = true;
+      dismiss.disabled = true;
+      try {
+        await invoke(command, { memoryId: item.memory_id });
+        state.memoryCandidates = state.memoryCandidates.filter(
+          (entry) => entry.memory_id !== item.memory_id,
+        );
+        showMemoryError('');
+        showMemoryStatus(text(statusKey));
+        renderMemoryCandidates();
+        if (state.memoryQuery) {
+          const matches = await invoke('memory_search', {
+            query: state.memoryQuery,
+            limit: 20,
+          });
+          state.memoryItems = Array.isArray(matches) ? matches : [];
+          renderMemoryList();
+        }
+      } catch (error) {
+        confirm.disabled = false;
+        dismiss.disabled = false;
+        showMemoryError(memoryErrorText(error));
+      }
+    };
+    confirm.addEventListener('click', () => settle('memory_confirm', 'memory.confirmed'));
+    dismiss.addEventListener('click', () => settle('memory_dismiss', 'memory.dismissed'));
+    actions.append(confirm, dismiss);
+    article.append(actions);
+    return article;
+  }
+
+  async function loadMemoryCandidates() {
+    try {
+      const candidates = await invoke('memory_candidates', { limit: 20 });
+      state.memoryCandidates = Array.isArray(candidates) ? candidates : [];
+      renderMemoryCandidates();
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
+    }
+  }
+
   function renderMemoryList() {
     const list = $('memoryList');
     list.replaceChildren();
@@ -3038,11 +3114,19 @@ const state = {
 
   function memoryDetailElement(item) {
     const detail = create('div', 'memory-detail');
+    const confidence =
+      typeof item.confidence === 'number' ? `${Math.round(item.confidence * 100)}%` : '—';
     const rows = [
       [text('ui.memory.id'), item.memory_id || '—'],
+      [text('ui.memory.status'), item.status || 'active'],
       [text('ui.memory.source'), item.source_ref || '—'],
       [text('ui.memory.updated'), formatMemoryTime(item.updated_at)],
+      [text('ui.memory.confidence'), confidence],
     ];
+    if (item.valid_to) {
+      rows.push([text('ui.memory.valid_until'), formatMemoryTime(item.valid_to)]);
+    }
+    rows.push([text('ui.memory.scope'), memoryScopeLabel(item)]);
     rows.forEach(([label, value]) => {
       detail.append(
         create('span', 'memory-detail-label', label),

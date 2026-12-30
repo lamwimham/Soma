@@ -1783,9 +1783,35 @@ impl DesktopHost {
             .await?)
     }
 
-    pub async fn search_memory(&self, query: MemoryQuery) -> Result<Vec<MemoryMatch>, HostError> {
+    pub async fn search_memory(
+        &self,
+        mut query: MemoryQuery,
+    ) -> Result<Vec<MemoryMatch>, HostError> {
+        if query.as_of.is_none() {
+            query.as_of = Some(self.now()?);
+        }
         Ok(MemoryService::new(&self.store)
             .search(&self.config.agent_did, query)
+            .await?)
+    }
+
+    pub async fn list_memory_candidates(&self, limit: usize) -> Result<Vec<MemoryItem>, HostError> {
+        Ok(MemoryService::new(&self.store)
+            .list_candidates(&self.config.agent_did, limit)
+            .await?)
+    }
+
+    pub async fn confirm_memory(&self, memory_id: MemoryId) -> Result<MemoryItem, HostError> {
+        let now = self.now()?;
+        Ok(MemoryService::new(&self.store)
+            .confirm(&self.config.agent_did, memory_id, now)
+            .await?)
+    }
+
+    pub async fn dismiss_memory(&self, memory_id: MemoryId) -> Result<MemoryItem, HostError> {
+        let now = self.now()?;
+        Ok(MemoryService::new(&self.store)
+            .dismiss(&self.config.agent_did, memory_id, now)
             .await?)
     }
 

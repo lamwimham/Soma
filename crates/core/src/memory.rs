@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::identity::AgentDid;
 
 pub const MAX_MEMORY_QUERY_LIMIT: usize = 100;
+pub const DEFAULT_MEMORY_CONFIDENCE: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -36,12 +37,46 @@ impl From<MemoryId> for Uuid {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
     Fact,
     Preference,
     Knowledge,
+    Profile,
+    Constraint,
+    Relationship,
+    PastTripInsight,
+    Note,
+}
+
+impl MemoryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fact => "fact",
+            Self::Preference => "preference",
+            Self::Knowledge => "knowledge",
+            Self::Profile => "profile",
+            Self::Constraint => "constraint",
+            Self::Relationship => "relationship",
+            Self::PastTripInsight => "past_trip_insight",
+            Self::Note => "note",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "fact" => Self::Fact,
+            "preference" => Self::Preference,
+            "knowledge" => Self::Knowledge,
+            "profile" => Self::Profile,
+            "constraint" => Self::Constraint,
+            "relationship" => Self::Relationship,
+            "past_trip_insight" => Self::PastTripInsight,
+            "note" => Self::Note,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +85,52 @@ pub enum MemoryProvenance {
     UserAuthored,
     AgentConfirmed,
     Imported,
+    AgentInferred,
+    ToolObserved,
+}
+
+/// 记忆作用域：全局记忆跨会话生效；其余作用域必须携带非空 scope_id 以隔离边界。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryScopeKind {
+    #[default]
+    Global,
+    Project,
+    Trip,
+    Session,
+}
+
+impl MemoryScopeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project => "project",
+            Self::Trip => "trip",
+            Self::Session => "session",
+        }
+    }
+}
+
+/// 默认只检索 active；candidate 在用户确认前不会进入模型上下文或普通检索。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryStatus {
+    Candidate,
+    #[default]
+    Active,
+    Superseded,
+    Archived,
+}
+
+impl MemoryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Candidate => "candidate",
+            Self::Active => "active",
+            Self::Superseded => "superseded",
+            Self::Archived => "archived",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +143,31 @@ pub struct MemoryItem {
     pub source_ref: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    // 旧记录没有以下字段，serde 默认值保证 v6/v7/v8 数据读取后保持 active/global/高置信度。
+    #[serde(default)]
+    pub scope_kind: MemoryScopeKind,
+    #[serde(default)]
+    pub scope_id: Option<String>,
+    #[serde(default)]
+    pub status: MemoryStatus,
+    #[serde(default = "default_confidence")]
+    pub confidence: f64,
+    #[serde(default)]
+    pub valid_from: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub valid_to: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub supersedes_id: Option<MemoryId>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub origin_device_id: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
+}
+
+fn default_confidence() -> f64 {
+    DEFAULT_MEMORY_CONFIDENCE
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -70,6 +176,16 @@ pub enum MemoryItemError {
     EmptyContent,
     #[error("memory source reference cannot be empty")]
     EmptySourceRef,
+    #[error("memory scope requires a matching scope id")]
+    InvalidScope,
+    #[error("memory confidence must be between 0 and 1")]
+    InvalidConfidence,
+    #[error("memory validity window is invalid")]
+    InvalidValidity,
+    #[error("memory item cannot supersede itself")]
+    SelfSupersession,
+    #[error("memory origin device cannot be empty")]
+    EmptyOriginDevice,
 }
 
 impl MemoryItem {
@@ -90,6 +206,16 @@ impl MemoryItem {
             source_ref,
             created_at: now,
             updated_at: now,
+            scope_kind: MemoryScopeKind::Global,
+            scope_id: None,
+            status: MemoryStatus::Active,
+            confidence: DEFAULT_MEMORY_CONFIDENCE,
+            valid_from: None,
+            valid_to: None,
+            supersedes_id: None,
+            pinned: false,
+            origin_device_id: None,
+            revision: 0,
         };
         item.validate()?;
         Ok(item)
@@ -106,7 +232,36 @@ impl MemoryItem {
         {
             return Err(MemoryItemError::EmptySourceRef);
         }
+        match (&self.scope_kind, &self.scope_id) {
+            (MemoryScopeKind::Global, Some(_)) => return Err(MemoryItemError::InvalidScope),
+            (MemoryScopeKind::Global, None) => {}
+            (_, Some(id)) if !id.trim().is_empty() => {}
+            (_, _) => return Err(MemoryItemError::InvalidScope),
+        }
+        if !self.confidence.is_finite() || !(0.0..=1.0).contains(&self.confidence) {
+            return Err(MemoryItemError::InvalidConfidence);
+        }
+        if let (Some(from), Some(to)) = (self.valid_from, self.valid_to) {
+            if from >= to {
+                return Err(MemoryItemError::InvalidValidity);
+            }
+        }
+        if self.supersedes_id == Some(self.memory_id) {
+            return Err(MemoryItemError::SelfSupersession);
+        }
+        if self
+            .origin_device_id
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(MemoryItemError::EmptyOriginDevice);
+        }
         Ok(())
+    }
+
+    /// 在检索时判断有效窗口；没有 valid_to 视为长期有效。
+    pub fn is_valid_at(&self, now: DateTime<Utc>) -> bool {
+        self.valid_from.is_none_or(|from| from <= now) && self.valid_to.is_none_or(|to| now < to)
     }
 }
 
@@ -114,6 +269,8 @@ impl MemoryItem {
 pub struct MemoryQuery {
     pub text: String,
     pub limit: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -126,9 +283,18 @@ pub enum MemoryQueryError {
 
 impl MemoryQuery {
     pub fn new(text: String, limit: usize) -> Result<Self, MemoryQueryError> {
-        let query = Self { text, limit };
+        let query = Self {
+            text,
+            limit,
+            as_of: None,
+        };
         query.validate()?;
         Ok(query)
+    }
+
+    pub fn at(mut self, now: DateTime<Utc>) -> Self {
+        self.as_of = Some(now);
+        self
     }
 
     pub fn validate(&self) -> Result<(), MemoryQueryError> {
@@ -174,6 +340,13 @@ pub trait MemoryStore: Send + Sync {
         agent_did: &AgentDid,
         query: &MemoryQuery,
     ) -> Result<Vec<MemoryMatch>, MemoryStoreError>;
+    /// 按状态列出当前 Agent 的记忆，用于候选确认与画像注入；limit 上限同查询上限。
+    async fn list(
+        &self,
+        agent_did: &AgentDid,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError>;
     async fn delete(
         &self,
         agent_did: &AgentDid,
