@@ -135,7 +135,11 @@ user-role `<runtime-context>` message containing the current UTC time and a boun
 `<memory-profile>` summary of confirmed active profile/preference/constraint/relationship/fact
 entries. The desktop host enables this flag; the default stays off for deterministic headless
 callers. The block is untrusted reference data, never part of the system prompt, and excludes
-candidates and expired or superseded entries. See [local memory contract](memory-contract.md).
+candidates and expired or superseded entries. Under the same flag the loop also registers the
+built-in `memory-context` hook, which appends query-relevant `MemoryStore::search` hits as a
+separate `<hook-context source="memory">` user message (bounded, fail-open, placed after
+`<runtime-context>`). See [local memory contract](memory-contract.md) and
+[hook system](hook-system.md).
 
 ## Remaining #37 work
 

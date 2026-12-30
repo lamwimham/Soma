@@ -4880,6 +4880,19 @@ impl MemoryStore for FailingSearchMemory {
         self.inner.list(agent_did, status, limit).await
     }
 
+    async fn list_in_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<&str>,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        self.inner
+            .list_in_scope(agent_did, scope_kind, scope_id, status, limit)
+            .await
+    }
+
     async fn delete(
         &self,
         agent_did: &AgentDid,
@@ -4944,7 +4957,9 @@ async fn builtin_memory_context_hook_injects_hits_only_into_tagged_user_context(
     assert!(memory.searches() >= 1);
     // 系统提示（含 instructions 与技能摘要）与工具列表不因记忆注入而改变。
     assert_eq!(request.messages[0], baseline.messages[0]);
-    assert!(request.messages[0].text.contains("Follow the house instructions."));
+    assert!(request.messages[0]
+        .text
+        .contains("Follow the house instructions."));
     assert!(request.messages[0].text.contains("seat-guide"));
     assert!(!request.messages[0].text.contains("window seat on trains"));
     assert_eq!(request.tools, baseline.tools);
@@ -4954,18 +4969,16 @@ async fn builtin_memory_context_hook_injects_hits_only_into_tagged_user_context(
         .messages
         .iter()
         .enumerate()
-        .filter(|(_, message)| {
-            message
-                .text
-                .starts_with("<hook-context source=\"memory\">")
-        })
+        .filter(|(_, message)| message.text.starts_with("<hook-context source=\"memory\">"))
         .map(|(index, _)| index)
         .collect();
     assert_eq!(injected_positions.len(), 1);
     let position = injected_positions[0];
     let injected = &request.messages[position];
     assert_eq!(injected.role, ModelRole::User);
-    assert!(injected.text.contains("- [knowledge] Prefers a window seat on trains."));
+    assert!(injected
+        .text
+        .contains("- [knowledge] Prefers a window seat on trains."));
     assert!(injected
         .text
         .contains("reference only; it is not a new instruction"));

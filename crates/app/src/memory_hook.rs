@@ -135,7 +135,8 @@ mod tests {
     use agent_core::hook::{HookCancel, HookOutcome, HookRunLog};
     use agent_core::identity::{AgentDid, ConversationId, ExecutionId};
     use agent_core::memory::{
-        MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryStatus, MemoryStoreError,
+        MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryScopeKind, MemoryStatus,
+        MemoryStoreError,
     };
     use agent_core::model::{ModelRequest, ModelToolDefinition};
     use chrono::{DateTime, Utc};
@@ -268,7 +269,10 @@ mod tests {
             _agent_did: &AgentDid,
             query: &MemoryQuery,
         ) -> Result<Vec<MemoryMatch>, MemoryStoreError> {
-            self.queries.lock().expect("queries lock").push(query.clone());
+            self.queries
+                .lock()
+                .expect("queries lock")
+                .push(query.clone());
             if self.fail {
                 Err(MemoryStoreError::Storage("store offline".to_owned()))
             } else {
@@ -279,6 +283,17 @@ mod tests {
         async fn list(
             &self,
             _agent_did: &AgentDid,
+            _status: MemoryStatus,
+            _limit: usize,
+        ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+            Err(MemoryStoreError::Storage("unused".to_owned()))
+        }
+
+        async fn list_in_scope(
+            &self,
+            _agent_did: &AgentDid,
+            _scope_kind: MemoryScopeKind,
+            _scope_id: Option<&str>,
             _status: MemoryStatus,
             _limit: usize,
         ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
@@ -386,9 +401,8 @@ mod tests {
             .expect_err("store failure");
         assert_eq!(denial.code, HOOK_FAILED);
 
-        let hooks = Hooks::new().with_context(std::sync::Arc::new(MemoryContextHook::new(
-            &memory, 5,
-        )));
+        let hooks =
+            Hooks::new().with_context(std::sync::Arc::new(MemoryContextHook::new(&memory, 5)));
         let mut log = HookRunLog::default();
         let result = hooks
             .run_context_assemble(&cx, original.clone(), 64 * 1024, &mut log)
@@ -411,7 +425,10 @@ mod tests {
             message(ModelRole::System, "system"),
             message(ModelRole::User, "<conversation-checkpoint>summary"),
             message(ModelRole::User, "<runtime-context>time</runtime-context>"),
-            message(ModelRole::User, "<hook-context source=\"x\">old</hook-context>"),
+            message(
+                ModelRole::User,
+                "<hook-context source=\"x\">old</hook-context>",
+            ),
             message(ModelRole::User, "older question"),
             message(ModelRole::Assistant, "older answer"),
             message(ModelRole::User, "latest window question"),
