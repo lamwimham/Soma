@@ -2824,6 +2824,20 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .unwrap_or_default();
                 translator.translate("tool.file_written", &[("path", path)])
             }
+            "workspace_list" => {
+                let count = value
+                    .get("entries")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.workspace_listed", &[("count", &count.to_string())])
+            }
+            "workspace_read" => {
+                let path = value
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                translator.translate("tool.file_read", &[("path", path)])
+            }
             "ask_question" => translator.translate("tool.question_asked", &[]),
             _ => translator.translate("tool.result", &[]),
         },
@@ -3037,6 +3051,27 @@ mod tests {
                 &result(serde_json::json!({"path": "notes/todo.txt", "bytes": 5}))
             ),
             "File written: notes/todo.txt"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "workspace_list",
+                &result(serde_json::json!({
+                    "path": "",
+                    "depth": 1,
+                    "entries": [{"name": "notes"}, {"name": "root.txt"}],
+                    "truncated": false
+                }))
+            ),
+            "2 workspace entries"
+        );
+        assert_eq!(
+            tool_summary(
+                &translator,
+                "workspace_read",
+                &result(serde_json::json!({"path": "notes/todo.txt", "content": "hi"}))
+            ),
+            "Read notes/todo.txt"
         );
     }
 

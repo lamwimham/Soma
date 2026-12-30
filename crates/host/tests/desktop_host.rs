@@ -53,11 +53,13 @@ use uuid::Uuid;
 
 const POLICY: &str = r#"{
   "schema_version": 1,
-  "revision": 7,
+  "revision": 8,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.list", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.read", "max_data_scope": "agent_private"},
     {"action_id": "question.ask", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
@@ -231,6 +233,22 @@ fn write_file(call_id: &str, path: &str, content: &str) -> ModelToolCall {
         call_id: call_id.to_owned(),
         name: "write_file".to_owned(),
         arguments: json!({"path": path, "content": content}),
+    }
+}
+
+fn workspace_list(call_id: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "workspace_list".to_owned(),
+        arguments,
+    }
+}
+
+fn workspace_read(call_id: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "workspace_read".to_owned(),
+        arguments,
     }
 }
 
@@ -2023,6 +2041,345 @@ async fn write_file_rejects_a_path_outside_the_workspace() {
         }
     );
     assert!(!directory.path().join("escape.txt").exists());
+}
+
+#[tokio::test]
+async fn workspace_read_tools_list_and_read_in_read_only_mode_without_approval() {
+    let directory = TempDirectory::new("workspace-read-tools");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("notes")).unwrap();
+    std::fs::write(workspace.join("notes/todo.txt"), "first\nsecond\nthird\n").unwrap();
+    std::fs::write(workspace.join("root.txt"), "root").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::ReadOnly);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(workspace_list(
+            "call_list",
+            json!({"depth": 2}),
+        ))),
+        Ok(tool_response(workspace_read(
+            "call_read",
+            json!({"path": "notes/todo.txt", "offset": 2, "limit": 1}),
+        ))),
+        Ok(text_response("Found the notes.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Check the notes.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Found the notes."));
+
+    // 只读工具作为模型可见声明按注册顺序暴露，且不含具体参数说明泄露到 system prompt。
+    let captured = requests.requests();
+    let names = captured[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"workspace_list"));
+    assert!(names.contains(&"workspace_read"));
+    let system = &captured[0].messages[0];
+    assert_eq!(system.role, ModelRole::System);
+    assert!(!system.text.contains("workspace_read"));
+
+    let list = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_list")
+        .expect("workspace_list record");
+    assert_eq!(
+        list.outcome,
+        ToolOutcome::Result {
+            value: json!({
+                "path": "",
+                "depth": 2,
+                "entries": [
+                    {"name": "notes", "path": "notes", "type": "dir", "bytes": null},
+                    {"name": "todo.txt", "path": "notes/todo.txt", "type": "file", "bytes": 19},
+                    {"name": "root.txt", "path": "root.txt", "type": "file", "bytes": 4}
+                ],
+                "truncated": false
+            })
+        }
+    );
+    let read = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_read")
+        .expect("workspace_read record");
+    assert_eq!(
+        read.outcome,
+        ToolOutcome::Result {
+            value: json!({
+                "path": "notes/todo.txt",
+                "bytes": 19,
+                "offset": 2,
+                "lines": 1,
+                "total_lines": 3,
+                "truncated": true,
+                "next_offset": 3,
+                "content": "second"
+            })
+        }
+    );
+
+    // L1 直通：只记录策略决定，不签发审批、grant 或凭据授权。
+    drop(host);
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent, 60).unwrap(),
+    )
+    .unwrap();
+    for action in ["workspace.list", "workspace.read"] {
+        let kinds = records
+            .iter()
+            .filter(|record| {
+                record
+                    .event
+                    .correlation
+                    .action_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == action)
+            })
+            .map(|record| record.event.body.kind())
+            .collect::<Vec<_>>();
+        assert!(
+            kinds.contains(&"policy_decision"),
+            "missing policy decision for {action}"
+        );
+        for forbidden in ["approval_outcome", "grant_issued", "grant_used"] {
+            assert!(
+                !kinds.contains(&forbidden),
+                "{action} must stay L1 without {forbidden}: {kinds:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn workspace_read_tools_reject_escaping_paths_and_report_file_errors() {
+    let directory = TempDirectory::new("workspace-read-reject");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(workspace.join("notes.txt"), "first\nsecond\nthird\n").unwrap();
+    std::fs::write(workspace.join("binary.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret-token").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(workspace_read(
+            "call_escape",
+            json!({"path": "../outside/secret.txt"}),
+        ))),
+        Ok(tool_response(workspace_read(
+            "call_missing",
+            json!({"path": "missing.txt"}),
+        ))),
+        Ok(text_response("Rejected.")),
+        Ok(tool_response(workspace_read(
+            "call_binary",
+            json!({"path": "binary.bin"}),
+        ))),
+        Ok(tool_response(workspace_list(
+            "call_list_missing",
+            json!({"path": "missing"}),
+        ))),
+        Ok(text_response("Checked.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let rejected = run_turn(&host, TurnInput::UserMessage("Read bad paths.".to_owned()))
+        .await
+        .unwrap();
+    let checked = run_turn(&host, TurnInput::UserMessage("Read more.".to_owned()))
+        .await
+        .unwrap();
+    assert!(!format!("{:?}", rejected.tool_calls).contains("outside-secret-token"));
+    assert!(!format!("{:?}", checked.tool_calls).contains("outside-secret-token"));
+    for (calls, call_id, code) in [
+        (&rejected.tool_calls, "call_escape", "invalid_arguments"),
+        (&rejected.tool_calls, "call_missing", "file_not_found"),
+        (&checked.tool_calls, "call_binary", "file_not_text"),
+        (
+            &checked.tool_calls,
+            "call_list_missing",
+            "invalid_arguments",
+        ),
+    ] {
+        let record = calls
+            .iter()
+            .find(|record| record.call_id == call_id)
+            .unwrap_or_else(|| panic!("missing record {call_id}"));
+        assert_eq!(
+            record.outcome,
+            ToolOutcome::Error {
+                code: code.to_owned()
+            },
+            "{call_id}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),
+        "first\nsecond\nthird\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_read_tools_reject_symlink_escapes() {
+    let directory = TempDirectory::new("workspace-read-symlink");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret-token").unwrap();
+    std::os::unix::fs::symlink(
+        outside.join("secret.txt"),
+        workspace.join("secret-link.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside, workspace.join("outside-dir")).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(workspace_read(
+            "call_link",
+            json!({"path": "secret-link.txt"}),
+        ))),
+        Ok(tool_response(workspace_read(
+            "call_link_dir",
+            json!({"path": "outside-dir/secret.txt"}),
+        ))),
+        Ok(tool_response(workspace_list(
+            "call_list",
+            json!({"path": "outside-dir"}),
+        ))),
+        Ok(text_response("Rejected.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Follow links.".to_owned()))
+        .await
+        .unwrap();
+    assert!(!format!("{:?}", outcome.tool_calls).contains("outside-secret-token"));
+    for call_id in ["call_link", "call_link_dir", "call_list"] {
+        let record = outcome
+            .tool_calls
+            .iter()
+            .find(|record| record.call_id == call_id)
+            .unwrap_or_else(|| panic!("missing record {call_id}"));
+        assert_eq!(
+            record.outcome,
+            ToolOutcome::Error {
+                code: "invalid_arguments".to_owned()
+            },
+            "{call_id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn workspace_read_tools_resolve_each_sessions_project_root() {
+    let directory = TempDirectory::new("workspace-read-projects");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(project_a.join("only-a.txt"), "alpha notes\n").unwrap();
+    std::fs::write(project_b.join("only-b.txt"), "beta notes\n").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(workspace_read(
+            "call_a",
+            json!({"path": "only-a.txt"}),
+        ))),
+        Ok(text_response("A complete.")),
+        Ok(tool_response(workspace_list("call_b", json!({})))),
+        Ok(text_response("B complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_a = scope_with(201);
+    let scope_b = scope_with(202);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    host.assign_session(&scope_b, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    let outcome_a = run_turn_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("Read A.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let read_a = outcome_a
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_a")
+        .expect("read record");
+    assert_eq!(
+        read_a.outcome,
+        ToolOutcome::Result {
+            value: json!({
+                "path": "only-a.txt",
+                "bytes": 12,
+                "offset": 1,
+                "lines": 1,
+                "total_lines": 1,
+                "truncated": false,
+                "content": "alpha notes"
+            })
+        }
+    );
+
+    let outcome_b = run_turn_for(
+        &host,
+        &scope_b,
+        TurnInput::UserMessage("List B.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let list_b = outcome_b
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_b")
+        .expect("list record");
+    assert_eq!(
+        list_b.outcome,
+        ToolOutcome::Result {
+            value: json!({
+                "path": "",
+                "depth": 1,
+                "entries": [
+                    {"name": "only-b.txt", "path": "only-b.txt", "type": "file", "bytes": 11}
+                ],
+                "truncated": false
+            })
+        }
+    );
 }
 
 #[cfg(target_os = "macos")]

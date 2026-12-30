@@ -302,6 +302,8 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("tool.memory_matches", "{count} memory matches"),
     ("tool.skill_loaded", "Skill loaded: {id}"),
     ("tool.file_written", "File written: {path}"),
+    ("tool.workspace_listed", "{count} workspace entries"),
+    ("tool.file_read", "Read {path}"),
     ("tool.result", "Tool completed."),
     ("tool.error", "Tool failed: {code}"),
     ("tool.duplicate_call", "Duplicate request skipped."),

@@ -121,7 +121,8 @@ impl ActionClass {
     fn for_id(action_id: &ActionId) -> Option<Self> {
         Some(match action_id.as_str() {
             "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
-            | "memory.write" | "skill.load" | "workspace.write" | "question.ask" => Self::Local,
+            | "memory.write" | "skill.load" | "workspace.write" | "workspace.list"
+            | "workspace.read" | "question.ask" => Self::Local,
             "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
                 Self::Script
             }
