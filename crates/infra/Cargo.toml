@@ -28,6 +28,9 @@ uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [features]
 default = []
 # 可选的 Wasm 运行时（wasmtime）。桌面端不启用，由需要的宿主显式打开，
