@@ -111,6 +111,15 @@ pub trait Observer<T>: Send + Sync {
 - Failure policy is fixed per point: `Err` is a denial at `UserPromptSubmit`, `PreModelCall`, and
   `PreToolUse`; at `ContextAssemble` an `Err` is treated as "this injection failed", the previous
   value is kept, and the run is recorded as failed. No per-hook override.
+- Fail-closed denials are typed, not internal errors. `UserPromptSubmit` runs once after
+  admission (`Started` only, never on replay) with `PromptSubmit`; `PreModelCall` runs after
+  `authorize_model_request` and before every `provider.generate`, including compaction calls.
+  Either denial commits `ExecutionStop::Failed` and returns
+  `AgentLoopError::HookDenied { point, code, message }`; the desktop command layer maps it to the
+  hook's stable code with the `error.hook_denied` message key and never shows `message` as UI
+  copy. A `PreToolUse` denial instead becomes a tool error result and the turn continues.
+- `PostModelCall` observers receive `ModelCallEvent` with the accepted response's `usage` and
+  `stop_reason`; observer failures are recorded and never alter the reply.
 - Hooks receive a `HookContext` (scope, execution id, now, cancellation) and nothing else. There
   is no handle to `AgentLoop` internals or mutable loop state.
 

@@ -10,7 +10,9 @@ use agent_app::agent::{
 use agent_app::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
-use agent_app::hooks::{Hooks, ToolResultEvent, ToolUseEvent};
+use agent_app::hooks::{
+    Hooks, ModelCallEvent, ModelPurpose, PromptSubmit, ToolResultEvent, ToolUseEvent,
+};
 use agent_app::security::prepare_action;
 use agent_app::skill::{LoadedSkill, SkillCatalog, SkillLoadError, SkillRoot, SkillSource};
 use agent_app::{Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry};
@@ -29,7 +31,7 @@ use agent_core::memory::{
 };
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
-    ModelStopReason, ModelStreamObserver, ModelToolCall, ModelToolDefinition,
+    ModelStopReason, ModelStreamObserver, ModelToolCall, ModelToolDefinition, ModelUsage,
 };
 use agent_core::security::policy::{LocalPolicy, SubjectTrust};
 use agent_core::security::{
@@ -3919,4 +3921,355 @@ async fn empty_hook_registry_records_no_runs_and_keeps_tool_results() {
     assert_eq!(outcome.execution.state, ExecutionState::Completed);
     assert_eq!(memory.searches(), 1);
     assert!(outcome.hook_runs.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Hooks — UserPromptSubmit / PreModelCall / PostModelCall
+// ---------------------------------------------------------------------------
+
+struct DenyPromptHook {
+    name: &'static str,
+    code: &'static str,
+    seen: Arc<Mutex<Vec<PromptSubmit>>>,
+}
+
+#[async_trait]
+impl Interceptor<PromptSubmit> for DenyPromptHook {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn intercept(
+        &self,
+        _cx: &HookContext<'_>,
+        input: PromptSubmit,
+    ) -> Result<PromptSubmit, HookDenial> {
+        self.seen.lock().unwrap().push(input);
+        Err(HookDenial::new(self.code, "prompt blocked by test hook"))
+    }
+}
+
+struct DenyModelHook {
+    name: &'static str,
+    code: &'static str,
+    compaction_only: bool,
+    seen: Arc<Mutex<Vec<ModelCallEvent>>>,
+}
+
+#[async_trait]
+impl Interceptor<ModelCallEvent> for DenyModelHook {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn intercept(
+        &self,
+        _cx: &HookContext<'_>,
+        input: ModelCallEvent,
+    ) -> Result<ModelCallEvent, HookDenial> {
+        self.seen.lock().unwrap().push(input.clone());
+        if self.compaction_only && input.purpose != ModelPurpose::Compaction {
+            return Ok(input);
+        }
+        Err(HookDenial::new(
+            self.code,
+            "model call blocked by test hook",
+        ))
+    }
+}
+
+struct CaptureModelObserver {
+    name: &'static str,
+    fail: bool,
+    seen: Arc<Mutex<Vec<ModelCallEvent>>>,
+}
+
+#[async_trait]
+impl Observer<ModelCallEvent> for CaptureModelObserver {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn source(&self) -> HookSource {
+        HookSource::Builtin
+    }
+
+    async fn observe(
+        &self,
+        _cx: &HookContext<'_>,
+        event: &ModelCallEvent,
+    ) -> Result<(), HookError> {
+        self.seen.lock().unwrap().push(event.clone());
+        if self.fail {
+            Err(HookError::new("hook_failed", "observer failure"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn user_prompt_submit_hook_denies_before_any_model_request() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![text_response("unused")]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new().with_pre_prompt(Arc::new(DenyPromptHook {
+        name: "prompt-guard",
+        code: "hook_denied",
+        seen: Arc::clone(&seen),
+    }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_hooks(hooks);
+    let scope = new_scope();
+    let error = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Hello hooks".into()),
+        "",
+    )
+    .await
+    .expect_err("prompt hook denies");
+
+    match error {
+        AgentLoopError::HookDenied { point, code, .. } => {
+            assert_eq!(point, HookPoint::UserPromptSubmit);
+            assert_eq!(code, "hook_denied");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(provider.calls(), 0);
+    assert_eq!(authorizer.model_calls(), 0);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].prompt.as_deref(), Some("Hello hooks"));
+    assert!(seen[0].input_message_id > 0);
+    let execution = store.latest_execution(&scope).await.unwrap();
+    assert_eq!(
+        execution.state,
+        ExecutionState::Stopped(ExecutionStop::Failed)
+    );
+}
+
+#[tokio::test]
+async fn pre_model_call_hook_denies_without_calling_provider() {
+    let db = Database::new();
+    let store = db.open();
+    let provider = ScriptedProvider::new(vec![text_response("unused")]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new().with_pre_model(Arc::new(DenyModelHook {
+        name: "model-guard",
+        code: "hook_denied",
+        compaction_only: false,
+        seen: Arc::clone(&seen),
+    }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_hooks(hooks);
+    let scope = new_scope();
+    let error = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Model call".into()),
+        "",
+    )
+    .await
+    .expect_err("model hook denies");
+
+    match error {
+        AgentLoopError::HookDenied { point, code, .. } => {
+            assert_eq!(point, HookPoint::PreModelCall);
+            assert_eq!(code, "hook_denied");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(
+        provider.calls(),
+        0,
+        "denied model call never reaches provider"
+    );
+    assert_eq!(
+        authorizer.model_calls(),
+        1,
+        "authorization precedes the hook"
+    );
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].purpose, ModelPurpose::Turn);
+    assert_eq!(seen[0].round, 1);
+    assert!(seen[0].usage.is_none());
+    assert!(seen[0].stop_reason.is_none());
+    let execution = store.latest_execution(&scope).await.unwrap();
+    assert_eq!(
+        execution.state,
+        ExecutionState::Stopped(ExecutionStop::Failed)
+    );
+}
+
+#[tokio::test]
+async fn pre_model_call_hook_denial_on_compaction_fails_the_turn() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let first_question = format!("FIRST-UNIQUE {}", "alpha ".repeat(400));
+    let second_question = format!("SECOND-UNIQUE {}", "beta ".repeat(400));
+    let third_question = format!("THIRD-UNIQUE {}", "gamma ".repeat(400));
+    let provider = scripted_provider(vec![
+        Ok(text_response(&format!(
+            "first answer {}",
+            "x".repeat(2_400)
+        ))),
+        Ok(text_response(&format!(
+            "second answer {}",
+            "y".repeat(2_400)
+        ))),
+        Ok(text_response("third answer should never be requested")),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new().with_pre_model(Arc::new(DenyModelHook {
+        name: "compaction-guard",
+        code: "hook_denied",
+        compaction_only: true,
+        seen: Arc::clone(&seen),
+    }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        compaction_config(),
+    )
+    .with_hooks(hooks);
+
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(first_question),
+        "",
+    )
+    .await
+    .unwrap();
+    run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(second_question),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider.calls(), 2);
+    let error = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage(third_question),
+        "",
+    )
+    .await
+    .expect_err("compaction model call denied");
+
+    match error {
+        AgentLoopError::HookDenied { point, code, .. } => {
+            assert_eq!(point, HookPoint::PreModelCall);
+            assert_eq!(code, "hook_denied");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert_eq!(
+        provider.calls(),
+        2,
+        "denied compaction call never reaches provider"
+    );
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event.purpose == ModelPurpose::Compaction));
+    let execution = store.latest_execution(&scope).await.unwrap();
+    assert_eq!(
+        execution.state,
+        ExecutionState::Stopped(ExecutionStop::Failed)
+    );
+}
+
+#[tokio::test]
+async fn post_model_call_observer_records_usage_and_failure_does_not_change_reply() {
+    let db = Database::new();
+    let store = db.open();
+    let mut response = text_response("Final answer.");
+    response.usage = Some(ModelUsage {
+        prompt_tokens: 11,
+        completion_tokens: 7,
+    });
+    let provider = ScriptedProvider::new(vec![response]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hooks = Hooks::new().with_post_model(Arc::new(CaptureModelObserver {
+        name: "meter",
+        fail: true,
+        seen: Arc::clone(&seen),
+    }));
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    )
+    .with_hooks(hooks);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("Reply please".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Final answer."));
+    assert_eq!(outcome.execution.state, ExecutionState::Completed);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].purpose, ModelPurpose::Turn);
+    assert_eq!(seen[0].round, 1);
+    assert_eq!(
+        seen[0].usage,
+        Some(ModelUsage {
+            prompt_tokens: 11,
+            completion_tokens: 7
+        })
+    );
+    assert_eq!(seen[0].stop_reason, Some(ModelStopReason::EndTurn));
+    assert_eq!(outcome.hook_runs.len(), 1);
+    let run = &outcome.hook_runs[0];
+    assert_eq!(run.point, HookPoint::PostModelCall);
+    assert_eq!(run.name, "meter");
+    assert_eq!(run.outcome, HookOutcome::Failed);
+    assert_eq!(run.decision_code.as_deref(), Some("hook_failed"));
 }
