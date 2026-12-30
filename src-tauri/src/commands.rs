@@ -2876,10 +2876,7 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .unwrap_or_default();
                 translator.translate("tool.file_read", &[("path", path)])
             }
-            "run_script" => match value
-                .get("exit_code")
-                .and_then(serde_json::Value::as_i64)
-            {
+            "run_script" => match value.get("exit_code").and_then(serde_json::Value::as_i64) {
                 Some(0) => translator.translate("tool.script_completed", &[]),
                 Some(code) => {
                     translator.translate("tool.script_exited", &[("code", &code.to_string())])
@@ -2898,7 +2895,10 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
                     .get("matches")
                     .and_then(serde_json::Value::as_array)
                     .map_or(0, Vec::len);
-                translator.translate("tool.workspace_grep_matches", &[("count", &count.to_string())])
+                translator.translate(
+                    "tool.workspace_grep_matches",
+                    &[("count", &count.to_string())],
+                )
             }
             "list_scripts" => {
                 let count = value
@@ -3174,7 +3174,6 @@ mod tests {
                 &result(serde_json::json!({"scripts": [{"path": "a.py"}, {"path": "b.sh"}]}))
             ),
             "2 scripts found"
-
         );
     }
 
@@ -3233,10 +3232,7 @@ mod tests {
             "ok"
         );
         assert_eq!(
-            tool_state(
-                "memory_search",
-                &result(serde_json::json!({"matches": []}))
-            ),
+            tool_state("memory_search", &result(serde_json::json!({"matches": []}))),
             "ok"
         );
         assert_eq!(

@@ -2,6 +2,34 @@
 
 All notable changes are recorded here. Tags follow [versioning](docs/versioning.md).
 
+## v0.4.3 - 2026-12-30
+
+### Added
+
+- Read-only workspace tools: `workspace_list`, `workspace_read`, `workspace_glob`, and
+  `workspace_grep` (L1 policy actions `workspace.list`, `workspace.read`, `workspace.glob`,
+  `workspace.grep`) work in every permission mode with bounded, truncated results and
+  untrusted-data guidance in the tool-use policy (#261/#263/#264/#267).
+- `list_scripts` (`workspace.list_scripts`) discovers runnable workspace scripts under
+  `scripts/` in every permission mode (#270).
+
+### Fixed
+
+- `run_script` results with a non-zero or missing exit code render as failed tool rows with
+  catalogued summaries (`tool.script_completed`, `tool.script_exited`,
+  `tool.script_terminated`), while structured results sent to the model stay unchanged
+  (#262/#265).
+
+### Changed
+
+- Every tool-enabled model request states the active permission mode in the system prompt, and
+  the `run_script` description points to that mode and notes that Workspace Write and Full
+  Access allow outbound network access, so the model attempts real requests instead of
+  assuming they are blocked (#269).
+- `write_file` and `run_script` accept script files only under the workspace `scripts/`
+  directory and reject other script paths with `script_outside_scripts_dir` (#270).
+- Hook system design and implementation plan documents added (#270).
+
 ## v0.4.2 - 2026-12-30
 
 ### Fixed
