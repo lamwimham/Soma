@@ -19,7 +19,7 @@ use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelResponse, ModelStreamObserver,
     ModelToolCall,
 };
-use agent_core::security::DataScope;
+use agent_core::security::{DataScope, PermissionModeHandle};
 use agent_core::skill::SkillMetadata;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -61,6 +61,8 @@ pub struct AgentLoopConfig {
     pub compaction_keep_tail_percent: u8,
     pub max_summary_bytes: usize,
     pub max_compactions_per_turn: u32,
+    /// 当前桌面权限模式；每轮组装模型上下文时读取实时值并写入系统提示。
+    pub permission_mode: PermissionModeHandle,
 }
 
 impl Default for AgentLoopConfig {
@@ -85,6 +87,7 @@ impl Default for AgentLoopConfig {
             compaction_keep_tail_percent: 15,
             max_summary_bytes: 16 * 1024,
             max_compactions_per_turn: 2,
+            permission_mode: PermissionModeHandle::default(),
         }
     }
 }
@@ -888,6 +891,7 @@ impl<'a> AgentLoop<'a> {
             &self.tools,
             self.context_config(),
             facts.instructions,
+            self.config.permission_mode.get(),
         );
         context
             .plan(facts.scope, execution.input_message_id, tools_disabled)

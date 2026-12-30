@@ -645,13 +645,16 @@ impl DesktopHost {
             tool_destinations: &tool_destinations,
             config: &self.config,
         };
+        // 权限模式由宿主统一持有；每轮循环都读取共享句柄的实时值再注入模型上下文。
+        let mut loop_config = self.config.loop_config.clone();
+        loop_config.permission_mode = self.config.permission_mode.clone();
         let agent_loop = AgentLoop::with_dispatch(
             self.provider.as_ref(),
             &self.store,
             &self.store,
             &skills,
             &authorizer,
-            self.config.loop_config.clone(),
+            loop_config,
             tools,
             Some(&self.store),
         );

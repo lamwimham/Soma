@@ -88,6 +88,19 @@ keeping file writes confined; `Full Access` invokes it directly except
 for Worker Sessions, which still force **Workspace Write** confinement. The tool rejects
 absolute paths, traversal, symlinks, unknown extensions, and unbounded arguments. It returns the
 exit code and bounded stdout/stderr, and has a scrubbed environment plus process-group cleanup.
+
+## Permission mode in model context
+
+When tools are available, `agent-app` appends the active permission mode to the system prompt on
+every model request (`Current permission mode: Read Only`, `Workspace Write`, or `Full Access`)
+together with what that mode blocks or allows for workspace writes, scripts/terminal commands,
+and outbound network access. `AgentLoopConfig.permission_mode` carries the live
+`PermissionModeHandle` that `agent-host` wires from `HostConfig.permission_mode`, so a mode
+change is reflected on the next request. The `run_script` description points the model at that
+active mode (covering Read Only refusal, Workspace Write's workspace-confined sandbox with
+outbound network access, and Full Access direct execution) and tells it to attempt network
+requests instead of assuming they are blocked. The mode statement is informational; the host
+still enforces every action.
 See [script execution](script-execution.md).
 
 ## Remaining #37 work

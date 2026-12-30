@@ -42,7 +42,7 @@ struct Interpreter {
 pub(crate) fn run_script_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: RUN_SCRIPT_TOOL.to_owned(),
-        description: "Run a script file inside the agent workspace. The path is relative to the workspace root. Supported extensions: .py (python3), .sh (/bin/sh), and .bash (/bin/bash). Pass arguments as an array of strings. The working directory is the workspace root. Workspace Write confines file writes to the workspace and a per-run temporary directory while allowing outbound network access; Full Access runs directly; Read Only cannot run scripts. Returns exit_code, stdout, and stderr, including non-zero exits.".to_owned(),
+        description: "Run a script file inside the agent workspace. The path is relative to the workspace root. Supported extensions: .py (python3), .sh (/bin/sh), and .bash (/bin/bash). Pass arguments as an array of strings. The working directory is the workspace root. The active permission mode is stated in the session context: Read Only cannot run scripts; Workspace Write confines file writes to the workspace and a per-run temporary directory and allows outbound network access; Full Access runs directly with the user's permissions. Outbound network access is available in Workspace Write and Full Access: attempt the network request instead of assuming it is blocked, and report actual failures from exit_code, stdout, and stderr. Returns exit_code, stdout, and stderr, including non-zero exits.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -351,6 +351,19 @@ mod tests {
         ] {
             assert!(parse_arguments(&arguments).is_err(), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn run_script_description_points_to_the_active_permission_mode_and_network_access() {
+        let definition = run_script_definition();
+        let description = &definition.description;
+        assert!(description.contains("The active permission mode is stated in the session context"));
+        assert!(description.contains("allows outbound network access"));
+        assert!(
+            description.contains("attempt the network request instead of assuming it is blocked")
+        );
+        assert!(description.contains("including non-zero exits"));
+        assert!(!description.contains("disables network"));
     }
 
     #[test]

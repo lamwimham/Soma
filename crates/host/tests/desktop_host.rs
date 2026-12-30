@@ -1989,6 +1989,39 @@ async fn write_file_creates_a_file_inside_the_configured_workspace() {
 }
 
 #[tokio::test]
+async fn system_prompt_tracks_the_active_permission_mode() {
+    let directory = TempDirectory::new("permission-mode-context");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let permission_mode = PermissionModeHandle::new(PermissionMode::ReadOnly);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.permission_mode = permission_mode.clone();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(text_response("First answer.")),
+        Ok(text_response("Second answer.")),
+    ]);
+    let requests = Arc::clone(&provider);
+    let host = open_host(config, provider, &clock);
+
+    run_turn(&host, TurnInput::UserMessage("First question.".to_owned()))
+        .await
+        .unwrap();
+    permission_mode.set(PermissionMode::FullAccess);
+    run_turn(&host, TurnInput::UserMessage("Second question.".to_owned()))
+        .await
+        .unwrap();
+
+    let captured = requests.requests();
+    assert_eq!(captured.len(), 2);
+    let first = &captured[0].messages[0].text;
+    assert!(first.contains("Current permission mode: Read Only."));
+    let second = &captured[1].messages[0].text;
+    assert!(second.contains("Current permission mode: Full Access."));
+    assert!(second.contains("outbound network access"));
+    assert!(second.contains("attempt network requests"));
+}
+
+#[tokio::test]
 async fn read_only_mode_denies_workspace_write_file() {
     let directory = TempDirectory::new("permission-mode");
     let clock = Clock::new();
