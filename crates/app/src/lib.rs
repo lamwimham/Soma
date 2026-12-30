@@ -8,6 +8,7 @@ pub mod credentials;
 pub mod hooks;
 pub mod mcp;
 pub mod memory;
+pub mod memory_hook;
 pub mod model;
 pub mod security;
 pub mod skill;

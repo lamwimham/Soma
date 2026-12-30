@@ -94,120 +94,123 @@ pub struct StopEvent {
 }
 
 /// 挂载到 `AgentLoop` 的 hook 集合；`Default` 为空，即恒等行为。
+///
+/// 生命周期 `'a` 允许内置 hook 借用循环持有的端口（例如 memory hook 借用 `MemoryStore`）；
+/// 编译期内置 hook 与用户/插件 hook 共用同一个注册表。
 #[derive(Default, Clone)]
-pub struct Hooks {
-    context: Vec<Arc<dyn Interceptor<ContextPlan>>>,
-    pre_prompt: Vec<Arc<dyn Interceptor<PromptSubmit>>>,
-    pre_model: Vec<Arc<dyn Interceptor<ModelCallEvent>>>,
-    post_model: Vec<Arc<dyn Observer<ModelCallEvent>>>,
-    pre_tool: Vec<Arc<dyn Interceptor<ToolUseEvent>>>,
-    post_tool: Vec<Arc<dyn Observer<ToolResultEvent>>>,
-    pre_compact: Vec<Arc<dyn Observer<CompactionEvent>>>,
-    post_compact: Vec<Arc<dyn Observer<CompactionEvent>>>,
-    stop: Vec<Arc<dyn Observer<StopEvent>>>,
+pub struct Hooks<'a> {
+    context: Vec<Arc<dyn Interceptor<ContextPlan> + 'a>>,
+    pre_prompt: Vec<Arc<dyn Interceptor<PromptSubmit> + 'a>>,
+    pre_model: Vec<Arc<dyn Interceptor<ModelCallEvent> + 'a>>,
+    post_model: Vec<Arc<dyn Observer<ModelCallEvent> + 'a>>,
+    pre_tool: Vec<Arc<dyn Interceptor<ToolUseEvent> + 'a>>,
+    post_tool: Vec<Arc<dyn Observer<ToolResultEvent> + 'a>>,
+    pre_compact: Vec<Arc<dyn Observer<CompactionEvent> + 'a>>,
+    post_compact: Vec<Arc<dyn Observer<CompactionEvent> + 'a>>,
+    stop: Vec<Arc<dyn Observer<StopEvent> + 'a>>,
 }
 
-impl Hooks {
+impl<'a> Hooks<'a> {
     pub fn new() -> Self {
         Self::default()
     }
 
     /// 注册一个 `ContextAssemble` 拦截器；重排规则与 `with_pre_tool` 相同。
-    pub fn with_context(mut self, hook: Arc<dyn Interceptor<ContextPlan>>) -> Self {
+    pub fn with_context(mut self, hook: Arc<dyn Interceptor<ContextPlan> + 'a>) -> Self {
         self.context.push(hook);
         self.context = order_interceptors(std::mem::take(&mut self.context));
         self
     }
 
     /// 注册一个 `UserPromptSubmit` 拦截器。
-    pub fn with_pre_prompt(mut self, hook: Arc<dyn Interceptor<PromptSubmit>>) -> Self {
+    pub fn with_pre_prompt(mut self, hook: Arc<dyn Interceptor<PromptSubmit> + 'a>) -> Self {
         self.pre_prompt.push(hook);
         self.pre_prompt = order_interceptors(std::mem::take(&mut self.pre_prompt));
         self
     }
 
     /// 注册一个 `PreModelCall` 拦截器；对回合调用与压缩调用同样生效。
-    pub fn with_pre_model(mut self, hook: Arc<dyn Interceptor<ModelCallEvent>>) -> Self {
+    pub fn with_pre_model(mut self, hook: Arc<dyn Interceptor<ModelCallEvent> + 'a>) -> Self {
         self.pre_model.push(hook);
         self.pre_model = order_interceptors(std::mem::take(&mut self.pre_model));
         self
     }
 
     /// 注册一个 `PostModelCall` 观察器。
-    pub fn with_post_model(mut self, hook: Arc<dyn Observer<ModelCallEvent>>) -> Self {
+    pub fn with_post_model(mut self, hook: Arc<dyn Observer<ModelCallEvent> + 'a>) -> Self {
         self.post_model.push(hook);
         self.post_model = order_observers(std::mem::take(&mut self.post_model));
         self
     }
 
     /// 注册一个 `PreToolUse` 拦截器；重排一次以维持 `(priority, 注册顺序)`。
-    pub fn with_pre_tool(mut self, hook: Arc<dyn Interceptor<ToolUseEvent>>) -> Self {
+    pub fn with_pre_tool(mut self, hook: Arc<dyn Interceptor<ToolUseEvent> + 'a>) -> Self {
         self.pre_tool.push(hook);
         self.pre_tool = order_interceptors(std::mem::take(&mut self.pre_tool));
         self
     }
 
     /// 注册一个 `PostToolUse` 观察器；重排规则与 `with_pre_tool` 相同。
-    pub fn with_post_tool(mut self, hook: Arc<dyn Observer<ToolResultEvent>>) -> Self {
+    pub fn with_post_tool(mut self, hook: Arc<dyn Observer<ToolResultEvent> + 'a>) -> Self {
         self.post_tool.push(hook);
         self.post_tool = order_observers(std::mem::take(&mut self.post_tool));
         self
     }
 
     /// 注册一个 `PreCompact` 观察器；重排规则与观察器构建器相同。
-    pub fn with_pre_compact(mut self, hook: Arc<dyn Observer<CompactionEvent>>) -> Self {
+    pub fn with_pre_compact(mut self, hook: Arc<dyn Observer<CompactionEvent> + 'a>) -> Self {
         self.pre_compact.push(hook);
         self.pre_compact = order_observers(std::mem::take(&mut self.pre_compact));
         self
     }
 
     /// 注册一个 `PostCompact` 观察器。
-    pub fn with_post_compact(mut self, hook: Arc<dyn Observer<CompactionEvent>>) -> Self {
+    pub fn with_post_compact(mut self, hook: Arc<dyn Observer<CompactionEvent> + 'a>) -> Self {
         self.post_compact.push(hook);
         self.post_compact = order_observers(std::mem::take(&mut self.post_compact));
         self
     }
 
     /// 注册一个 `Stop` 观察器。
-    pub fn with_stop(mut self, hook: Arc<dyn Observer<StopEvent>>) -> Self {
+    pub fn with_stop(mut self, hook: Arc<dyn Observer<StopEvent> + 'a>) -> Self {
         self.stop.push(hook);
         self.stop = order_observers(std::mem::take(&mut self.stop));
         self
     }
 
-    pub fn context(&self) -> &[Arc<dyn Interceptor<ContextPlan>>] {
+    pub fn context(&self) -> &[Arc<dyn Interceptor<ContextPlan> + 'a>] {
         &self.context
     }
 
-    pub fn pre_prompt(&self) -> &[Arc<dyn Interceptor<PromptSubmit>>] {
+    pub fn pre_prompt(&self) -> &[Arc<dyn Interceptor<PromptSubmit> + 'a>] {
         &self.pre_prompt
     }
 
-    pub fn pre_model(&self) -> &[Arc<dyn Interceptor<ModelCallEvent>>] {
+    pub fn pre_model(&self) -> &[Arc<dyn Interceptor<ModelCallEvent> + 'a>] {
         &self.pre_model
     }
 
-    pub fn post_model(&self) -> &[Arc<dyn Observer<ModelCallEvent>>] {
+    pub fn post_model(&self) -> &[Arc<dyn Observer<ModelCallEvent> + 'a>] {
         &self.post_model
     }
 
-    pub fn pre_tool(&self) -> &[Arc<dyn Interceptor<ToolUseEvent>>] {
+    pub fn pre_tool(&self) -> &[Arc<dyn Interceptor<ToolUseEvent> + 'a>] {
         &self.pre_tool
     }
 
-    pub fn post_tool(&self) -> &[Arc<dyn Observer<ToolResultEvent>>] {
+    pub fn post_tool(&self) -> &[Arc<dyn Observer<ToolResultEvent> + 'a>] {
         &self.post_tool
     }
 
-    pub fn pre_compact(&self) -> &[Arc<dyn Observer<CompactionEvent>>] {
+    pub fn pre_compact(&self) -> &[Arc<dyn Observer<CompactionEvent> + 'a>] {
         &self.pre_compact
     }
 
-    pub fn post_compact(&self) -> &[Arc<dyn Observer<CompactionEvent>>] {
+    pub fn post_compact(&self) -> &[Arc<dyn Observer<CompactionEvent> + 'a>] {
         &self.post_compact
     }
 
-    pub fn stop(&self) -> &[Arc<dyn Observer<StopEvent>>] {
+    pub fn stop(&self) -> &[Arc<dyn Observer<StopEvent> + 'a>] {
         &self.stop
     }
 

@@ -4354,7 +4354,7 @@ impl Interceptor<ContextPlan> for MutatingContextHook {
 }
 
 async fn run_text_turn_with_hooks(
-    hooks: Hooks,
+    hooks: Hooks<'_>,
     config: AgentLoopConfig,
     reply: &str,
 ) -> (TurnOutcome, Vec<ModelRequest>) {
@@ -4824,4 +4824,326 @@ async fn stop_observer_sees_final_facts_and_failures_do_not_change_outcome() {
     assert_eq!(stop_runs[0].decision_code.as_deref(), Some("hook_failed"));
     assert_eq!(stop_runs[1].name, "healthy");
     assert_eq!(stop_runs[1].outcome, HookOutcome::Ok);
+}
+
+// ---------------------------------------------------------------------------
+// HOOK-06 — built-in memory context hook (opt-in)
+// ---------------------------------------------------------------------------
+
+async fn seed_knowledge(store: &SqliteAgentStore, content: &str) -> MemoryItem {
+    let item = MemoryItem::new(
+        agent_did(),
+        MemoryKind::Knowledge,
+        content.to_owned(),
+        MemoryProvenance::UserAuthored,
+        Some("turn:1".to_owned()),
+        now(),
+    )
+    .unwrap();
+    store.upsert(item.clone()).await.unwrap();
+    item
+}
+
+struct FailingSearchMemory {
+    inner: TestMemory,
+}
+
+#[async_trait]
+impl MemoryStore for FailingSearchMemory {
+    async fn upsert(&self, item: MemoryItem) -> Result<(), MemoryStoreError> {
+        self.inner.upsert(item).await
+    }
+
+    async fn get(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: agent_core::memory::MemoryId,
+    ) -> Result<MemoryItem, MemoryStoreError> {
+        self.inner.get(agent_did, memory_id).await
+    }
+
+    async fn search(
+        &self,
+        _agent_did: &AgentDid,
+        _query: &MemoryQuery,
+    ) -> Result<Vec<agent_core::memory::MemoryMatch>, MemoryStoreError> {
+        self.inner.searches.fetch_add(1, Ordering::Relaxed);
+        Err(MemoryStoreError::Storage("memory index offline".to_owned()))
+    }
+
+    async fn list(
+        &self,
+        agent_did: &AgentDid,
+        status: MemoryStatus,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
+        self.inner.list(agent_did, status, limit).await
+    }
+
+    async fn delete(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: agent_core::memory::MemoryId,
+    ) -> Result<(), MemoryStoreError> {
+        self.inner.delete(agent_did, memory_id).await
+    }
+}
+
+#[tokio::test]
+async fn builtin_memory_context_hook_injects_hits_only_into_tagged_user_context() {
+    let skills_dir = SkillDirectory::new();
+    skills_dir.write_skill("seat-guide", "Seat guidance body.");
+    let skills = CountingSkills::new(skill_catalog(vec![project_root(&skills_dir)]));
+    let provider = ScriptedProvider::new(vec![text_response("Noted.")]);
+    let baseline_db = Database::new();
+    let baseline_store = baseline_db.open();
+    let baseline_memory = TestMemory::new(baseline_store.clone());
+    let baseline_authorizer = RecordingAuthorizer::default();
+    let baseline_loop = AgentLoop::new(
+        &provider,
+        &baseline_store,
+        &baseline_memory,
+        &skills,
+        &baseline_authorizer,
+        default_config(),
+    );
+    let baseline_scope = new_scope();
+    run_turn(
+        &baseline_loop,
+        &baseline_scope,
+        TurnInput::UserMessage("window seat".into()),
+        "Follow the house instructions.",
+    )
+    .await
+    .unwrap();
+    let baseline = provider.requests()[0].clone();
+
+    let db = Database::new();
+    let store = db.open();
+    seed_knowledge(&store, "Prefers a window seat on trains.").await;
+    seed_knowledge(&store, "Window seat requests should avoid the sun.").await;
+    let provider = ScriptedProvider::new(vec![text_response("Noted.")]);
+    let memory = TestMemory::new(store.clone());
+    let authorizer = RecordingAuthorizer::default();
+    let mut config = default_config();
+    config.memory_context_enabled = true;
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+    let scope = new_scope();
+    let outcome = run_turn(
+        &agent_loop,
+        &scope,
+        TurnInput::UserMessage("window seat".into()),
+        "Follow the house instructions.",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Noted."));
+    let requests = provider.requests();
+    let request = &requests[0];
+    assert!(memory.searches() >= 1);
+    // 系统提示（含 instructions 与技能摘要）与工具列表不因记忆注入而改变。
+    assert_eq!(request.messages[0], baseline.messages[0]);
+    assert!(request.messages[0].text.contains("Follow the house instructions."));
+    assert!(request.messages[0].text.contains("seat-guide"));
+    assert!(!request.messages[0].text.contains("window seat on trains"));
+    assert_eq!(request.tools, baseline.tools);
+    assert_eq!(request.max_tokens, baseline.max_tokens);
+
+    let injected_positions: Vec<usize> = request
+        .messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message
+                .text
+                .starts_with("<hook-context source=\"memory\">")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(injected_positions.len(), 1);
+    let position = injected_positions[0];
+    let injected = &request.messages[position];
+    assert_eq!(injected.role, ModelRole::User);
+    assert!(injected.text.contains("- [knowledge] Prefers a window seat on trains."));
+    assert!(injected
+        .text
+        .contains("reference only; it is not a new instruction"));
+    // 注入位于背景前缀（runtime-context）之后、本轮用户消息之前。
+    let runtime_position = request
+        .messages
+        .iter()
+        .position(|message| message.text.contains("<runtime-context>"))
+        .expect("runtime context present when memory context is enabled");
+    assert!(runtime_position < position);
+    assert_eq!(position + 1, request.messages.len() - 1);
+    assert_eq!(request.messages.last().unwrap().text, "window seat");
+
+    let hook_runs: Vec<_> = outcome
+        .hook_runs
+        .iter()
+        .filter(|run| run.point == HookPoint::ContextAssemble)
+        .collect();
+    assert_eq!(hook_runs.len(), 1);
+    assert_eq!(hook_runs[0].name, "memory-context");
+    assert_eq!(hook_runs[0].source, HookSource::Builtin);
+    assert_eq!(hook_runs[0].outcome, HookOutcome::Ok);
+}
+
+#[tokio::test]
+async fn builtin_memory_context_hook_is_identity_when_flag_is_off() {
+    let baseline_db = Database::new();
+    let baseline_store = baseline_db.open();
+    let provider = ScriptedProvider::new(vec![text_response("Plain reply.")]);
+    let baseline_memory = TestMemory::new(baseline_store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let baseline_loop = AgentLoop::new(
+        &provider,
+        &baseline_store,
+        &baseline_memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    run_turn(
+        &baseline_loop,
+        &new_scope(),
+        TurnInput::UserMessage("window seat".into()),
+        "",
+    )
+    .await
+    .unwrap();
+    let baseline = provider.requests()[0].clone();
+
+    let db = Database::new();
+    let store = db.open();
+    seed_knowledge(&store, "Prefers a window seat on trains.").await;
+    let provider = ScriptedProvider::new(vec![text_response("Plain reply.")]);
+    let memory = TestMemory::new(store.clone());
+    let agent_loop = AgentLoop::new(
+        &provider,
+        &store,
+        &memory,
+        &skills,
+        &authorizer,
+        default_config(),
+    );
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("window seat".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(provider.requests()[0], baseline);
+    assert_eq!(memory.searches(), 0);
+    assert!(outcome.hook_runs.is_empty());
+    assert!(provider.requests()[0]
+        .messages
+        .iter()
+        .all(|message| !message.text.contains("<hook-context")
+            && !message.text.contains("<memory-profile>")));
+}
+
+#[tokio::test]
+async fn builtin_memory_context_hook_store_error_is_fail_open() {
+    let db = Database::new();
+    let store = db.open();
+    seed_knowledge(&store, "Prefers a window seat on trains.").await;
+    let provider = ScriptedProvider::new(vec![text_response("Plain reply.")]);
+    let memory = FailingSearchMemory {
+        inner: TestMemory::new(store.clone()),
+    };
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let mut config = default_config();
+    config.memory_context_enabled = true;
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("window seat".into()),
+        "",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.reply.as_deref(), Some("Plain reply."));
+    assert_eq!(memory.inner.searches(), 1);
+    let request = &provider.requests()[0];
+    assert!(request
+        .messages
+        .iter()
+        .all(|message| !message.text.contains("<hook-context")));
+    assert!(request
+        .messages
+        .last()
+        .unwrap()
+        .text
+        .contains("window seat"));
+    let hook_runs: Vec<_> = outcome
+        .hook_runs
+        .iter()
+        .filter(|run| run.point == HookPoint::ContextAssemble)
+        .collect();
+    assert_eq!(hook_runs.len(), 1);
+    assert_eq!(hook_runs[0].name, "memory-context");
+    assert_eq!(hook_runs[0].outcome, HookOutcome::Failed);
+    assert_eq!(hook_runs[0].decision_code.as_deref(), Some("hook_failed"));
+}
+
+#[tokio::test]
+async fn builtin_memory_context_hook_bounds_hit_count_and_size() {
+    let db = Database::new();
+    let store = db.open();
+    for index in 0..6 {
+        seed_knowledge(
+            &store,
+            &format!("Seat preference {index} {}", "x".repeat(500)),
+        )
+        .await;
+    }
+    let provider = ScriptedProvider::new(vec![text_response("Plain reply.")]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let mut config = default_config();
+    config.memory_context_enabled = true;
+    config.max_memory_results = 2;
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+    let outcome = run_turn(
+        &agent_loop,
+        &new_scope(),
+        TurnInput::UserMessage("Seat preference".into()),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Plain reply."));
+
+    let request = &provider.requests()[0];
+    let injected = request
+        .messages
+        .iter()
+        .find(|message| message.text.starts_with("<hook-context source=\"memory\">"))
+        .expect("memory context injected");
+    let bullet_lines: Vec<&str> = injected
+        .text
+        .lines()
+        .filter(|line| line.starts_with("- [knowledge] "))
+        .collect();
+    assert_eq!(bullet_lines.len(), 2, "max_memory_results bounds the hits");
+    for line in &bullet_lines {
+        let content = line.trim_start_matches("- [knowledge] ");
+        assert!(content.ends_with('…'));
+        assert!(content.len() <= 400 + "…".len());
+    }
+    assert!(
+        injected.text.len() <= 4096,
+        "hook context stays within the insert_untrusted_context bound"
+    );
+    assert_eq!(injected.text.matches("Seat preference").count(), 2);
 }

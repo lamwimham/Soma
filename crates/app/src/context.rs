@@ -578,19 +578,25 @@ fn is_hook_context_message(message: &ModelMessage) -> bool {
     message.role == ModelRole::User && message.text.starts_with(HOOK_CONTEXT_TAG)
 }
 
+/// 系统消息、checkpoint、runtime-context 与已注入的 hook-context 都属于背景前缀，
+/// 不是用户本轮对话内容；memory hook 用同一判断提取最新用户消息。
+pub(crate) fn is_background_message(message: &ModelMessage) -> bool {
+    match message.role {
+        ModelRole::System => true,
+        ModelRole::User => {
+            message.text.starts_with("<conversation-checkpoint>")
+                || message.text.starts_with("<runtime-context>")
+                || message.text.starts_with(HOOK_CONTEXT_TAG)
+        }
+        _ => false,
+    }
+}
+
 /// system、checkpoint、runtime-context 与已注入的 hook-context 都位于对话消息之前。
 fn background_message_count(messages: &[ModelMessage]) -> usize {
     messages
         .iter()
-        .take_while(|message| match message.role {
-            ModelRole::System => true,
-            ModelRole::User => {
-                message.text.starts_with("<conversation-checkpoint>")
-                    || message.text.starts_with("<runtime-context>")
-                    || message.text.starts_with(HOOK_CONTEXT_TAG)
-            }
-            _ => false,
-        })
+        .take_while(|message| is_background_message(message))
         .count()
 }
 

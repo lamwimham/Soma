@@ -59,7 +59,7 @@ pub const SKILL_CHANGED: &str = "skill_changed";
 pub const SKILL_TOO_LARGE: &str = "skill_too_large";
 pub const SKILL_INVALID: &str = "skill_invalid";
 
-const MAX_QUERY_BYTES: usize = 512;
+pub(crate) const MEMORY_QUERY_MAX_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;
 const MAX_MEMORY_CONTENT_BYTES: usize = 4096;
 
@@ -362,7 +362,7 @@ pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition
             "additionalProperties": false,
             "required": ["query"],
             "properties": {
-                "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES},
+                "query": {"type": "string", "minLength": 1, "maxLength": MEMORY_QUERY_MAX_BYTES},
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -451,7 +451,7 @@ pub(crate) fn parse_arguments(
                 .get("query")
                 .and_then(Value::as_str)
                 .ok_or(INVALID_ARGUMENTS)?;
-            if query.trim().is_empty() || query.len() > MAX_QUERY_BYTES {
+            if query.trim().is_empty() || query.len() > MEMORY_QUERY_MAX_BYTES {
                 return Err(INVALID_ARGUMENTS);
             }
             let limit = match object.get("limit") {
@@ -714,7 +714,7 @@ mod tests {
             json!({"query": null}),
             json!({"query": ""}),
             json!({"query": "  "}),
-            json!({"query": "a".repeat(MAX_QUERY_BYTES + 1)}),
+            json!({"query": "a".repeat(MEMORY_QUERY_MAX_BYTES + 1)}),
             json!({"query": "tea", "limit": 0}),
             json!({"query": "tea", "limit": config.max_memory_results + 1}),
             json!({"query": "tea", "limit": "2"}),
