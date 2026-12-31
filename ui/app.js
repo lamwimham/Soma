@@ -3076,8 +3076,10 @@ const state = {
   function memoryCandidateCard(item) {
     const article = create('article', 'memory-item memory-candidate');
     const head = create('div', 'memory-item-head');
+    const sensitivity = item.sensitivity || 'normal';
+    const cue = `${item.kind || 'fact'} · ${text(`ui.memory.sensitivity.${sensitivity}`, sensitivity)}`;
     head.append(
-      create('span', 'memory-kind', item.kind || 'fact'),
+      create('span', 'memory-kind', cue),
       create('span', 'memory-time', formatMemoryTime(item.updated_at)),
     );
     article.append(head, create('p', 'memory-content', item.content || ''));
@@ -3143,9 +3145,13 @@ const state = {
     const detail = create('div', 'memory-detail');
     const confidence =
       typeof item.confidence === 'number' ? `${Math.round(item.confidence * 100)}%` : '—';
+    const sensitivity = item.sensitivity || 'normal';
+    let sensitivityLabel = text(`ui.memory.sensitivity.${sensitivity}`, sensitivity);
+    if (item.redacted) sensitivityLabel += ` · ${text('ui.memory.redacted')}`;
     const rows = [
       [text('ui.memory.id'), item.memory_id || '—'],
       [text('ui.memory.status'), item.status || 'active'],
+      [text('ui.memory.sensitivity'), sensitivityLabel],
       [text('ui.memory.source'), item.source_ref || '—'],
       [text('ui.memory.updated'), formatMemoryTime(item.updated_at)],
       [text('ui.memory.confidence'), confidence],
@@ -3265,7 +3271,8 @@ const state = {
     showMemoryError('');
     showMemoryStatus('');
     try {
-      const created = await invoke('memory_capture', { content });
+      const sensitivity = $('memoryCaptureSensitivity').value || 'normal';
+      const created = await invoke('memory_capture', { content, sensitivity });
       input.value = '';
       if (state.memoryQuery) {
         const matches = await invoke('memory_search', {
@@ -3933,6 +3940,30 @@ const state = {
       );
     });
     return section;
+  }
+
+  async function exportMemory() {
+    showMemoryError('');
+    try {
+      const items = await invoke('memory_export');
+      const payload = JSON.stringify(
+        { exported_at: new Date().toISOString(), memories: Array.isArray(items) ? items : [] },
+        null,
+        2,
+      );
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'soma-memory-export.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      showMemoryStatus(text('ui.memory.exported'));
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
+    }
   }
 
   /* ---------- skills ---------- */
@@ -4877,6 +4908,34 @@ const state = {
     });
     $('memorySearchForm').addEventListener('submit', searchMemory);
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
+    $('memoryExportBtn').addEventListener('click', exportMemory);
+    $('memoryForgetBtn').addEventListener('click', async () => {
+      const button = $('memoryForgetBtn');
+      if (button.dataset.armed !== 'true') {
+        button.dataset.armed = 'true';
+        button.classList.add('danger');
+        button.textContent = text('ui.memory.confirm_forget');
+        return;
+      }
+      button.disabled = true;
+      try {
+        await invoke('memory_forget');
+        state.memoryItems = [];
+        state.memoryCandidates = [];
+        state.memoryQuery = '';
+        renderMemoryList();
+        renderMemoryCandidates();
+        showMemoryError('');
+        showMemoryStatus(text('ui.memory.forgotten'));
+      } catch (error) {
+        showMemoryError(memoryErrorText(error));
+      } finally {
+        button.disabled = false;
+        button.dataset.armed = '';
+        button.classList.remove('danger');
+        button.textContent = text('ui.memory.forget_all');
+      }
+    });
     $('tripNewBtn').addEventListener('click', () => {
       const form = $('tripCreateForm');
       form.hidden = !form.hidden;

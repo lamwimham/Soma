@@ -310,6 +310,15 @@ mod tests {
         ) -> Result<(), MemoryStoreError> {
             Err(MemoryStoreError::Storage("unused".to_owned()))
         }
+
+        async fn delete_scope(
+            &self,
+            _agent_did: &AgentDid,
+            _scope_kind: Option<MemoryScopeKind>,
+            _scope_id: Option<&str>,
+        ) -> Result<usize, MemoryStoreError> {
+            Err(MemoryStoreError::Storage("unused".to_owned()))
+        }
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryItem, MemoryItemError, MemoryKind, MemoryProvenance, MemoryQuery, MemoryQueryError,
-    MemoryScopeKind, MemoryStatus, MAX_MEMORY_QUERY_LIMIT,
+    redact_memory_content, MemoryItem, MemoryItemError, MemoryKind, MemoryProvenance, MemoryQuery,
+    MemoryQueryError, MemoryScopeKind, MemorySensitivity, MemoryStatus, MAX_MEMORY_QUERY_LIMIT,
 };
 use chrono::{TimeDelta, TimeZone, Utc};
 use serde_json::json;
@@ -100,6 +100,8 @@ fn legacy_memory_json_defaults_to_active_global_memory() {
         "pinned",
         "origin_device_id",
         "revision",
+        "sensitivity",
+        "redacted",
     ] {
         object.remove(key);
     }
@@ -110,6 +112,8 @@ fn legacy_memory_json_defaults_to_active_global_memory() {
     assert_eq!(decoded.valid_to, None);
     assert!(!decoded.pinned);
     assert_eq!(decoded.revision, 0);
+    assert_eq!(decoded.sensitivity, MemorySensitivity::Normal);
+    assert!(!decoded.redacted);
 }
 
 #[test]
@@ -199,5 +203,46 @@ fn query_scope_filter_is_validated_and_omitted_when_unset() {
         }
         .validate(),
         Err(MemoryQueryError::InvalidScope)
+    );
+}
+
+#[test]
+fn redacts_common_secret_tokens_and_enforces_secret_reference_source() {
+    let (redacted, changed) = redact_memory_content(
+        "api_key=sk-123456 password=hunter2 Authorization: Bearer abc.def contact=alice@example.com",
+    );
+    assert!(changed);
+    assert!(redacted.contains("api_key=[REDACTED]"));
+    assert!(redacted.contains("password=[REDACTED]"));
+    assert!(redacted.contains("[REDACTED]"));
+    assert!(!redacted.contains("sk-123456"));
+    assert!(!redacted.contains("hunter2"));
+    assert!(!redacted.contains("abc.def"));
+    assert!(redacted.contains("contact=alice@example.com"));
+    let (same, changed) = redact_memory_content("Prefers window seats and green tea");
+    assert_eq!(same, "Prefers window seats and green tea");
+    assert!(!changed);
+
+    let now = Utc.with_ymd_and_hms(2026, 12, 30, 8, 0, 0).unwrap();
+    let mut item = MemoryItem::new(
+        did("did:web:agent.example"),
+        MemoryKind::Note,
+        "Vault pointer".to_owned(),
+        MemoryProvenance::Imported,
+        None,
+        now,
+    )
+    .unwrap();
+    item.sensitivity = MemorySensitivity::SecretRef;
+    assert_eq!(
+        item.validate(),
+        Err(MemoryItemError::SecretRefRequiresSource)
+    );
+    item.source_ref = Some("vault:travel/passport".to_owned());
+    item.redacted = true;
+    item.validate().unwrap();
+    assert_eq!(
+        serde_json::to_value(&item).unwrap()["sensitivity"],
+        "secret_ref"
     );
 }

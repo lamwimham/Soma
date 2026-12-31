@@ -16,7 +16,9 @@ use agent_core::credentials::{
     CredentialResponse, CredentialScope,
 };
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
-use agent_core::memory::{MemoryKind, MemoryProvenance, MemoryQuery, MemoryStatus};
+use agent_core::memory::{
+    MemoryKind, MemoryProvenance, MemoryQuery, MemorySensitivity, MemoryStatus, MemoryStore,
+};
 use agent_core::model::ModelToolDefinition;
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
@@ -7120,4 +7122,66 @@ async fn session_recall_tools_search_read_and_reject_unknown_or_policy_denied_ca
         tool_error_code(&denied, "call-session-denied"),
         "permission_denied"
     );
+}
+
+#[tokio::test]
+async fn memory_sensitivity_redaction_export_and_forget_are_agent_scoped() {
+    let directory = TempDirectory::new("memory-privacy");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let other = did("did:web:other.example");
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        ScriptedProvider::scripted(Vec::new()),
+        &clock,
+    );
+    let sensitive = host
+        .capture_memory_with_sensitivity(
+            MemoryKind::Note,
+            "api_key=sk-123456 password=hunter2 remember tea".to_owned(),
+            MemorySensitivity::Sensitive,
+            MemoryProvenance::UserAuthored,
+            Some("desktop".to_owned()),
+        )
+        .await
+        .unwrap();
+    assert!(sensitive.redacted);
+    assert_eq!(sensitive.sensitivity, MemorySensitivity::Sensitive);
+    assert!(!sensitive.content.contains("hunter2"));
+    assert!(!sensitive.content.contains("sk-123456"));
+    let inspected = host.inspect_memory(sensitive.memory_id).await.unwrap();
+    assert!(inspected.redacted);
+    assert!(!inspected.content.contains("hunter2"));
+
+    let mut other_ref = sensitive.clone();
+    other_ref.memory_id = agent_core::memory::MemoryId::from(Uuid::from_u128(901));
+    other_ref.agent_did = other.clone();
+    other_ref.content = "Other agent memory".to_owned();
+    // 通过独立连接写入其他 Agent 数据，验证导出/清理不会越界。
+    {
+        let store = conversation_store(&directory);
+        store.upsert(other_ref.clone()).await.unwrap();
+    }
+    let exported = host.export_memory(None, None, 100).await.unwrap();
+    assert_eq!(exported.len(), 1);
+    assert_eq!(exported[0].memory_id, sensitive.memory_id);
+    assert!(!exported[0].content.contains("hunter2"));
+    assert!(host.forget_memory(None, None).await.unwrap() >= 1);
+    assert!(host
+        .export_memory(None, None, 100)
+        .await
+        .unwrap()
+        .is_empty());
+    let store = conversation_store(&directory);
+    assert_eq!(
+        store.get(&other, other_ref.memory_id).await.unwrap(),
+        other_ref
+    );
+    assert!(host
+        .forget_memory(
+            Some(agent_core::memory::MemoryScopeKind::Trip),
+            Some("trip-1".to_owned())
+        )
+        .await
+        .is_ok());
 }

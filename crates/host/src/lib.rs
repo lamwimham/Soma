@@ -59,7 +59,8 @@ use agent_core::identity::{
     AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, QuestionId, TaskId, UserId,
 };
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
+    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryScopeKind,
+    MemorySensitivity,
 };
 use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
 use agent_core::project::{
@@ -1945,12 +1946,33 @@ impl DesktopHost {
         provenance: MemoryProvenance,
         source_ref: Option<String>,
     ) -> Result<MemoryItem, HostError> {
+        self.capture_memory_with_sensitivity(
+            kind,
+            content,
+            MemorySensitivity::Normal,
+            provenance,
+            source_ref,
+        )
+        .await
+    }
+
+    pub async fn capture_memory_with_sensitivity(
+        &self,
+        kind: MemoryKind,
+        content: String,
+        sensitivity: MemorySensitivity,
+        provenance: MemoryProvenance,
+        source_ref: Option<String>,
+    ) -> Result<MemoryItem, HostError> {
         let now = self.now()?;
         Ok(MemoryService::new(&self.store)
-            .capture(
+            .capture_scoped_with_sensitivity(
                 self.config.agent_did.clone(),
+                MemoryScopeKind::Global,
+                None,
                 kind,
                 content,
+                sensitivity,
                 provenance,
                 source_ref,
                 now,
@@ -1999,6 +2021,32 @@ impl DesktopHost {
     pub async fn delete_memory(&self, memory_id: MemoryId) -> Result<(), HostError> {
         Ok(MemoryService::new(&self.store)
             .delete(&self.config.agent_did, memory_id)
+            .await?)
+    }
+
+    pub async fn export_memory(
+        &self,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<String>,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, HostError> {
+        Ok(MemoryService::new(&self.store)
+            .export_scope(
+                &self.config.agent_did,
+                scope_kind,
+                scope_id.as_deref(),
+                limit.clamp(1, 100),
+            )
+            .await?)
+    }
+
+    pub async fn forget_memory(
+        &self,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<String>,
+    ) -> Result<usize, HostError> {
+        Ok(MemoryService::new(&self.store)
+            .forget_scope(&self.config.agent_did, scope_kind, scope_id.as_deref())
             .await?)
     }
 

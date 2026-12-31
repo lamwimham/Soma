@@ -7,7 +7,9 @@ use agent_core::conversation::{
 };
 use agent_core::hook::{HookError, HOOK_INVALID_OUTPUT};
 use agent_core::identity::{AgentDid, ExecutionId};
-use agent_core::memory::{MemoryItem, MemoryKind, MemoryScopeKind, MemoryStatus, MemoryStore};
+use agent_core::memory::{
+    redact_memory_content, MemoryItem, MemoryKind, MemoryScopeKind, MemoryStatus, MemoryStore,
+};
 use agent_core::model::{
     ModelMessage, ModelRequest, ModelRole, ModelToolCall, ModelToolDefinition,
 };
@@ -327,7 +329,8 @@ fn runtime_context_block_with_trip(
 ) -> String {
     let mut lines = Vec::new();
     for item in profile_items(items, now) {
-        let content = sanitize_context_text(&item.content);
+        let (redacted, _) = redact_memory_content(&item.content);
+        let content = sanitize_context_text(&redacted);
         let content = if content.len() > MAX_PROFILE_ITEM_BYTES {
             format!("{}…", utf8_prefix(&content, MAX_PROFILE_ITEM_BYTES))
         } else {
@@ -1193,6 +1196,29 @@ mod tests {
         assert!(!block.contains("Expired visa rule"));
         assert!(!block.contains("Scratch note"));
         assert!(block.ends_with("</runtime-context>"));
+    }
+
+    #[test]
+    fn profile_context_redacts_legacy_secret_values() {
+        use agent_core::memory::{MemoryItem, MemoryKind, MemoryProvenance};
+        let now = DateTime::parse_from_rfc3339("2026-12-30T08:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
+        let item = MemoryItem::new(
+            did,
+            MemoryKind::Preference,
+            "password=hunter2 and sk-123456 window seat".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .unwrap();
+        let block = runtime_context_block(now, &[item]);
+        assert!(!block.contains("hunter2"));
+        assert!(!block.contains("sk-123456"));
+        assert!(block.contains("password=[REDACTED]"));
+        assert!(block.contains("window seat"));
     }
 
     #[test]

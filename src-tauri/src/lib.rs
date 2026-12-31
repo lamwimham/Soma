@@ -56,6 +56,8 @@ pub fn run() {
             commands::memory_candidates,
             commands::memory_confirm,
             commands::memory_dismiss,
+            commands::memory_export,
+            commands::memory_forget,
             commands::trips_list,
             commands::trip_dossier,
             commands::trip_update,

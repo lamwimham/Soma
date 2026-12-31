@@ -196,6 +196,10 @@
             <h2 data-i18n="ui.memory.title">Memory</h2>
             <p class="cc-sub" data-i18n="ui.memory.subtitle">Review, search, inspect, and remove what Soma remembers for this agent.</p>
             <div class="drawer-body memory-body">
+              <div class="memory-actions memory-data-actions">
+                <button class="memory-action" id="memoryExportBtn" type="button" data-i18n="ui.memory.export">Export</button>
+                <button class="memory-action" id="memoryForgetBtn" type="button" data-i18n="ui.memory.forget_all">Forget all</button>
+              </div>
               <section class="memory-candidates" id="memoryCandidates" hidden>
                 <h3 class="memory-candidates-title" data-i18n="ui.memory.candidates_title">Pending suggestions</h3>
                 <p class="memory-candidates-note" data-i18n="ui.memory.candidates_note">Review facts Soma proposed before they become long-term memory.</p>
@@ -207,6 +211,10 @@
               </form>
               <form class="memory-form" id="memoryCaptureForm" autocomplete="off">
                 <input id="memoryCaptureInput" type="text" placeholder="Save a memory item" data-i18n-placeholder="ui.memory_capture_placeholder" aria-label="Save a memory item" data-i18n-aria-label="ui.memory_capture_placeholder">
+                <select id="memoryCaptureSensitivity" aria-label="Sensitivity" data-i18n-aria-label="ui.memory.sensitivity">
+                  <option value="normal" data-i18n="ui.memory.sensitivity.normal">Normal</option>
+                  <option value="sensitive" data-i18n="ui.memory.sensitivity.sensitive">Sensitive</option>
+                </select>
                 <button class="memory-submit" type="submit" data-i18n="action.save">Save</button>
               </form>
               <p class="memory-status" id="memoryStatus" role="status" hidden></p>

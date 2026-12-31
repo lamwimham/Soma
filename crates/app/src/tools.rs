@@ -8,7 +8,8 @@ use std::sync::Arc;
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::{AgentDid, TaskId};
 use agent_core::memory::{
-    MemoryItem, MemoryKind, MemoryMatch, MemoryQuery, MemoryScopeKind, MemoryStore,
+    redact_memory_content, MemoryItem, MemoryKind, MemoryMatch, MemoryQuery, MemoryScopeKind,
+    MemorySensitivity, MemoryStore,
 };
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
@@ -122,11 +123,13 @@ pub enum Invocation {
         kind: MemoryKind,
         content: String,
         scope: MemoryScopeTarget,
+        sensitivity: MemorySensitivity,
     },
     MemoryWrite {
         kind: MemoryKind,
         content: String,
         scope: MemoryScopeTarget,
+        sensitivity: MemorySensitivity,
     },
     LoadSkill {
         id: SkillId,
@@ -441,6 +444,7 @@ fn memory_entry_schema() -> Value {
             },
             "scope_kind": {"type": "string", "enum": ["global", "trip"]},
             "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Trip ID when scope_kind is trip."},
+            "sensitivity": {"type": "string", "enum": ["normal", "sensitive", "secret_ref"]},
         },
     })
 }
@@ -496,19 +500,21 @@ pub(crate) fn parse_arguments(
             })
         }
         BuiltinTool::MemoryPropose => {
-            let (kind, content, scope) = parse_memory_entry_arguments(arguments)?;
+            let (kind, content, scope, sensitivity) = parse_memory_entry_arguments(arguments)?;
             Ok(Invocation::MemoryPropose {
                 kind,
                 content,
                 scope,
+                sensitivity,
             })
         }
         BuiltinTool::MemoryWrite => {
-            let (kind, content, scope) = parse_memory_entry_arguments(arguments)?;
+            let (kind, content, scope, sensitivity) = parse_memory_entry_arguments(arguments)?;
             Ok(Invocation::MemoryWrite {
                 kind,
                 content,
                 scope,
+                sensitivity,
             })
         }
         BuiltinTool::LoadSkill => {
@@ -537,9 +543,12 @@ pub(crate) fn parse_arguments(
 
 fn parse_memory_entry_arguments(
     arguments: &Value,
-) -> Result<(MemoryKind, String, MemoryScopeTarget), &'static str> {
+) -> Result<(MemoryKind, String, MemoryScopeTarget, MemorySensitivity), &'static str> {
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
-    reject_unknown_keys(object, &["kind", "content", "scope_kind", "scope_id"])?;
+    reject_unknown_keys(
+        object,
+        &["kind", "content", "scope_kind", "scope_id", "sensitivity"],
+    )?;
     let content = object
         .get("content")
         .and_then(Value::as_str)
@@ -557,7 +566,12 @@ fn parse_memory_entry_arguments(
         kind: MemoryScopeKind::Global,
         id: None,
     });
-    Ok((kind, content.to_owned(), scope))
+    let sensitivity = match object.get("sensitivity") {
+        None => MemorySensitivity::Normal,
+        Some(Value::String(value)) => MemorySensitivity::parse(value).ok_or(INVALID_ARGUMENTS)?,
+        Some(_) => return Err(INVALID_ARGUMENTS),
+    };
+    Ok((kind, content.to_owned(), scope, sensitivity))
 }
 
 fn parse_optional_memory_scope(
@@ -662,6 +676,7 @@ pub(crate) async fn execute(
             kind,
             content,
             scope,
+            sensitivity,
         } => {
             if scope.kind == MemoryScopeKind::Trip {
                 if let Err(code) =
@@ -672,12 +687,13 @@ pub(crate) async fn execute(
                 }
             }
             match MemoryService::new(context.memory)
-                .propose_scoped(
+                .propose_scoped_with_sensitivity(
                     context.agent_did.clone(),
                     scope.kind,
                     scope.id.clone(),
                     *kind,
                     content.clone(),
+                    *sensitivity,
                     Some("tool:memory_propose".to_owned()),
                     context.now,
                 )
@@ -693,6 +709,7 @@ pub(crate) async fn execute(
             kind,
             content,
             scope,
+            sensitivity,
         } => {
             if scope.kind == MemoryScopeKind::Trip {
                 if let Err(code) =
@@ -703,12 +720,13 @@ pub(crate) async fn execute(
                 }
             }
             match MemoryService::new(context.memory)
-                .write_scoped(
+                .write_scoped_with_sensitivity(
                     context.agent_did.clone(),
                     scope.kind,
                     scope.id.clone(),
                     *kind,
                     content.clone(),
+                    *sensitivity,
                     Some("tool:memory_write".to_owned()),
                     context.now,
                 )
@@ -790,10 +808,11 @@ pub(crate) fn memory_search_value(matches: &[MemoryMatch]) -> Value {
     let matches = matches
         .iter()
         .map(|matched| {
+            let (content, redacted_now) = redact_memory_content(&matched.item.content);
             json!({
                 "memory_id": matched.item.memory_id,
                 "kind": matched.item.kind,
-                "content": matched.item.content,
+                "content": content,
                 "provenance": matched.item.provenance,
                 "source_ref": matched.item.source_ref,
                 "scope_kind": matched.item.scope_kind,
@@ -802,6 +821,8 @@ pub(crate) fn memory_search_value(matches: &[MemoryMatch]) -> Value {
                 "confidence": matched.item.confidence,
                 "pinned": matched.item.pinned,
                 "valid_to": matched.item.valid_to,
+                "sensitivity": matched.item.sensitivity,
+                "redacted": matched.item.redacted || redacted_now,
                 "updated_at": matched.item.updated_at,
             })
         })
@@ -810,14 +831,17 @@ pub(crate) fn memory_search_value(matches: &[MemoryMatch]) -> Value {
 }
 
 pub(crate) fn memory_entry_value(item: &MemoryItem) -> Value {
+    let (content, redacted_now) = redact_memory_content(&item.content);
     json!({
         "memory_id": item.memory_id,
         "kind": item.kind,
-        "content": item.content,
+        "content": content,
         "status": item.status,
         "provenance": item.provenance,
         "scope_kind": item.scope_kind,
         "scope_id": item.scope_id,
+        "sensitivity": item.sensitivity,
+        "redacted": item.redacted || redacted_now,
         "updated_at": item.updated_at,
     })
 }
@@ -920,6 +944,7 @@ mod tests {
                     kind: MemoryScopeKind::Trip,
                     id: Some(trip_id.to_owned()),
                 },
+                sensitivity: MemorySensitivity::Normal,
             })
         );
         assert_eq!(
@@ -935,6 +960,7 @@ mod tests {
                     kind: MemoryScopeKind::Global,
                     id: None,
                 },
+                sensitivity: MemorySensitivity::Normal,
             })
         );
         for invalid in [
@@ -982,6 +1008,7 @@ mod tests {
                     kind: MemoryScopeKind::Global,
                     id: None,
                 },
+                sensitivity: MemorySensitivity::Normal,
             })
         );
         assert_eq!(
@@ -997,6 +1024,7 @@ mod tests {
                     kind: MemoryScopeKind::Global,
                     id: None,
                 },
+                sensitivity: MemorySensitivity::Normal,
             })
         );
         for invalid in [
@@ -1007,6 +1035,8 @@ mod tests {
             json!({"content": "ok", "kind": "secret"}),
             json!({"content": "ok", "kind": 1}),
             json!({"content": "ok", "extra": true}),
+            json!({"content": "ok", "sensitivity": "secret"}),
+            json!({"content": "ok", "sensitivity": 1}),
         ] {
             assert_eq!(
                 parse_arguments(BuiltinTool::MemoryWrite, &invalid, &config),
@@ -1119,8 +1149,10 @@ mod tests {
                 "memory_id",
                 "pinned",
                 "provenance",
+                "redacted",
                 "scope_id",
                 "scope_kind",
+                "sensitivity",
                 "source_ref",
                 "status",
                 "updated_at",
