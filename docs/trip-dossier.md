@@ -132,7 +132,40 @@ global or a specific trip scope via `MemoryQuery.scope_kind`/`scope_id`. Confirm
 memories stay out of the global `<memory-profile>` runtime summary; global profile injection
 unchanged and only includes `scope_kind = global` entries.
 
+## Desktop UI
+
+Control Center includes a **Trips** section backed by three Tauri commands:
+
+- `trips_list` (`limit?`) lists the active agent's trips (most recently updated first).
+- `trip_dossier` (`tripId`, `limit?`) returns the trip plus bounded travelers, itinerary items,
+  bookings, tasks, and recent events.
+- `trip_update` (`input`) accepts the same typed `operation` objects and whitelist validation as the
+  model `trip_update` tool, calling `TripService` without policy bypass: invalid input, unknown
+  trips/records, and archived trips map to stable `invalid_input`, `trip_not_found`,
+  `trip_record_not_found`, and `trip_archived` IPC errors.
+
+The Trips pane has a trip selector, a create-trip form, editable trip details (title,
+destination, dates, timezone, status), traveler add form, itinerary and booking add/edit forms,
+task add/complete/reopen controls, recent event history, and pending trip-scoped memory
+suggestions with Confirm/Dismiss. All user and model content is rendered with `textContent`;
+all copy comes from the catalog with accessible labels. No booking/payment/notification/calendar
+side effects are performed.
+
+### Manual acceptance
+
+1. Open **Control Center → Trips** and create a trip with title, destination, dates, and an
+   IANA timezone such as `Asia/Tokyo`.
+2. Add a traveler, an itinerary item, a booking (kind/title/provider/confirmation reference/
+   currency/status), and a task.
+3. Edit the itinerary item or booking, mark the task complete, and confirm a pending trip-scoped
+   memory suggestion if one exists.
+4. Switch to another section and back, or restart the app, then reopen the trip from the selector:
+   the saved itinerary, booking status, completed task, recent event, and confirmed memory
+   remain.
+5. Ask the agent about the trip in chat; the next model turn receives the updated `trip_get`
+   result and `<active-trip>` context.
+
 ## Deferred follow-ups
 
-The Trip Dossier desktop UI is tracked separately under the **Memory System** milestone (#277).
-Automatic extraction/consolidation, semantic retrieval, and multi-device sync remain later phases.
+Automatic extraction/consolidation, semantic retrieval, and multi-device sync remain later phases
+under the **Memory System** milestone.

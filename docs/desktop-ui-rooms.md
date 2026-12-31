@@ -457,6 +457,15 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 - The shelf does not create or pretend to create slides, documents, or images, and has no result
   preview modal. Those are deferred with the deliverables milestone below.
 
+### Trips (Control Center)
+
+- The Control Center **Trips** section opens a compact Trip Dossier: trip selector/create form,
+  editable trip details, travelers, itinerary and booking forms, task completion/reopen, recent
+  activity, and pending trip-scoped memory suggestions.
+- `trips_list`, `trip_dossier`, and `trip_update` back the view; `trip_update` reuses the same
+  typed operation validation as the model tool. All copy is catalogued and content is rendered as
+  text.
+
 ### Memory drawer
 
 - The top bar **Memory** button opens a right-hand drawer. Only one of Artifacts, Memory, Skills,

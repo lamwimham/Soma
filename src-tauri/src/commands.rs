@@ -31,6 +31,9 @@ use agent_core::question_batch::{
 };
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
+use agent_core::trip::{
+    Trip, TripBooking, TripEvent, TripId, TripItineraryItem, TripTask, TripTraveler,
+};
 use agent_host::{DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot};
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
@@ -388,6 +391,78 @@ const UI_KEYS: &[&str] = &[
     "a11y.stop",
     "a11y.memory",
     "a11y.memory_list",
+    "error.trip_not_found",
+    "error.trip_record_not_found",
+    "error.trip_archived",
+    "ui.control.nav.trips",
+    "ui.trips.eyebrow",
+    "ui.trips.title",
+    "ui.trips.subtitle",
+    "ui.trips.new",
+    "ui.trips.select",
+    "ui.trips.none",
+    "ui.trips.create_title",
+    "ui.trips.save",
+    "ui.trips.saved",
+    "ui.trips.title_label",
+    "ui.trips.destination",
+    "ui.trips.timezone",
+    "ui.trips.starts_at",
+    "ui.trips.ends_at",
+    "ui.trips.status",
+    "ui.trips.status.planning",
+    "ui.trips.status.active",
+    "ui.trips.status.completed",
+    "ui.trips.status.archived",
+    "ui.trips.details",
+    "ui.trips.travelers",
+    "ui.trips.travelers_empty",
+    "ui.trips.traveler_name",
+    "ui.trips.traveler_relationship",
+    "ui.trips.add_traveler",
+    "ui.trips.itinerary",
+    "ui.trips.itinerary_empty",
+    "ui.trips.item_title",
+    "ui.trips.location",
+    "ui.trips.notes",
+    "ui.trips.position",
+    "ui.trips.add_item",
+    "ui.trips.edit",
+    "ui.trips.item_status.planned",
+    "ui.trips.item_status.confirmed",
+    "ui.trips.item_status.cancelled",
+    "ui.trips.bookings",
+    "ui.trips.bookings_empty",
+    "ui.trips.booking_kind",
+    "ui.trips.booking_title",
+    "ui.trips.provider",
+    "ui.trips.confirmation_ref",
+    "ui.trips.currency",
+    "ui.trips.add_booking",
+    "ui.trips.booking_kind.flight",
+    "ui.trips.booking_kind.lodging",
+    "ui.trips.booking_kind.train",
+    "ui.trips.booking_kind.car",
+    "ui.trips.booking_kind.activity",
+    "ui.trips.booking_kind.other",
+    "ui.trips.booking_status.planned",
+    "ui.trips.booking_status.confirmed",
+    "ui.trips.booking_status.cancelled",
+    "ui.trips.tasks",
+    "ui.trips.tasks_empty",
+    "ui.trips.task_title",
+    "ui.trips.due_at",
+    "ui.trips.add_task",
+    "ui.trips.complete",
+    "ui.trips.reopen",
+    "ui.trips.task_status.open",
+    "ui.trips.task_status.done",
+    "ui.trips.task_status.cancelled",
+    "ui.trips.events",
+    "ui.trips.events_empty",
+    "ui.trips.unscheduled",
+    "a11y.trip_select",
+    "a11y.trip_dossier",
     "a11y.skills",
     "a11y.skill_list",
     "a11y.mcp",
@@ -713,6 +788,16 @@ pub struct MemoryView {
     pub valid_to: Option<String>,
     pub supersedes_id: Option<String>,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TripDossierView {
+    pub trip: Trip,
+    pub travelers: Vec<TripTraveler>,
+    pub itinerary_items: Vec<TripItineraryItem>,
+    pub bookings: Vec<TripBooking>,
+    pub tasks: Vec<TripTask>,
+    pub events: Vec<TripEvent>,
 }
 
 #[derive(Serialize)]
@@ -2267,6 +2352,57 @@ pub async fn memory_dismiss(
 }
 
 #[tauri::command]
+pub async fn trips_list(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<Trip>, UiError> {
+    let limit = limit.unwrap_or(50).clamp(1, 100);
+    state
+        .host()
+        .list_trips(limit)
+        .await
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub async fn trip_dossier(
+    state: State<'_, AppState>,
+    trip_id: String,
+    limit: Option<usize>,
+) -> Result<TripDossierView, UiError> {
+    let trip_id = parse_trip_id(&state, &trip_id)?;
+    let limit = limit.unwrap_or(50).clamp(1, 100);
+    let dossier = state
+        .host()
+        .trip_dossier(trip_id, limit)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(TripDossierView {
+        trip: dossier.trip,
+        travelers: dossier.travelers,
+        itinerary_items: dossier.itinerary_items,
+        bookings: dossier.bookings,
+        tasks: dossier.tasks,
+        events: dossier.events,
+    })
+}
+
+#[tauri::command]
+pub async fn trip_update(
+    state: State<'_, AppState>,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, UiError> {
+    if !input.is_object() {
+        return Err(invalid_input(&state));
+    }
+    state
+        .host()
+        .apply_trip_update(input)
+        .await
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
 pub fn list_skills(state: State<'_, AppState>) -> Vec<SkillView> {
     skill_views(&state)
 }
@@ -2528,6 +2664,12 @@ pub async fn use_development_provider(state: State<'_, AppState>) -> Result<Boot
         message: state.translator.translate("ui.setup.error_connect", &[]),
     })?;
     Ok(bootstrap_view(&state))
+}
+
+fn parse_trip_id(state: &AppState, value: &str) -> Result<TripId, UiError> {
+    Uuid::parse_str(value.trim())
+        .map(TripId::from)
+        .map_err(|_| invalid_input(state))
 }
 
 fn parse_memory_id(state: &AppState, value: &str) -> Result<MemoryId, UiError> {
@@ -3160,6 +3302,13 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             "memory_invalid_transition",
             "error.memory_invalid_transition",
         ),
+        HostError::TripTool(code) => match *code {
+            "invalid_arguments" => ("invalid_input", "error.invalid_input"),
+            "trip_not_found" => ("trip_not_found", "error.trip_not_found"),
+            "trip_record_not_found" => ("trip_record_not_found", "error.trip_record_not_found"),
+            "trip_archived" => ("trip_archived", "error.trip_archived"),
+            _ => ("generic", "error.generic"),
+        },
         _ => ("generic", "error.generic"),
     };
     UiError {

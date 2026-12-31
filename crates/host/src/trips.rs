@@ -10,13 +10,14 @@ use agent_app::{
     TRIP_NOT_FOUND, TRIP_RECORD_NOT_FOUND,
 };
 use agent_core::conversation::ToolOutcome;
+use agent_core::identity::AgentDid;
 use agent_core::model::ModelToolDefinition;
 use agent_core::skill::SkillMetadata;
 use agent_core::trip::{
-    validate_trip_booking_reference, validate_trip_currency, validate_trip_timezone, TripBooking,
-    TripBookingId, TripBookingKind, TripBookingStatus, TripEvent, TripEventKind, TripId,
-    TripItineraryItem, TripItineraryItemId, TripItineraryItemStatus, TripStoreError, TripTask,
-    TripTaskId, TripTaskStatus, TripTraveler, TripTravelerId, MAX_TRIP_LIST_LIMIT,
+    validate_trip_booking_reference, validate_trip_currency, validate_trip_timezone, Trip,
+    TripBooking, TripBookingId, TripBookingKind, TripBookingStatus, TripEvent, TripEventKind,
+    TripId, TripItineraryItem, TripItineraryItemId, TripItineraryItemStatus, TripStoreError,
+    TripTask, TripTaskId, TripTaskStatus, TripTraveler, TripTravelerId, MAX_TRIP_LIST_LIMIT,
     MAX_TRIP_NOTES_BYTES, MAX_TRIP_SHORT_BYTES, MAX_TRIP_TITLE_BYTES,
 };
 use agent_infra::local::SqliteAgentStore;
@@ -177,42 +178,21 @@ impl TripExecutor {
             }
             TripTool::Get => {
                 let (trip_id, limit) = parse_get_arguments(arguments).map_err(tool_error)?;
-                let trip = service
-                    .get_trip(context.agent_did, trip_id)
-                    .await
-                    .map_err(trip_service_error)?;
-                let travelers = service
-                    .list_travelers(context.agent_did, trip_id, limit)
-                    .await
-                    .map_err(trip_service_error)?;
-                let itinerary_items = service
-                    .list_itinerary_items(context.agent_did, trip_id, limit)
-                    .await
-                    .map_err(trip_service_error)?;
-                let bookings = service
-                    .list_bookings(context.agent_did, trip_id, limit)
-                    .await
-                    .map_err(trip_service_error)?;
-                let tasks = service
-                    .list_tasks(context.agent_did, trip_id, limit)
-                    .await
-                    .map_err(trip_service_error)?;
-                let events = service
-                    .list_events(context.agent_did, trip_id, limit)
+                let dossier = load_dossier(&self.store, context.agent_did, trip_id, limit)
                     .await
                     .map_err(trip_service_error)?;
                 Ok(json!({
-                    "trip": trip,
-                    "travelers": travelers,
-                    "itinerary_items": itinerary_items,
-                    "bookings": bookings,
-                    "tasks": tasks,
-                    "events": events,
+                    "trip": dossier.trip,
+                    "travelers": dossier.travelers,
+                    "itinerary_items": dossier.itinerary_items,
+                    "bookings": dossier.bookings,
+                    "tasks": dossier.tasks,
+                    "events": dossier.events,
                 }))
             }
             TripTool::Update => {
                 let operation = parse_update_operation(arguments).map_err(tool_error)?;
-                execute_update(&service, context, operation).await
+                execute_update(&service, context.agent_did, context.now, operation).await
             }
         }
     }
@@ -252,6 +232,70 @@ impl ToolExecutor for TripExecutor {
             Ok(value) => ToolOutcome::Result { value },
             Err(outcome) => outcome,
         }
+    }
+}
+
+/// 供宿主与桌面 UI 复用的行程聚合快照。
+#[derive(Debug, Clone)]
+pub struct TripDossier {
+    pub trip: Trip,
+    pub travelers: Vec<TripTraveler>,
+    pub itinerary_items: Vec<TripItineraryItem>,
+    pub bookings: Vec<TripBooking>,
+    pub tasks: Vec<TripTask>,
+    pub events: Vec<TripEvent>,
+}
+
+pub(crate) async fn load_dossier(
+    store: &SqliteAgentStore,
+    agent_did: &AgentDid,
+    trip_id: TripId,
+    limit: usize,
+) -> Result<TripDossier, TripServiceError> {
+    let service = TripService::new(store, store);
+    let trip = service.get_trip(agent_did, trip_id).await?;
+    let travelers = service.list_travelers(agent_did, trip_id, limit).await?;
+    let itinerary_items = service
+        .list_itinerary_items(agent_did, trip_id, limit)
+        .await?;
+    let bookings = service.list_bookings(agent_did, trip_id, limit).await?;
+    let tasks = service.list_tasks(agent_did, trip_id, limit).await?;
+    let events = service.list_events(agent_did, trip_id, limit).await?;
+    Ok(TripDossier {
+        trip,
+        travelers,
+        itinerary_items,
+        bookings,
+        tasks,
+        events,
+    })
+}
+
+/// 宿主 UI 与模型工具共用的写路径：解析参数并执行同一套校验/用例。
+pub(crate) async fn run_update(
+    store: &SqliteAgentStore,
+    agent_did: &AgentDid,
+    now: DateTime<Utc>,
+    arguments: &Value,
+) -> ToolOutcome {
+    let operation = match parse_update_operation(arguments) {
+        Ok(operation) => operation,
+        Err(code) => return tool_error(code),
+    };
+    let service = TripService::new(store, store);
+    match execute_update(&service, agent_did, now, operation).await {
+        Ok(value) => ToolOutcome::Result { value },
+        Err(outcome) => outcome,
+    }
+}
+
+pub(crate) fn stable_error_code(code: &str) -> &'static str {
+    match code {
+        INVALID_ARGUMENTS => INVALID_ARGUMENTS,
+        TRIP_NOT_FOUND => TRIP_NOT_FOUND,
+        TRIP_RECORD_NOT_FOUND => TRIP_RECORD_NOT_FOUND,
+        TRIP_ARCHIVED => TRIP_ARCHIVED,
+        _ => TOOL_FAILED,
     }
 }
 
@@ -321,11 +365,11 @@ enum TripOperation {
 
 async fn execute_update(
     service: &TripService<'_>,
-    context: &ToolContext<'_>,
+    agent_did: &AgentDid,
+    now: DateTime<Utc>,
     operation: TripOperation,
 ) -> Result<Value, ToolOutcome> {
-    let now = context.now;
-    let agent_did = context.agent_did.clone();
+    let agent_did = agent_did.clone();
     match operation {
         TripOperation::CreateTrip {
             title,
@@ -1145,16 +1189,19 @@ fn parse_event_kind(value: &str) -> Option<TripEventKind> {
     }
 }
 
-fn trip_service_error(error: TripServiceError) -> ToolOutcome {
-    let code = match error {
+pub(crate) fn trip_service_error_code(error: TripServiceError) -> &'static str {
+    match error {
         TripServiceError::Validation(_) => INVALID_ARGUMENTS,
         TripServiceError::Store(TripStoreError::NotFound) => TRIP_NOT_FOUND,
         TripServiceError::Store(TripStoreError::InvalidLimit) => INVALID_ARGUMENTS,
         TripServiceError::Store(_) => TOOL_FAILED,
         TripServiceError::Memory(_) => TOOL_FAILED,
         TripServiceError::TripArchived => TRIP_ARCHIVED,
-    };
-    tool_error(code)
+    }
+}
+
+fn trip_service_error(error: TripServiceError) -> ToolOutcome {
+    tool_error(trip_service_error_code(error))
 }
 
 fn tool_error(code: &str) -> ToolOutcome {

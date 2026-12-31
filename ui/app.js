@@ -76,6 +76,13 @@ const state = {
     memoryCandidates: [],
     memoryQuery: '',
     memoryBusy: false,
+    trips: [],
+    selectedTripId: null,
+    tripDossier: null,
+    tripSuggestions: [],
+    tripLoading: false,
+    tripEditingItineraryId: null,
+    tripEditingBookingId: null,
     skills: [],
     skillsBusy: false,
     mcpServers: [],
@@ -2985,6 +2992,11 @@ const state = {
       showProjectsError('');
       renderProjectsControl();
       loadProjectOverview();
+    } else if (section === 'trips') {
+      showTripStatus('');
+      showTripError('');
+      renderTripSelect();
+      loadTrips();
     } else if (section === 'memory') {
       renderMemoryList();
       renderMemoryCandidates();
@@ -3274,6 +3286,651 @@ const state = {
       state.memoryBusy = false;
       updateMemoryBusy();
     }
+  }
+
+  /* ---------- trips ---------- */
+
+  function showTripStatus(message) {
+    const node = $('tripStatus');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function showTripError(message) {
+    const node = $('tripError');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function tripErrorMessage(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text('error.generic');
+  }
+
+  function tripDateInputValue(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function tripDateIso(input) {
+    const value = input && typeof input.value === 'string' ? input.value.trim() : '';
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+
+  function tripField(labelKey, control) {
+    const label = create('label', 'field');
+    label.append(create('span', '', text(labelKey)), control);
+    return label;
+  }
+
+  function tripTextInput(value, placeholder = '') {
+    const input = create('input');
+    input.type = 'text';
+    input.value = value || '';
+    if (placeholder) input.placeholder = placeholder;
+    return input;
+  }
+
+  function tripDateInput(value) {
+    const input = create('input');
+    input.type = 'datetime-local';
+    input.value = tripDateInputValue(value);
+    return input;
+  }
+
+  function tripSelectControl(options, value, labelPrefix) {
+    const select = create('select');
+    options.forEach((option) => {
+      const node = create('option', '', text(`${labelPrefix}.${option}`, String(option)));
+      node.value = option;
+      select.append(node);
+    });
+    select.value = options.includes(value) ? value : options[0];
+    return select;
+  }
+
+  function tripDateDisplay(value) {
+    return value ? formatMemoryTime(value) : text('ui.trips.unscheduled');
+  }
+
+  function tripStatusLabel(prefix, status) {
+    return text(`${prefix}.${status}`, String(status || ''));
+  }
+
+  function renderTripSelect() {
+    const select = $('tripSelect');
+    if (!select) return;
+    select.replaceChildren();
+    if (!state.trips.length) {
+      const option = create('option', '', text('ui.trips.none'));
+      option.value = '';
+      select.append(option);
+      select.disabled = true;
+      return;
+    }
+    select.disabled = false;
+    state.trips.forEach((trip) => {
+      const option = create(
+        'option',
+        '',
+        `${trip.title} · ${tripStatusLabel('ui.trips.status', trip.status)}`,
+      );
+      option.value = trip.trip_id;
+      select.append(option);
+    });
+    select.value = state.selectedTripId || state.trips[0].trip_id;
+  }
+
+  async function loadTrips() {
+    if (state.tripLoading) return;
+    state.tripLoading = true;
+    try {
+      const trips = await invoke('trips_list', { limit: 50 });
+      state.trips = Array.isArray(trips) ? trips : [];
+      if (!state.trips.some((trip) => trip.trip_id === state.selectedTripId)) {
+        const preferred =
+          state.trips.find((trip) => trip.status === 'active') ||
+          state.trips.find((trip) => trip.status === 'planning') ||
+          state.trips[0];
+        state.selectedTripId = preferred ? preferred.trip_id : null;
+      }
+      renderTripSelect();
+      if (state.selectedTripId) await loadTripDossier(state.selectedTripId);
+      else {
+        state.tripDossier = null;
+        state.tripSuggestions = [];
+        renderTripDossier();
+      }
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    } finally {
+      state.tripLoading = false;
+    }
+  }
+
+  async function loadTripDossier(tripId) {
+    const [dossier, candidates] = await Promise.all([
+      invoke('trip_dossier', { tripId, limit: 50 }),
+      invoke('memory_candidates', { limit: 50 }).catch(() => []),
+    ]);
+    if (state.selectedTripId !== tripId) return;
+    state.tripDossier = dossier;
+    state.tripSuggestions = (Array.isArray(candidates) ? candidates : []).filter(
+      (item) => item.scope_kind === 'trip' && item.scope_id === tripId,
+    );
+    renderTripDossier();
+  }
+
+  async function submitTripUpdate(input, statusKey) {
+    showTripError('');
+    showTripStatus('');
+    try {
+      const result = await invoke('trip_update', { input });
+      state.tripEditingItineraryId = null;
+      state.tripEditingBookingId = null;
+      await loadTrips();
+      showTripStatus(text(statusKey));
+      return result;
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+      return null;
+    }
+  }
+
+  async function submitTripCreate(event) {
+    event.preventDefault();
+    showTripError('');
+    showTripStatus('');
+    const title = $('tripCreateTitle').value.trim();
+    if (!title) {
+      showTripError(text('error.invalid_input'));
+      return;
+    }
+    const input = { operation: 'create_trip', title };
+    const destination = $('tripCreateDestination').value.trim();
+    if (destination) input.destination = destination;
+    const timezone = $('tripCreateTimezone').value.trim();
+    if (timezone) input.timezone = timezone;
+    const starts = tripDateIso($('tripCreateStarts'));
+    if (starts) input.starts_at = starts;
+    const ends = tripDateIso($('tripCreateEnds'));
+    if (ends) input.ends_at = ends;
+    try {
+      const result = await invoke('trip_update', { input });
+      $('tripCreateForm').hidden = true;
+      $('tripCreateForm').reset();
+      state.selectedTripId = result && result.trip ? result.trip.trip_id : null;
+      state.tripEditingItineraryId = null;
+      state.tripEditingBookingId = null;
+      await loadTrips();
+      showTripStatus(text('ui.trips.saved'));
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    }
+  }
+
+  function renderTripDossier() {
+    const root = $('tripDossier');
+    if (!root) return;
+    root.replaceChildren();
+    const dossier = state.tripDossier;
+    if (!dossier) {
+      root.append(create('div', 'trip-empty', text(state.trips.length ? 'ui.trips.select' : 'ui.trips.none')));
+      return;
+    }
+    if (state.tripSuggestions.length) root.append(renderTripSuggestions());
+    root.append(renderTripDetails(dossier.trip));
+    root.append(renderTripTravelers(dossier));
+    root.append(renderTripItinerary(dossier));
+    root.append(renderTripBookings(dossier));
+    root.append(renderTripTasks(dossier));
+    root.append(renderTripEvents(dossier.events || []));
+  }
+
+  function renderTripSuggestions() {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.memory.candidates_title')));
+    state.tripSuggestions.forEach((item) => {
+      const article = create('article', 'memory-item memory-candidate');
+      article.append(create('p', 'memory-content', item.content || ''));
+      const actions = create('div', 'memory-actions');
+      const confirm = create('button', 'memory-action memory-confirm', text('ui.memory.confirm'));
+      confirm.type = 'button';
+      const dismiss = create('button', 'memory-action', text('ui.memory.dismiss'));
+      dismiss.type = 'button';
+      const settle = async (command, statusKey) => {
+        confirm.disabled = true;
+        dismiss.disabled = true;
+        try {
+          await invoke(command, { memoryId: item.memory_id });
+          await loadTripDossier(state.selectedTripId);
+          showTripError('');
+          showTripStatus(text(statusKey));
+        } catch (error) {
+          confirm.disabled = false;
+          dismiss.disabled = false;
+          showTripError(tripErrorMessage(error));
+        }
+      };
+      confirm.addEventListener('click', () => settle('memory_confirm', 'memory.confirmed'));
+      dismiss.addEventListener('click', () => settle('memory_dismiss', 'memory.dismissed'));
+      actions.append(confirm, dismiss);
+      article.append(actions);
+      section.append(article);
+    });
+    return section;
+  }
+
+  function renderTripDetails(trip) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.details')));
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const title = tripTextInput(trip.title);
+    const destination = tripTextInput(trip.destination || '');
+    const timezone = tripTextInput(trip.timezone || '', 'Asia/Tokyo');
+    const starts = tripDateInput(trip.starts_at);
+    const ends = tripDateInput(trip.ends_at);
+    const status = tripSelectControl(
+      ['planning', 'active', 'completed', 'archived'],
+      trip.status,
+      'ui.trips.status',
+    );
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.title_label', title),
+      tripField('ui.trips.destination', destination),
+      tripField('ui.trips.starts_at', starts),
+      tripField('ui.trips.ends_at', ends),
+      tripField('ui.trips.timezone', timezone),
+      tripField('ui.trips.status', status),
+    );
+    const actions = create('div', 'memory-actions');
+    const save = create('button', 'memory-submit', text('ui.trips.save'));
+    save.type = 'submit';
+    actions.append(save);
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: 'update_trip',
+        trip_id: trip.trip_id,
+        title: trimmed,
+        status: status.value,
+      };
+      if (destination.value.trim()) input.destination = destination.value.trim();
+      if (timezone.value.trim()) input.timezone = timezone.value.trim();
+      const start = tripDateIso(starts);
+      if (start) input.starts_at = start;
+      const end = tripDateIso(ends);
+      if (end) input.ends_at = end;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripTravelers(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.travelers')));
+    const travelers = dossier.travelers || [];
+    if (!travelers.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.travelers_empty')));
+    }
+    travelers.forEach((traveler) => {
+      const line = traveler.relationship
+        ? `${traveler.name} · ${traveler.relationship}`
+        : traveler.name;
+      section.append(create('p', 'trip-item-meta', line));
+    });
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const name = tripTextInput('');
+    const relationship = tripTextInput('');
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.traveler_name', name),
+      tripField('ui.trips.traveler_relationship', relationship),
+    );
+    const actions = create('div', 'memory-actions');
+    const add = create('button', 'memory-submit', text('ui.trips.add_traveler'));
+    add.type = 'submit';
+    actions.append(add);
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = name.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: 'save_traveler',
+        trip_id: dossier.trip.trip_id,
+        name: trimmed,
+      };
+      if (relationship.value.trim()) input.relationship = relationship.value.trim();
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripItinerary(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.itinerary')));
+    const items = dossier.itinerary_items || [];
+    if (!items.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.itinerary_empty')));
+    }
+    items.forEach((item) => {
+      const card = create('article', 'memory-item');
+      const head = create('div', 'memory-item-head');
+      head.append(
+        create(
+          'span',
+          'memory-kind',
+          `${tripStatusLabel('ui.trips.item_status', item.status)} · ${item.position}`,
+        ),
+        create('span', 'memory-time', tripDateDisplay(item.starts_at)),
+      );
+      card.append(head, create('p', 'memory-content', item.title));
+      const meta = [
+        item.location,
+        item.ends_at ? `${text('ui.trips.ends_at')}: ${tripDateDisplay(item.ends_at)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      if (meta) card.append(create('p', 'trip-item-meta', meta));
+      const actions = create('div', 'trip-item-actions');
+      const edit = create('button', 'memory-action', text('ui.trips.edit'));
+      edit.type = 'button';
+      edit.addEventListener('click', () => {
+        state.tripEditingItineraryId = item.itinerary_item_id;
+        renderTripDossier();
+      });
+      actions.append(edit);
+      card.append(actions);
+      section.append(card);
+    });
+    const editing = state.tripEditingItineraryId
+      ? items.find((item) => item.itinerary_item_id === state.tripEditingItineraryId)
+      : null;
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const title = tripTextInput(editing ? editing.title : '');
+    const location = tripTextInput(editing ? editing.location || '' : '');
+    const starts = tripDateInput(editing ? editing.starts_at : null);
+    const ends = tripDateInput(editing ? editing.ends_at : null);
+    const status = tripSelectControl(
+      ['planned', 'confirmed', 'cancelled'],
+      editing ? editing.status : 'planned',
+      'ui.trips.item_status',
+    );
+    const position = tripTextInput(editing ? String(editing.position) : '0');
+    position.type = 'number';
+    position.min = '0';
+    position.max = '100000';
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.item_title', title),
+      tripField('ui.trips.location', location),
+      tripField('ui.trips.starts_at', starts),
+      tripField('ui.trips.ends_at', ends),
+      tripField('ui.trips.status', status),
+      tripField('ui.trips.position', position),
+    );
+    const actions = create('div', 'memory-actions');
+    const save = create('button', 'memory-submit', text(editing ? 'ui.trips.save' : 'ui.trips.add_item'));
+    save.type = 'submit';
+    actions.append(save);
+    if (editing) {
+      const cancel = create('button', 'memory-action', text('action.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        state.tripEditingItineraryId = null;
+        renderTripDossier();
+      });
+      actions.append(cancel);
+    }
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: 'save_itinerary_item',
+        trip_id: dossier.trip.trip_id,
+        title: trimmed,
+        status: status.value,
+        position: Number.parseInt(position.value || '0', 10) || 0,
+      };
+      if (editing) input.record_id = editing.itinerary_item_id;
+      if (location.value.trim()) input.location = location.value.trim();
+      const start = tripDateIso(starts);
+      if (start) input.starts_at = start;
+      const end = tripDateIso(ends);
+      if (end) input.ends_at = end;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripBookings(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.bookings')));
+    const bookings = dossier.bookings || [];
+    if (!bookings.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.bookings_empty')));
+    }
+    bookings.forEach((booking) => {
+      const card = create('article', 'memory-item');
+      const head = create('div', 'memory-item-head');
+      head.append(
+        create(
+          'span',
+          'memory-kind',
+          `${tripStatusLabel('ui.trips.booking_status', booking.status)} · ${tripStatusLabel('ui.trips.booking_kind', booking.kind)}`,
+        ),
+        create('span', 'memory-time', tripDateDisplay(booking.starts_at)),
+      );
+      card.append(head, create('p', 'memory-content', booking.title));
+      const meta = [
+        booking.provider,
+        booking.confirmation_ref ? `${text('ui.trips.confirmation_ref')}: ${booking.confirmation_ref}` : '',
+        booking.currency,
+        booking.ends_at ? `${text('ui.trips.ends_at')}: ${tripDateDisplay(booking.ends_at)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      if (meta) card.append(create('p', 'trip-item-meta', meta));
+      const actions = create('div', 'trip-item-actions');
+      const edit = create('button', 'memory-action', text('ui.trips.edit'));
+      edit.type = 'button';
+      edit.addEventListener('click', () => {
+        state.tripEditingBookingId = booking.booking_id;
+        renderTripDossier();
+      });
+      actions.append(edit);
+      card.append(actions);
+      section.append(card);
+    });
+    const editing = state.tripEditingBookingId
+      ? bookings.find((booking) => booking.booking_id === state.tripEditingBookingId)
+      : null;
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const kind = tripSelectControl(
+      ['flight', 'lodging', 'train', 'car', 'activity', 'other'],
+      editing ? editing.kind : 'flight',
+      'ui.trips.booking_kind',
+    );
+    const title = tripTextInput(editing ? editing.title : '');
+    const provider = tripTextInput(editing ? editing.provider || '' : '');
+    const confirmationRef = tripTextInput(editing ? editing.confirmation_ref || '' : '');
+    const currency = tripTextInput(editing ? editing.currency || '' : '', 'JPY');
+    currency.maxLength = 3;
+    const starts = tripDateInput(editing ? editing.starts_at : null);
+    const ends = tripDateInput(editing ? editing.ends_at : null);
+    const status = tripSelectControl(
+      ['planned', 'confirmed', 'cancelled'],
+      editing ? editing.status : 'planned',
+      'ui.trips.booking_status',
+    );
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.booking_kind', kind),
+      tripField('ui.trips.booking_title', title),
+      tripField('ui.trips.provider', provider),
+      tripField('ui.trips.confirmation_ref', confirmationRef),
+      tripField('ui.trips.currency', currency),
+      tripField('ui.trips.starts_at', starts),
+      tripField('ui.trips.ends_at', ends),
+      tripField('ui.trips.status', status),
+    );
+    const actions = create('div', 'memory-actions');
+    const save = create('button', 'memory-submit', text(editing ? 'ui.trips.save' : 'ui.trips.add_booking'));
+    save.type = 'submit';
+    actions.append(save);
+    if (editing) {
+      const cancel = create('button', 'memory-action', text('action.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        state.tripEditingBookingId = null;
+        renderTripDossier();
+      });
+      actions.append(cancel);
+    }
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: 'save_booking',
+        trip_id: dossier.trip.trip_id,
+        kind: kind.value,
+        title: trimmed,
+        status: status.value,
+      };
+      if (editing) input.record_id = editing.booking_id;
+      if (provider.value.trim()) input.provider = provider.value.trim();
+      if (confirmationRef.value.trim()) input.confirmation_ref = confirmationRef.value.trim();
+      if (currency.value.trim()) input.currency = currency.value.trim().toUpperCase();
+      const start = tripDateIso(starts);
+      if (start) input.starts_at = start;
+      const end = tripDateIso(ends);
+      if (end) input.ends_at = end;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripTasks(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.tasks')));
+    const tasks = dossier.tasks || [];
+    if (!tasks.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.tasks_empty')));
+    }
+    tasks.forEach((task) => {
+      const card = create('article', 'memory-item');
+      const head = create('div', 'memory-item-head');
+      head.append(
+        create('span', 'memory-kind', tripStatusLabel('ui.trips.task_status', task.status)),
+        create('span', 'memory-time', task.due_at ? `${text('ui.trips.due_at')}: ${tripDateDisplay(task.due_at)}` : ''),
+      );
+      card.append(head, create('p', 'memory-content', task.title));
+      if (task.status !== 'cancelled') {
+        const actions = create('div', 'trip-item-actions');
+        const toggle = create(
+          'button',
+          'memory-action',
+          text(task.status === 'done' ? 'ui.trips.reopen' : 'ui.trips.complete'),
+        );
+        toggle.type = 'button';
+        toggle.addEventListener('click', () => {
+          submitTripUpdate(
+            {
+              operation: 'save_task',
+              trip_id: dossier.trip.trip_id,
+              record_id: task.task_id,
+              status: task.status === 'done' ? 'open' : 'done',
+            },
+            'ui.trips.saved',
+          );
+        });
+        actions.append(toggle);
+        card.append(actions);
+      }
+      section.append(card);
+    });
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const title = tripTextInput('');
+    const due = tripDateInput(null);
+    const grid = create('div', 'trip-grid');
+    grid.append(tripField('ui.trips.task_title', title), tripField('ui.trips.due_at', due));
+    const actions = create('div', 'memory-actions');
+    const add = create('button', 'memory-submit', text('ui.trips.add_task'));
+    add.type = 'submit';
+    actions.append(add);
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = { operation: 'save_task', trip_id: dossier.trip.trip_id, title: trimmed };
+      const dueAt = tripDateIso(due);
+      if (dueAt) input.due_at = dueAt;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripEvents(events) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.events')));
+    if (!events.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.events_empty')));
+      return section;
+    }
+    events.slice(0, 10).forEach((event) => {
+      const summary =
+        event && event.payload && typeof event.payload.summary === 'string'
+          ? event.payload.summary
+          : event.kind || '';
+      section.append(
+        create(
+          'p',
+          'trip-item-meta',
+          `${formatMemoryTime(event.created_at)} · ${summary}`,
+        ),
+      );
+    });
+    return section;
   }
 
   /* ---------- skills ---------- */
@@ -4218,6 +4875,29 @@ const state = {
     });
     $('memorySearchForm').addEventListener('submit', searchMemory);
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
+    $('tripNewBtn').addEventListener('click', () => {
+      const form = $('tripCreateForm');
+      form.hidden = !form.hidden;
+      if (!form.hidden) $('tripCreateTitle').focus({ preventScroll: true });
+    });
+    $('tripCreateCancel').addEventListener('click', () => {
+      $('tripCreateForm').hidden = true;
+    });
+    $('tripCreateForm').addEventListener('submit', submitTripCreate);
+    $('tripSelect').addEventListener('change', (event) => {
+      state.selectedTripId = event.target.value || null;
+      state.tripEditingItineraryId = null;
+      state.tripEditingBookingId = null;
+      showTripError('');
+      showTripStatus('');
+      if (state.selectedTripId) {
+        loadTripDossier(state.selectedTripId).catch((error) => showTripError(tripErrorMessage(error)));
+      } else {
+        state.tripDossier = null;
+        state.tripSuggestions = [];
+        renderTripDossier();
+      }
+    });
     $('skillsRefreshBtn').addEventListener('click', () => loadSkills(true));
     $('mcpRefreshBtn').addEventListener('click', () => loadMcp());
     $('workspaceChip').addEventListener('click', chooseWorkspaceFolder);
