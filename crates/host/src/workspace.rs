@@ -10,9 +10,9 @@ use std::path::{Component, Path, PathBuf};
 
 use agent_app::agent::AgentLoopConfig;
 use agent_app::{
-    Invocation, ToolContext, ToolExecutor, FILE_NOT_FOUND, FILE_NOT_TEXT, FILE_TOO_LARGE,
-    INVALID_ARGUMENTS, SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED, WORKSPACE_CHANGED,
-    WORKSPACE_UNAVAILABLE,
+    local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, FILE_NOT_FOUND,
+    FILE_NOT_TEXT, FILE_TOO_LARGE, INVALID_ARGUMENTS, SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED,
+    WORKSPACE_CHANGED, WORKSPACE_UNAVAILABLE,
 };
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::ProjectId;
@@ -494,6 +494,11 @@ pub(crate) fn workspace_tool_error(error: WorkspaceError) -> &'static str {
     }
 }
 
+struct WriteFileInvocation {
+    relative: String,
+    content: String,
+}
+
 /// 宿主侧的工作区写入执行器。每次调用按会话归属解析项目根目录。
 pub(crate) struct WorkspaceFileExecutor {
     workspace: WorkspaceBinding,
@@ -516,11 +521,11 @@ impl ToolExecutor for WorkspaceFileExecutor {
         arguments: &Value,
         _config: &AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
-        parse_write_file_arguments(arguments)?;
-        Ok(Invocation::External {
-            name: WRITE_FILE_TOOL.to_owned(),
-            arguments: arguments.clone(),
-        })
+        let (relative, content) = parse_write_file_arguments(arguments)?;
+        Ok(Invocation::Local(LocalInvocation::new(
+            WRITE_FILE_TOOL,
+            WriteFileInvocation { relative, content },
+        )))
     }
 
     async fn execute(
@@ -529,12 +534,10 @@ impl ToolExecutor for WorkspaceFileExecutor {
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
-        let Invocation::External { name, arguments } = invocation else {
+        let Some(invocation) = local_payload::<WriteFileInvocation>(invocation, WRITE_FILE_TOOL)
+        else {
             return error(TOOL_FAILED);
         };
-        if name != WRITE_FILE_TOOL {
-            return error(TOOL_FAILED);
-        }
         if !self.permission_mode.get().allows_workspace_writes() {
             return error(PERMISSION_DENIED);
         }
@@ -542,15 +545,11 @@ impl ToolExecutor for WorkspaceFileExecutor {
             Ok(root) => root,
             Err(failure) => return error(workspace_tool_error(failure)),
         };
-        let (relative, content) = match parse_write_file_arguments(arguments) {
-            Ok(parsed) => parsed,
-            Err(code) => return error(code),
-        };
-        match write_file(&root, &relative, &content) {
+        match write_file(&root, &invocation.relative, &invocation.content) {
             Ok(()) => ToolOutcome::Result {
                 value: json!({
-                    "path": relative,
-                    "bytes": content.len(),
+                    "path": invocation.relative,
+                    "bytes": invocation.content.len(),
                 }),
             },
             Err(code) => error(code),
@@ -576,6 +575,13 @@ impl WorkspaceReadTool {
             Self::Grep => WORKSPACE_GREP_TOOL,
         }
     }
+}
+
+enum WorkspaceReadInvocation {
+    List(ListArguments),
+    Read(ReadArguments),
+    Glob(GlobArguments),
+    Grep(GrepArguments),
 }
 
 /// 只读工作区工具执行器：列出目录、按行读取文本，不修改文件系统，也不受权限模式限制。
@@ -606,24 +612,24 @@ impl ToolExecutor for WorkspaceReadExecutor {
         arguments: &Value,
         _config: &AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
-        match self.tool {
+        let invocation = match self.tool {
             WorkspaceReadTool::List => {
-                parse_list_arguments(arguments)?;
+                WorkspaceReadInvocation::List(parse_list_arguments(arguments)?)
             }
             WorkspaceReadTool::Read => {
-                parse_read_arguments(arguments)?;
+                WorkspaceReadInvocation::Read(parse_read_arguments(arguments)?)
             }
             WorkspaceReadTool::Glob => {
-                parse_glob_arguments(arguments)?;
+                WorkspaceReadInvocation::Glob(parse_glob_arguments(arguments)?)
             }
             WorkspaceReadTool::Grep => {
-                parse_grep_arguments(arguments)?;
+                WorkspaceReadInvocation::Grep(parse_grep_arguments(arguments)?)
             }
-        }
-        Ok(Invocation::External {
-            name: self.tool.name().to_owned(),
-            arguments: arguments.clone(),
-        })
+        };
+        Ok(Invocation::Local(LocalInvocation::new(
+            self.tool.name(),
+            invocation,
+        )))
     }
 
     async fn execute(
@@ -632,30 +638,34 @@ impl ToolExecutor for WorkspaceReadExecutor {
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
-        let Invocation::External { name, arguments } = invocation else {
+        let Some(invocation) =
+            local_payload::<WorkspaceReadInvocation>(invocation, self.tool.name())
+        else {
             return error(TOOL_FAILED);
         };
-        if name != self.tool.name() {
-            return error(TOOL_FAILED);
-        }
         let root = match self.workspace.resolve_root(context.scope).await {
             Ok(root) => root,
             Err(failure) => return error(workspace_tool_error(failure)),
         };
-        match self.tool {
-            WorkspaceReadTool::List => execute_list(&root, arguments, self.max_output),
-            WorkspaceReadTool::Read => execute_read(&root, arguments, self.max_output),
-            WorkspaceReadTool::Glob => execute_glob(&root, arguments, self.max_output),
-            WorkspaceReadTool::Grep => execute_grep(&root, arguments, self.max_output),
+        match invocation {
+            WorkspaceReadInvocation::List(arguments) => {
+                execute_list_parsed(&root, arguments, self.max_output)
+            }
+            WorkspaceReadInvocation::Read(arguments) => {
+                execute_read_parsed(&root, arguments, self.max_output)
+            }
+            WorkspaceReadInvocation::Glob(arguments) => {
+                execute_glob_parsed(&root, arguments, self.max_output)
+            }
+            WorkspaceReadInvocation::Grep(arguments) => {
+                execute_grep_parsed(&root, arguments, self.max_output)
+            }
         }
     }
 }
 
-fn execute_list(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
-    let (path, depth) = match parse_list_arguments(arguments) {
-        Ok(parsed) => parsed,
-        Err(code) => return error(code),
-    };
+fn execute_list_parsed(root: &Path, arguments: &ListArguments, max_output: usize) -> ToolOutcome {
+    let (path, depth) = (&arguments.path, arguments.depth);
     match list_entries_bounded(root, path.as_deref(), depth) {
         Ok((entries, truncated)) => ToolOutcome::Result {
             value: bounded_list_value(
@@ -671,11 +681,7 @@ fn execute_list(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcom
     }
 }
 
-fn execute_read(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
-    let parsed = match parse_read_arguments(arguments) {
-        Ok(parsed) => parsed,
-        Err(code) => return error(code),
-    };
+fn execute_read_parsed(root: &Path, parsed: &ReadArguments, max_output: usize) -> ToolOutcome {
     let file = match read_file(root, &parsed.path) {
         Ok(file) => file,
         Err(failure) => return error(read_tool_error(failure)),
@@ -708,13 +714,20 @@ fn execute_read(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcom
     }
 }
 
+#[derive(Clone)]
+struct ListArguments {
+    path: Option<String>,
+    depth: usize,
+}
+
+#[derive(Clone)]
 struct ReadArguments {
     path: String,
     offset: usize,
     limit: usize,
 }
 
-fn parse_list_arguments(arguments: &Value) -> Result<(Option<String>, usize), &'static str> {
+fn parse_list_arguments(arguments: &Value) -> Result<ListArguments, &'static str> {
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
     if object.keys().any(|key| key != "path" && key != "depth") {
         return Err(INVALID_ARGUMENTS);
@@ -737,7 +750,7 @@ fn parse_list_arguments(arguments: &Value) -> Result<(Option<String>, usize), &'
         }
         None => 1,
     };
-    Ok((path, depth))
+    Ok(ListArguments { path, depth })
 }
 
 fn parse_read_arguments(arguments: &Value) -> Result<ReadArguments, &'static str> {
@@ -780,12 +793,14 @@ fn parse_read_arguments(arguments: &Value) -> Result<ReadArguments, &'static str
     })
 }
 
+#[derive(Clone)]
 struct GlobArguments {
     pattern: String,
     segments: Vec<String>,
     path: Option<String>,
 }
 
+#[derive(Clone)]
 struct GrepArguments {
     pattern: String,
     path: Option<String>,
@@ -1063,11 +1078,7 @@ fn clip_grep_line(line: &str) -> String {
     clipped
 }
 
-fn execute_glob(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
-    let parsed = match parse_glob_arguments(arguments) {
-        Ok(parsed) => parsed,
-        Err(code) => return error(code),
-    };
+fn execute_glob_parsed(root: &Path, parsed: &GlobArguments, max_output: usize) -> ToolOutcome {
     let (files, walk_truncated) = match walk_files(root, parsed.path.as_deref()) {
         Ok(walk) => walk,
         Err(WorkspaceError::Unavailable | WorkspaceError::Overlap) => {
@@ -1098,11 +1109,7 @@ fn execute_glob(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcom
     }
 }
 
-fn execute_grep(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
-    let parsed = match parse_grep_arguments(arguments) {
-        Ok(parsed) => parsed,
-        Err(code) => return error(code),
-    };
+fn execute_grep_parsed(root: &Path, parsed: &GrepArguments, max_output: usize) -> ToolOutcome {
     let (files, walk_truncated) = match walk_files(root, parsed.path.as_deref()) {
         Ok(walk) => walk,
         Err(WorkspaceError::Unavailable | WorkspaceError::Overlap) => {
@@ -1212,6 +1219,38 @@ fn read_tool_error(error: WorkspaceError) -> &'static str {
 fn error(code: &'static str) -> ToolOutcome {
     ToolOutcome::Error {
         code: code.to_owned(),
+    }
+}
+
+#[cfg(test)]
+fn execute_list(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
+    match parse_list_arguments(arguments) {
+        Ok(parsed) => execute_list_parsed(root, &parsed, max_output),
+        Err(code) => error(code),
+    }
+}
+
+#[cfg(test)]
+fn execute_read(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
+    match parse_read_arguments(arguments) {
+        Ok(parsed) => execute_read_parsed(root, &parsed, max_output),
+        Err(code) => error(code),
+    }
+}
+
+#[cfg(test)]
+fn execute_glob(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
+    match parse_glob_arguments(arguments) {
+        Ok(parsed) => execute_glob_parsed(root, &parsed, max_output),
+        Err(code) => error(code),
+    }
+}
+
+#[cfg(test)]
+fn execute_grep(root: &Path, arguments: &Value, max_output: usize) -> ToolOutcome {
+    match parse_grep_arguments(arguments) {
+        Ok(parsed) => execute_grep_parsed(root, &parsed, max_output),
+        Err(code) => error(code),
     }
 }
 

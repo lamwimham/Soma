@@ -1584,6 +1584,7 @@ impl<'a> AgentLoop<'a> {
                 | Invocation::MemoryPropose { .. }
                 | Invocation::MemoryWrite { .. }
                 | Invocation::MemoryGet { .. }
+                | Invocation::Local(_)
                 | Invocation::External { .. } => None,
             };
 
