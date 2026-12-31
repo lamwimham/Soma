@@ -12,6 +12,7 @@ pub const MAX_TRIP_TITLE_BYTES: usize = 200;
 pub const MAX_TRIP_SHORT_BYTES: usize = 200;
 pub const MAX_TRIP_NOTES_BYTES: usize = 2000;
 pub const MAX_TRIP_EVENT_PAYLOAD_BYTES: usize = 8192;
+pub const MAX_TRIP_EVENT_SUMMARY_BYTES: usize = 1000;
 
 macro_rules! trip_id {
     ($name:ident) => {
@@ -271,14 +272,7 @@ impl Trip {
         if let Some(timezone) = &self.timezone {
             validate_trip_timezone(timezone)?;
         }
-        if let Some(ends_at) = self.ends_at {
-            let Some(starts_at) = self.starts_at else {
-                return Err(TripValidationError::InvalidTimeRange);
-            };
-            if starts_at >= ends_at {
-                return Err(TripValidationError::InvalidTimeRange);
-            }
-        }
+        validate_trip_time_range(self.starts_at, self.ends_at, true)?;
         Ok(())
     }
 }
@@ -379,14 +373,7 @@ impl TripItineraryItem {
             false,
         )?;
         validate_optional("itinerary notes", &self.notes, MAX_TRIP_NOTES_BYTES, true)?;
-        if let Some(ends_at) = self.ends_at {
-            let Some(starts_at) = self.starts_at else {
-                return Err(TripValidationError::InvalidTimeRange);
-            };
-            if starts_at >= ends_at {
-                return Err(TripValidationError::InvalidTimeRange);
-            }
-        }
+        validate_trip_time_range(self.starts_at, self.ends_at, true)?;
         Ok(())
     }
 }
@@ -453,14 +440,7 @@ impl TripBooking {
             validate_trip_currency(currency)?;
         }
         validate_optional("booking notes", &self.notes, MAX_TRIP_NOTES_BYTES, true)?;
-        if let Some(ends_at) = self.ends_at {
-            let Some(starts_at) = self.starts_at else {
-                return Err(TripValidationError::InvalidTimeRange);
-            };
-            if starts_at >= ends_at {
-                return Err(TripValidationError::InvalidTimeRange);
-            }
-        }
+        validate_trip_time_range(self.starts_at, self.ends_at, true)?;
         Ok(())
     }
 }
@@ -540,6 +520,14 @@ impl TripEvent {
         if !self.payload.is_object() {
             return Err(TripValidationError::InvalidEventPayload);
         }
+        if self
+            .payload
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|summary| summary.len() > MAX_TRIP_EVENT_SUMMARY_BYTES)
+        {
+            return Err(TripValidationError::InvalidEventPayload);
+        }
         let encoded = serde_json::to_vec(&self.payload)
             .map_err(|_| TripValidationError::InvalidEventPayload)?;
         if encoded.len() > MAX_TRIP_EVENT_PAYLOAD_BYTES {
@@ -601,6 +589,30 @@ pub fn validate_trip_booking_reference(value: &str) -> Result<(), TripValidation
         return Err(TripValidationError::InvalidReference);
     }
     Ok(())
+}
+
+/// 供工具/输入端复用的文本校验，避免在 host 再复制长度与控制字符规则。
+pub fn validate_trip_input_text(
+    value: &str,
+    max_bytes: usize,
+    multiline: bool,
+) -> Result<(), TripValidationError> {
+    validate_required("trip field", value, max_bytes, multiline)
+}
+
+/// 统一的行程时间范围校验：结束时间必须有开始时间（按场景要求）且严格晚于开始。
+pub fn validate_trip_time_range(
+    starts_at: Option<DateTime<Utc>>,
+    ends_at: Option<DateTime<Utc>>,
+    require_start: bool,
+) -> Result<(), TripValidationError> {
+    match (starts_at, ends_at) {
+        (Some(starts_at), Some(ends_at)) if starts_at >= ends_at => {
+            Err(TripValidationError::InvalidTimeRange)
+        }
+        (None, Some(_)) if require_start => Err(TripValidationError::InvalidTimeRange),
+        _ => Ok(()),
+    }
 }
 
 fn validate_required(

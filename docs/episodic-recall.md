@@ -20,6 +20,15 @@ active model context. Compaction does not remove history from recall: shadowed m
 searchable and retrievable, and checkpoint summaries are separate hits with their checkpoint ID.
 Cross-agent lookup returns not found/empty.
 
+## Ports and use cases
+
+`agent-core::recall` owns the recall domain types (`SessionSearchQuery`, `SessionSearchHit`,
+`SessionEntry`, `SessionHitKind`), query bounds/validation (`MAX_SESSION_SEARCH_LIMIT`,
+`MAX_SESSION_QUERY_BYTES`), and the `SessionRecallStore` port. `agent-infra`'s SQLite adapter
+implements that port; `agent-app::session_recall::SessionRecallService` is the application use
+case. The host session tool only parses typed local arguments and calls the service, so host and
+future clients share the same recall boundary and limits.
+
 ## Tools
 
 Two read-only host tools share action `session.read` / resource `session/history` through the M1
@@ -40,4 +49,5 @@ the system prompt, and carries no authority.
 `crates/infra/tests/episodic_recall.rs` covers FTS/literal/Unicode queries, word-order matching,
 compaction shadowing and checkpoint hits, conversation/project filters, cross-agent isolation,
 reference limits, reasoning exclusion, and v10→v11 backfill. Host tests cover tool execution,
-missing/cross-agent references, and policy denial.
+missing/cross-agent references, and policy denial. `SessionRecallService` contract coverage
+verifies search/entry use cases and query validation through the core port.
