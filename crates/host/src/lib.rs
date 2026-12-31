@@ -344,10 +344,22 @@ impl WorkspaceToolKind {
         if !has_default_root {
             return Vec::new();
         }
-        let mut tools = vec![Self::List, Self::Read, Self::Glob, Self::Grep, Self::Write];
         #[cfg(target_os = "macos")]
-        tools.extend([Self::ListScripts, Self::RunScript]);
-        tools
+        {
+            vec![
+                Self::List,
+                Self::Read,
+                Self::Glob,
+                Self::Grep,
+                Self::Write,
+                Self::ListScripts,
+                Self::RunScript,
+            ]
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            vec![Self::List, Self::Read, Self::Glob, Self::Grep, Self::Write]
+        }
     }
 
     fn name(self) -> &'static str {
