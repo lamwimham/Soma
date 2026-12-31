@@ -18,7 +18,10 @@ use agent_core::hook::{
     HOOK_FAILED, HOOK_INVALID_OUTPUT, HOOK_TIMEOUT, HOOK_UNAVAILABLE,
 };
 use agent_core::identity::DeviceId;
-use agent_core::memory::{MemoryEmbedder, MemoryStore, MAX_MEMORY_QUERY_LIMIT};
+use agent_core::memory::{
+    MemoryEmbedder, MemoryMaintenanceRequest, MemoryMaintenanceStore, MemoryStore,
+    MAX_MEMORY_QUERY_LIMIT,
+};
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelResponse, ModelStreamObserver,
     ModelToolCall,
@@ -291,6 +294,7 @@ pub struct AgentLoop<'a> {
     model_stream: Option<&'a dyn ModelStreamObserver>,
     hooks: Hooks<'a>,
     trips: Option<&'a dyn TripStore>,
+    memory_maintenance: Option<&'a dyn MemoryMaintenanceStore>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -346,6 +350,7 @@ impl<'a> AgentLoop<'a> {
             model_stream: None,
             hooks,
             trips: None,
+            memory_maintenance: None,
         }
     }
 
@@ -381,6 +386,13 @@ impl<'a> AgentLoop<'a> {
     /// 注入行程存储端口：用于 `<active-trip>` 上下文和 trip 作用域记忆校验。
     pub fn with_trips(mut self, trips: &'a dyn TripStore) -> Self {
         self.trips = Some(trips);
+        self
+    }
+
+    /// Enqueue long-term memory work after a committed checkpoint. Headless callers without a
+    /// queue retain the synchronous fallback for deterministic tests and embedded use.
+    pub fn with_memory_maintenance(mut self, queue: &'a dyn MemoryMaintenanceStore) -> Self {
+        self.memory_maintenance = Some(queue);
         self
     }
 
@@ -1354,20 +1366,31 @@ impl<'a> AgentLoop<'a> {
                     {
                         Ok(checkpoint) => {
                             if self.config.memory_extraction_enabled {
-                                let service = MemoryService::new(self.memory);
-                                let _ = service
-                                    .extract_candidates_from_summary(
-                                        &facts.scope.agent_did,
-                                        checkpoint.checkpoint_id,
-                                        &checkpoint.summary,
-                                        facts.now,
-                                        self.config.max_extracted_memory_candidates,
-                                        self.config.memory_extractor.as_deref(),
-                                    )
-                                    .await;
-                                let _ = service
-                                    .consolidate(&facts.scope.agent_did, facts.now, 100)
-                                    .await;
+                                if let Some(queue) = self.memory_maintenance {
+                                    let _ = queue
+                                        .enqueue_memory_maintenance(MemoryMaintenanceRequest {
+                                            agent_did: facts.scope.agent_did.clone(),
+                                            checkpoint_id: checkpoint.checkpoint_id,
+                                            summary: checkpoint.summary.clone(),
+                                            created_at: facts.now,
+                                        })
+                                        .await;
+                                } else {
+                                    let service = MemoryService::new(self.memory);
+                                    let _ = service
+                                        .extract_candidates_from_summary(
+                                            &facts.scope.agent_did,
+                                            checkpoint.checkpoint_id,
+                                            &checkpoint.summary,
+                                            facts.now,
+                                            self.config.max_extracted_memory_candidates,
+                                            self.config.memory_extractor.as_deref(),
+                                        )
+                                        .await;
+                                    let _ = service
+                                        .consolidate(&facts.scope.agent_did, facts.now, 100)
+                                        .await;
+                                }
                             }
                             CompactionStep::Compacted(CompactionApplied {
                                 compacted_messages: prepared.shadowed_messages,

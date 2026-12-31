@@ -25,6 +25,7 @@ pub use workspace::{WorkspaceEntry, WorkspaceError, WorkspaceFile};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ use agent_app::authorization::{
 };
 use agent_app::hooks::Hooks;
 use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
-use agent_app::memory::{MemoryService, MemoryServiceError};
+use agent_app::memory::{MemoryExtractor, MemoryService, MemoryServiceError};
 use agent_app::skill::{
     LoadedSkill, SkillCatalog, SkillDiscoveryError, SkillLoadError, SkillResolveError, SkillRoot,
     SkillSource,
@@ -58,8 +59,8 @@ use agent_core::identity::{
     AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, QuestionId, TaskId, UserId,
 };
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryScopeKind,
-    MemorySensitivity,
+    MemoryId, MemoryItem, MemoryKind, MemoryMaintenanceJob, MemoryMatch, MemoryProvenance,
+    MemoryQuery, MemoryScopeKind, MemorySensitivity,
 };
 use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
 use agent_core::project::{
@@ -317,6 +318,71 @@ pub struct DesktopHost {
     /// 已注册 MCP 工具名到策略 destination 的映射；目录同步时整体替换。
     mcp_tools: Mutex<HashMap<String, ActionDestination>>,
     terminals: Mutex<terminal::TerminalRegistry>,
+    memory_worker: Arc<MemoryMaintenanceWorker>,
+}
+
+struct MemoryMaintenanceWorker {
+    store: SqliteAgentStore,
+    agent_did: AgentDid,
+    clock: Clock,
+    max_candidates: usize,
+    extractor: Option<Arc<dyn MemoryExtractor>>,
+    running: AtomicBool,
+}
+
+impl MemoryMaintenanceWorker {
+    fn start(self: &Arc<Self>) {
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let worker = Arc::clone(self);
+        tokio::spawn(async move {
+            worker.run().await;
+            worker.running.store(false, Ordering::Release);
+        });
+    }
+
+    async fn run(&self) {
+        while let Some(now) = (self.clock)() {
+            let job = match self
+                .store
+                .claim_memory_maintenance(&self.agent_did, now)
+                .await
+            {
+                Ok(Some(job)) => job,
+                Ok(None) | Err(_) => break,
+            };
+            let result = self.process(&job).await;
+            let finish_now = (self.clock)().unwrap_or(now);
+            let error = result.err().map(|error| error.to_string());
+            let _ = self
+                .store
+                .finish_memory_maintenance(job.job_id, finish_now, error.as_deref())
+                .await;
+        }
+    }
+
+    async fn process(&self, job: &MemoryMaintenanceJob) -> Result<(), MemoryServiceError> {
+        let service = MemoryService::new(&self.store);
+        service
+            .extract_candidates_from_summary(
+                &job.request.agent_did,
+                job.request.checkpoint_id,
+                &job.request.summary,
+                job.request.created_at,
+                self.max_candidates,
+                self.extractor.as_deref(),
+            )
+            .await?;
+        service
+            .consolidate(&job.request.agent_did, job.request.created_at, 100)
+            .await?;
+        Ok(())
+    }
 }
 
 struct WasmPluginPolicy {
@@ -721,6 +787,14 @@ impl DesktopHost {
         };
         #[cfg(not(feature = "wasm-plugins"))]
         let wasm_plugins = HashMap::new();
+        let memory_worker = Arc::new(MemoryMaintenanceWorker {
+            store: store.clone(),
+            agent_did: config.agent_did.clone(),
+            clock: Arc::clone(&clock),
+            max_candidates: config.loop_config.max_extracted_memory_candidates,
+            extractor: config.loop_config.memory_extractor.clone(),
+            running: AtomicBool::new(false),
+        });
         Ok(Self {
             config,
             store,
@@ -738,6 +812,7 @@ impl DesktopHost {
             mcp,
             mcp_tools: Mutex::new(HashMap::new()),
             terminals: Mutex::new(terminal::TerminalRegistry::new()),
+            memory_worker,
         })
     }
 
@@ -852,6 +927,9 @@ impl DesktopHost {
         confirmed: Option<ConfirmedProject>,
     ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
+        if self.config.loop_config.memory_extraction_enabled {
+            self.memory_worker.start();
+        }
         // 回合开始时固定归属与工作区根；确认记录不一致时不加载 Hook、不接纳输入。
         let snapshot = self.workspace.snapshot(scope).await?;
         if let Some(confirmed) = confirmed {
@@ -926,12 +1004,13 @@ impl DesktopHost {
             Some(&self.store),
         )
         .with_trips(&self.store)
+        .with_memory_maintenance(&self.store)
         .with_hooks(hooks);
         let agent_loop = match observer {
             Some(observer) => agent_loop.with_model_stream(observer),
             None => agent_loop,
         };
-        Ok(agent_loop
+        let outcome = agent_loop
             .run_turn(
                 TurnRequest {
                     scope,
@@ -943,7 +1022,11 @@ impl DesktopHost {
                 },
                 cancellation,
             )
-            .await?)
+            .await?;
+        if self.config.loop_config.memory_extraction_enabled {
+            self.memory_worker.start();
+        }
+        Ok(outcome)
     }
 
     /// 替换插件 hook 来源；被禁用或移除的插件在下一回合不再注册其 hook。
@@ -2160,6 +2243,18 @@ impl DesktopHost {
     pub async fn inspect_memory(&self, memory_id: MemoryId) -> Result<MemoryItem, HostError> {
         Ok(MemoryService::new(&self.store)
             .inspect(&self.config.agent_did, memory_id)
+            .await?)
+    }
+
+    pub async fn update_memory(
+        &self,
+        memory_id: MemoryId,
+        content: String,
+        sensitivity: MemorySensitivity,
+    ) -> Result<MemoryItem, HostError> {
+        let now = self.now()?;
+        Ok(MemoryService::new(&self.store)
+            .update(&self.config.agent_did, memory_id, content, sensitivity, now)
             .await?)
     }
 

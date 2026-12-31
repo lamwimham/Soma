@@ -473,17 +473,18 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
 - The top bar **Memory** button opens a right-hand drawer. Only one of Artifacts, Memory, Skills,
   and MCP is open at a time; the drawer is in-flow on wide windows and an overlay at ≤980 px,
   matching Artifacts.
-- **Pending suggestions** loads `memory_candidates` when the pane opens and shows model-proposed
-  entries with **Confirm** (`memory_confirm`) and **Dismiss** (`memory_dismiss`) actions.
+- **Needs your attention** loads `memory_candidates` when the pane opens. Automatic low-risk
+  memories are already active and do not create a user task. Only uncertain or sensitive entries
+  appear here with **Confirm** (`memory_confirm`) and **Dismiss** (`memory_dismiss`) actions.
   Confirmed entries become active and enter later search/profile context; dismissed entries are
-  archived. The section stays hidden when there are no suggestions.
+  archived. The section stays hidden when there are no entries.
 - **Search** calls `memory_search` with a non-empty query and renders matching active items.
   **Save** calls `memory_capture`, prepends the new item when no search is active, and reports the
   catalog confirmation.
 - **Inspect** calls `memory_inspect` and reveals the memory ID, status, source, updated time,
-  confidence, optional validity end, and scope inline. **Delete** requires a second **Confirm
-  delete** click, then calls `memory_delete` and removes the item; a restart re-searches from the
-  database.
+  confidence, optional validity end, and scope inline. **Edit** calls `memory_update` and keeps the
+  existing memory identity and scope. **Delete** requires a second **Confirm delete** click, then
+  calls `memory_delete` and removes the item. A restart re-searches from the database.
 - Memory content and tool fields are rendered as text, never HTML. The drawer is keyboard
   accessible and closes with Escape or its Close button.
 
@@ -572,6 +573,7 @@ New or extended Tauri commands:
 | `memory_search` | `query`, `limit?` | Matching agent-scoped `MemoryView` items, at most the requested limit. |
 | `memory_capture` | `content` | New `MemoryView` with fact kind, user-authored source, and the desktop reference. |
 | `memory_inspect` | `memoryId` | The inspected `MemoryView` (Tauri camelCase argument). |
+| `memory_update` | `memoryId`, `content`, `sensitivity?` | Updates an active or review entry after redaction and validation while preserving identity and scope. |
 | `memory_delete` | `memoryId` | `Ok(())`; removes the item from the agent-scoped store. |
 | `memory_candidates` | `limit?` | Pending candidate `MemoryView` items from model proposals, at most the requested limit. |
 | `memory_confirm` | `memoryId` | Confirms a candidate, activating it and superseding any referenced older entry. |

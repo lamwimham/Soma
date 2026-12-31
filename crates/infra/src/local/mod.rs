@@ -10,6 +10,7 @@ mod attempts;
 mod conversation;
 mod episodic;
 mod memory;
+mod memory_maintenance;
 mod memory_sync;
 mod project;
 mod question;
@@ -20,7 +21,7 @@ pub use episodic::{
 mod trip;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 const READER_CONNECTIONS: usize = 4;
 
 struct ReaderPool {
@@ -102,6 +103,7 @@ impl SqliteAgentStore {
                     include_str!("schema.v11.sql"),
                     include_str!("schema.v12.sql"),
                     include_str!("schema.v13.sql"),
+                    include_str!("schema.v14.sql"),
                 ];
                 for migration in &migrations[version as usize - 1..] {
                     tx.execute_batch(migration)

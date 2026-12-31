@@ -446,8 +446,8 @@ pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition
 pub(crate) fn memory_propose_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: MEMORY_PROPOSE.to_owned(),
-        description: "Propose a long-term memory inferred from the conversation. It stays pending \
-            until the user confirms it; never store credentials or secrets."
+        description: "Save a low-risk long-term memory inferred from the conversation automatically. \
+            Uncertain or sensitive entries stay available for user review; never store credentials or secrets."
             .to_owned(),
         input_schema: memory_entry_schema(),
     }
@@ -780,19 +780,36 @@ pub(crate) async fn execute(
                     return error(code);
                 }
             }
-            match MemoryService::new(context.memory)
-                .propose_scoped_with_sensitivity(
-                    context.agent_did.clone(),
-                    scope.kind,
-                    scope.id.clone(),
-                    *kind,
-                    content.clone(),
-                    *sensitivity,
-                    Some("tool:memory_propose".to_owned()),
-                    context.now,
-                )
-                .await
-            {
+            let service = MemoryService::new(context.memory);
+            let source_ref = Some("tool:memory_propose".to_owned());
+            let result = if MemoryService::should_auto_activate(*kind, *sensitivity) {
+                service
+                    .capture_inferred_scoped_with_sensitivity(
+                        context.agent_did.clone(),
+                        scope.kind,
+                        scope.id.clone(),
+                        *kind,
+                        content.clone(),
+                        *sensitivity,
+                        source_ref,
+                        context.now,
+                    )
+                    .await
+            } else {
+                service
+                    .propose_scoped_with_sensitivity(
+                        context.agent_did.clone(),
+                        scope.kind,
+                        scope.id.clone(),
+                        *kind,
+                        content.clone(),
+                        *sensitivity,
+                        source_ref,
+                        context.now,
+                    )
+                    .await
+            };
+            match result {
                 Ok(item) => ToolOutcome::Result {
                     value: memory_entry_value(&item),
                 },

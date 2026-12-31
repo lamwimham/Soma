@@ -5269,14 +5269,14 @@ async fn compaction_extracts_bounded_candidates_from_checkpoint_summary() {
     run_turn(&agent_loop, &scope, TurnInput::UserMessage(third), "")
         .await
         .unwrap();
-    let candidates = store
-        .list(&scope.agent_did, MemoryStatus::Candidate, 10)
+    let active = store
+        .list(&scope.agent_did, MemoryStatus::Active, 10)
         .await
         .unwrap();
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].content, "prefers window seats");
-    assert_eq!(candidates[0].status, MemoryStatus::Candidate);
-    assert_eq!(candidates[0].kind, MemoryKind::Preference);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].content, "prefers window seats");
+    assert_eq!(active[0].status, MemoryStatus::Active);
+    assert_eq!(active[0].kind, MemoryKind::Preference);
     let checkpoint = store
         .active_history(&scope, 100)
         .await
@@ -5284,11 +5284,11 @@ async fn compaction_extracts_bounded_candidates_from_checkpoint_summary() {
         .checkpoint
         .unwrap();
     assert_eq!(
-        candidates[0].source_ref.as_deref(),
+        active[0].source_ref.as_deref(),
         Some(format!("compaction:{}", checkpoint.checkpoint_id).as_str())
     );
     assert!(store
-        .list(&scope.agent_did, MemoryStatus::Active, 10)
+        .list(&scope.agent_did, MemoryStatus::Candidate, 10)
         .await
         .unwrap()
         .is_empty());

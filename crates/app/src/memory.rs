@@ -143,7 +143,44 @@ impl<'a> MemoryService<'a> {
         Ok(item)
     }
 
-    /// 模型提出的记忆先进入 candidate，必须由用户确认后才会生效。
+    /// Store a low-risk inferred memory as active. The caller must apply the
+    /// automatic-memory policy before using this path.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn capture_inferred_scoped_with_sensitivity(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        sensitivity: MemorySensitivity,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        self.capture_scoped_with_sensitivity(
+            agent_did,
+            scope_kind,
+            scope_id,
+            kind,
+            content,
+            sensitivity,
+            MemoryProvenance::AgentInferred,
+            source_ref,
+            now,
+        )
+        .await
+    }
+
+    /// Automatic memory is limited to durable, low-risk preference-like facts.
+    pub fn should_auto_activate(kind: MemoryKind, sensitivity: MemorySensitivity) -> bool {
+        sensitivity == MemorySensitivity::Normal
+            && matches!(
+                kind,
+                MemoryKind::Preference | MemoryKind::Constraint | MemoryKind::PastTripInsight
+            )
+    }
+
+    /// 模型提出的记忆按自动记忆策略决定是否立即生效。
     pub async fn propose(
         &self,
         agent_did: AgentDid,
@@ -355,6 +392,29 @@ impl<'a> MemoryService<'a> {
         Ok(item)
     }
 
+    /// Update an active or review memory while preserving its identity and scope.
+    pub async fn update(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        content: String,
+        sensitivity: MemorySensitivity,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        let mut item = self.store.get(agent_did, memory_id).await?;
+        if !matches!(item.status, MemoryStatus::Active | MemoryStatus::Candidate) {
+            return Err(MemoryServiceError::InvalidTransition);
+        }
+        item.content = content.trim().to_owned();
+        item.sensitivity = sensitivity;
+        item.updated_at = now;
+        item.revision = item.revision.saturating_add(1);
+        item.sanitize_secrets();
+        item.validate()?;
+        self.store.upsert(item.clone()).await?;
+        Ok(redact_item(item))
+    }
+
     pub async fn search(
         &self,
         agent_did: &AgentDid,
@@ -558,7 +618,7 @@ impl<'a> MemoryService<'a> {
         Ok(redact_item(self.store.get(agent_did, memory_id).await?))
     }
 
-    /// 从 compaction 摘要抽取有界候选；不自动激活，重复/已有摘要幂等跳过。
+    /// 从 compaction 摘要抽取有界记忆；低风险条目自动激活，其余保留待处理。
     #[allow(clippy::too_many_arguments)]
     pub async fn extract_candidates_from_summary(
         &self,
@@ -606,7 +666,11 @@ impl<'a> MemoryService<'a> {
                 Some(source_ref.clone()),
                 now,
             )?;
-            item.status = MemoryStatus::Candidate;
+            item.status = if Self::should_auto_activate(item.kind, item.sensitivity) {
+                MemoryStatus::Active
+            } else {
+                MemoryStatus::Candidate
+            };
             item.confidence = draft.confidence.clamp(0.0, 1.0);
             item.valid_from = draft.valid_from;
             item.valid_to = draft.valid_to;
@@ -624,6 +688,22 @@ impl<'a> MemoryService<'a> {
             item.supersedes_id = superseded.map(|item| item.memory_id);
             item.validate()?;
             self.store.upsert(item.clone()).await?;
+            if item.status == MemoryStatus::Active {
+                if let Some(previous) = superseded {
+                    let mut previous = previous.clone();
+                    previous.status = MemoryStatus::Superseded;
+                    previous.updated_at = now;
+                    previous.revision = previous.revision.saturating_add(1);
+                    previous.validate()?;
+                    self.store.upsert(previous.clone()).await?;
+                    if let Some(existing_item) = existing
+                        .iter_mut()
+                        .find(|existing_item| existing_item.memory_id == previous.memory_id)
+                    {
+                        *existing_item = previous;
+                    }
+                }
+            }
             if item.supersedes_id.is_some() {
                 report.supersessions = report.supersessions.saturating_add(1);
             }

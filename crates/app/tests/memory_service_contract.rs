@@ -788,39 +788,49 @@ async fn extracts_bounded_idempotent_candidates_and_proposes_supersession() {
     let owner = did("did:web:owner.example");
     let now = Utc::now();
     let checkpoint = Uuid::now_v7();
-    let summary = "## Objective\n- The user prefers window seats.\n- The user is allergic to peanuts.\n- Last trip: buy JR pass early.\n- Weather was sunny.\n- The user likes tea password=hunter2.";
+    let summary = "## Objective\n- The user prefers window seats.\n- The user is allergic to peanuts.\n- Last trip: buy JR pass early.\n- The user lives in Kyoto.\n- Weather was sunny.\n- The user likes tea password=hunter2.";
 
     let report = service
         .extract_candidates_from_summary(&owner, checkpoint, summary, now, 5, None)
         .await
         .unwrap();
-    assert_eq!(report.created, 4);
+    assert_eq!(report.created, 5);
     assert_eq!(report.supersessions, 0);
     let candidates = service.list_candidates(&owner, 10).await.unwrap();
-    assert_eq!(candidates.len(), 4);
-    assert!(candidates
+    assert_eq!(candidates.len(), 1);
+    let fact = candidates
         .iter()
-        .all(|item| item.status == MemoryStatus::Candidate
-            && item.provenance == MemoryProvenance::AgentInferred
-            && item.source_ref.as_deref() == Some(&format!("compaction:{checkpoint}"))));
-    let preference = candidates
+        .find(|item| item.content == "lives in Kyoto")
+        .expect("fact extracted");
+    assert_eq!(fact.kind, MemoryKind::Fact);
+    assert_eq!(fact.status, MemoryStatus::Candidate);
+    assert_eq!(fact.provenance, MemoryProvenance::AgentInferred);
+    assert_eq!(
+        fact.source_ref.as_deref(),
+        Some(format!("compaction:{checkpoint}").as_str())
+    );
+    let active = service.list_active(&owner, 10).await.unwrap();
+    assert_eq!(active.len(), 4);
+    let preference = active
         .iter()
         .find(|item| item.content == "prefers window seats")
         .expect("preference extracted");
     assert_eq!(preference.kind, MemoryKind::Preference);
     assert_eq!(preference.confidence, 0.55);
-    let constraint = candidates
+    let constraint = active
         .iter()
         .find(|item| item.kind == MemoryKind::Constraint)
-        .unwrap();
+        .expect("constraint extracted");
     assert!(constraint.content.contains("allergic to peanuts"));
-    let tea = candidates
+    let tea = active
         .iter()
         .find(|item| item.content.contains("likes tea"))
         .unwrap();
     assert!(tea.redacted);
     assert!(!tea.content.contains("hunter2"));
-    assert!(service.list_active(&owner, 10).await.unwrap().is_empty());
+    assert!(active
+        .iter()
+        .any(|item| item.kind == MemoryKind::PastTripInsight));
 
     // 重复运行幂等；不重复生成候选。
     let repeat = service
@@ -828,7 +838,7 @@ async fn extracts_bounded_idempotent_candidates_and_proposes_supersession() {
         .await
         .unwrap();
     assert_eq!(repeat.created, 0);
-    assert_eq!(repeat.duplicates, 4);
+    assert_eq!(repeat.duplicates, 5);
 
     // 外部抽取器失败时 fail-open 回退到确定性抽取。
     let fallback = service
@@ -871,20 +881,19 @@ async fn extracts_bounded_idempotent_candidates_and_proposes_supersession() {
         .unwrap();
     assert_eq!(report.created, 1);
     assert_eq!(report.supersessions, 1);
-    let candidate = service.list_candidates(&owner, 10).await.unwrap().remove(0);
-    assert_eq!(candidate.supersedes_id, Some(existing.memory_id));
-    assert_eq!(
-        service
-            .inspect(&owner, existing.memory_id)
-            .await
-            .unwrap()
-            .status,
-        MemoryStatus::Active
-    );
-    service
-        .confirm(&owner, candidate.memory_id, now + TimeDelta::seconds(1))
+    assert!(service
+        .list_candidates(&owner, 10)
         .await
-        .unwrap();
+        .unwrap()
+        .is_empty());
+    let replacement = service
+        .list_active(&owner, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.content == "prefers aisle seats on flights")
+        .expect("replacement activated");
+    assert_eq!(replacement.supersedes_id, Some(existing.memory_id));
     assert_eq!(
         service
             .inspect(&owner, existing.memory_id)
@@ -909,7 +918,7 @@ async fn extracts_bounded_idempotent_candidates_and_proposes_supersession() {
         .await
         .unwrap();
     assert_eq!(report.created, 1);
-    assert_eq!(capped.list_candidates(&owner, 10).await.unwrap().len(), 1);
+    assert_eq!(capped.list_active(&owner, 10).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

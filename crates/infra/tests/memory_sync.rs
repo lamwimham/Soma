@@ -607,7 +607,7 @@ async fn schema_v13_backfills_eligible_memory_idempotently_and_starts_outbox() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 13);
+    assert_eq!(version, 14);
     let backfilled: Vec<String> = connection
         .prepare("SELECT memory_id FROM memory_sync_changes ORDER BY seq")
         .unwrap()

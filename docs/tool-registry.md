@@ -32,8 +32,9 @@
   has one dispatch path. `memory_search` is read-only and returns active, valid entries with
   status, scope, confidence, pinned, and validity fields; optional `scope_kind` (`global`/`trip`)
   and `scope_id` narrow results. `memory_propose` and `memory_write` are side-effecting tools:
-  propose creates a pending candidate that must be confirmed in the Memory pane, while write
-  saves an active entry for explicit user remember requests; both accept the same optional trip
+  propose activates clear low-risk preferences, constraints, and past-trip insights automatically;
+  uncertain or sensitive proposals remain optional review entries. Write saves an active entry for
+  explicit user remember requests; both accept the same optional trip
   scope, validated against the active agent's trip store. Both require a `memory.write` policy
   rule and are recorded through the dispatch journal. `trip_list` and `trip_get` are read-only
   tools with action `trip.read` and resources `trip/list` / `trip/dossier`; `trip_update` is
