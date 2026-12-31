@@ -6,8 +6,9 @@ use agent_core::memory::{
     MemoryProvenance, MemoryQuery, MemoryQueryError, MemoryScopeKind, MemorySensitivity,
     MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use thiserror::Error;
+use uuid::Uuid;
 
 pub const PROPOSED_MEMORY_CONFIDENCE: f64 = 0.6;
 
@@ -23,6 +24,50 @@ pub enum MemoryServiceError {
     InvalidTransition,
     #[error("memory item cannot supersede the referenced memory")]
     InvalidSupersession,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtractedCandidate {
+    pub kind: MemoryKind,
+    pub content: String,
+    pub confidence: f64,
+    pub valid_from: Option<DateTime<Utc>>,
+    pub valid_to: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExtractionReport {
+    pub created: usize,
+    pub duplicates: usize,
+    pub supersessions: usize,
+    pub skipped: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConsolidationReport {
+    pub scanned: usize,
+    pub archived_expired: usize,
+    pub archived_duplicates: usize,
+    pub decayed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum MemoryExtractionError {
+    #[error("memory extraction is unavailable")]
+    Unavailable,
+    #[error("memory extraction input is invalid")]
+    InvalidInput,
+}
+
+/// 可选的外部抽取端口；未提供或失败时使用确定性离线抽取。
+#[async_trait::async_trait]
+pub trait MemoryExtractor: Send + Sync + std::fmt::Debug {
+    async fn extract(
+        &self,
+        checkpoint_id: Uuid,
+        summary: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<ExtractedCandidate>, MemoryExtractionError>;
 }
 
 pub struct MemoryService<'a> {
@@ -513,6 +558,160 @@ impl<'a> MemoryService<'a> {
         Ok(redact_item(self.store.get(agent_did, memory_id).await?))
     }
 
+    /// 从 compaction 摘要抽取有界候选；不自动激活，重复/已有摘要幂等跳过。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn extract_candidates_from_summary(
+        &self,
+        agent_did: &AgentDid,
+        checkpoint_id: Uuid,
+        summary: &str,
+        now: DateTime<Utc>,
+        max_candidates: usize,
+        extractor: Option<&dyn MemoryExtractor>,
+    ) -> Result<ExtractionReport, MemoryServiceError> {
+        let max_candidates = max_candidates.clamp(1, 10);
+        let summary = summary.trim();
+        if summary.is_empty() {
+            return Ok(empty_extraction_report());
+        }
+        let drafts = match extractor {
+            Some(extractor) => match extractor.extract(checkpoint_id, summary, now).await {
+                Ok(drafts) if !drafts.is_empty() => drafts,
+                _ => deterministic_extract(summary, now),
+            },
+            None => deterministic_extract(summary, now),
+        };
+        let mut existing = self
+            .store
+            .list(agent_did, MemoryStatus::Active, MAX_MEMORY_QUERY_LIMIT)
+            .await?;
+        existing.extend(
+            self.store
+                .list(agent_did, MemoryStatus::Candidate, MAX_MEMORY_QUERY_LIMIT)
+                .await?,
+        );
+        let source_ref = format!("compaction:{checkpoint_id}");
+        let mut report = ExtractionReport::default();
+        for draft in drafts.into_iter().take(max_candidates) {
+            let content = draft.content.trim();
+            if content.is_empty() || content.len() > 1024 {
+                report.skipped = report.skipped.saturating_add(1);
+                continue;
+            }
+            let mut item = MemoryItem::new(
+                agent_did.clone(),
+                draft.kind,
+                content.to_owned(),
+                MemoryProvenance::AgentInferred,
+                Some(source_ref.clone()),
+                now,
+            )?;
+            item.status = MemoryStatus::Candidate;
+            item.confidence = draft.confidence.clamp(0.0, 1.0);
+            item.valid_from = draft.valid_from;
+            item.valid_to = draft.valid_to;
+            item.sanitize_secrets();
+            item.validate()?;
+            let normalized = normalize_content(&item.content);
+            if existing
+                .iter()
+                .any(|existing| normalize_content(&existing.content) == normalized)
+            {
+                report.duplicates = report.duplicates.saturating_add(1);
+                continue;
+            }
+            let superseded = best_supersession(&existing, &normalized);
+            item.supersedes_id = superseded.map(|item| item.memory_id);
+            item.validate()?;
+            self.store.upsert(item.clone()).await?;
+            if item.supersedes_id.is_some() {
+                report.supersessions = report.supersessions.saturating_add(1);
+            }
+            report.created = report.created.saturating_add(1);
+            existing.push(item);
+        }
+        Ok(report)
+    }
+
+    /// 确定性维护：归档过期条目与重复条目，并对长期未更新的非置顶条目做单次置信度下限调整。
+    pub async fn consolidate(
+        &self,
+        agent_did: &AgentDid,
+        now: DateTime<Utc>,
+        max_items: usize,
+    ) -> Result<ConsolidationReport, MemoryServiceError> {
+        let max_items = max_items.clamp(1, MAX_MEMORY_QUERY_LIMIT);
+        let mut items = self
+            .store
+            .list(agent_did, MemoryStatus::Active, max_items)
+            .await?;
+        items.extend(
+            self.store
+                .list(agent_did, MemoryStatus::Candidate, max_items)
+                .await?,
+        );
+        let mut report = ConsolidationReport::default();
+        let mut upserts = 0usize;
+        let mut keep = HashMap::new();
+        for item in &items {
+            let key = (
+                item.scope_kind.as_str(),
+                item.scope_id.clone(),
+                normalize_content(&item.content),
+            );
+            keep.entry(key)
+                .and_modify(|kept: &mut MemoryItem| {
+                    if consolidation_rank(item) > consolidation_rank(kept) {
+                        *kept = item.clone();
+                    }
+                })
+                .or_insert_with(|| item.clone());
+        }
+        for mut item in items {
+            if report.scanned >= max_items || upserts >= max_items {
+                break;
+            }
+            report.scanned = report.scanned.saturating_add(1);
+            let key = (
+                item.scope_kind.as_str(),
+                item.scope_id.clone(),
+                normalize_content(&item.content),
+            );
+            let duplicate = keep
+                .get(&key)
+                .is_some_and(|kept| kept.memory_id != item.memory_id);
+            let expired = item.valid_to.is_some_and(|valid_to| valid_to <= now);
+            if duplicate || expired {
+                item.status = MemoryStatus::Archived;
+                item.updated_at = now;
+                item.revision = item.revision.saturating_add(1);
+                item.sanitize_secrets();
+                item.validate()?;
+                self.store.upsert(item.clone()).await?;
+                if expired {
+                    report.archived_expired = report.archived_expired.saturating_add(1);
+                } else {
+                    report.archived_duplicates = report.archived_duplicates.saturating_add(1);
+                }
+                upserts = upserts.saturating_add(1);
+                continue;
+            }
+            if item.status == MemoryStatus::Active
+                && !item.pinned
+                && item.confidence > 0.7
+                && item.updated_at <= now - TimeDelta::days(90)
+            {
+                item.confidence = 0.7;
+                item.sanitize_secrets();
+                item.validate()?;
+                self.store.upsert(item).await?;
+                report.decayed = report.decayed.saturating_add(1);
+                upserts = upserts.saturating_add(1);
+            }
+        }
+        Ok(report)
+    }
+
     pub async fn export_scope(
         &self,
         agent_did: &AgentDid,
@@ -593,6 +792,206 @@ fn hybrid_score(
     let pinned = if item.pinned { 0.05 } else { 0.0 };
     (0.55 * lexical + 0.30 * semantic + 0.05 * item.confidence + 0.05 * recency + pinned)
         .clamp(0.0, 1.0)
+}
+
+fn empty_extraction_report() -> ExtractionReport {
+    ExtractionReport {
+        created: 0,
+        duplicates: 0,
+        supersessions: 0,
+        skipped: 0,
+    }
+}
+
+fn normalize_content(content: &str) -> String {
+    content
+        .chars()
+        .flat_map(|character| character.to_lowercase())
+        .map(|character| {
+            if character.is_alphanumeric() || character.is_whitespace() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn tokens(content: &str) -> Vec<String> {
+    normalize_content(content)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn similarity(left: &str, right: &str) -> f64 {
+    let left = tokens(left);
+    let right = tokens(right);
+    if left.is_empty() || right.is_empty() {
+        return 0.0;
+    }
+    let left_set = left.into_iter().collect::<std::collections::HashSet<_>>();
+    let right_set = right.into_iter().collect::<std::collections::HashSet<_>>();
+    let intersection = left_set.intersection(&right_set).count() as f64;
+    let union = left_set.union(&right_set).count() as f64;
+    intersection / union
+}
+
+fn best_supersession<'a>(existing: &'a [MemoryItem], candidate: &str) -> Option<&'a MemoryItem> {
+    existing
+        .iter()
+        .filter(|item| item.status == MemoryStatus::Active)
+        .filter_map(|item| {
+            let score = similarity(&item.content, candidate);
+            (score >= 0.6).then_some((score, item))
+        })
+        .max_by(|(left_score, left), (right_score, right)| {
+            left_score
+                .total_cmp(right_score)
+                .then_with(|| left.updated_at.cmp(&right.updated_at))
+                .then_with(|| {
+                    let left: Uuid = left.memory_id.into();
+                    let right: Uuid = right.memory_id.into();
+                    left.cmp(&right)
+                })
+        })
+        .map(|(_, item)| item)
+}
+
+fn consolidation_rank(
+    item: &MemoryItem,
+) -> (bool, u8, u64, std::cmp::Reverse<DateTime<Utc>>, Uuid) {
+    let provenance_rank = match item.provenance {
+        MemoryProvenance::UserAuthored => 3,
+        MemoryProvenance::AgentConfirmed => 2,
+        MemoryProvenance::Imported | MemoryProvenance::ToolObserved => 1,
+        MemoryProvenance::AgentInferred => 0,
+    };
+    (
+        item.pinned,
+        provenance_rank,
+        item.confidence.to_bits(),
+        std::cmp::Reverse(item.created_at),
+        item.memory_id.into(),
+    )
+}
+
+fn deterministic_extract(summary: &str, now: DateTime<Utc>) -> Vec<ExtractedCandidate> {
+    let mut drafts = Vec::new();
+    for line in summary
+        .split(['\n', '.', '。', ';', '；'])
+        .map(|line| {
+            line.trim()
+                .trim_start_matches(|character: char| {
+                    matches!(character, '-' | '*' | '•' | '#' | ' ' | '\t')
+                        || character.is_ascii_digit()
+                })
+                .trim()
+        })
+        .filter(|line| line.len() >= 8 && line.len() <= 400)
+    {
+        let lower = line.to_lowercase();
+        let kind = if [
+            "allergic",
+            "cannot",
+            "can't",
+            "must not",
+            "needs",
+            "requires",
+            "constraint",
+            "vegan",
+            "vegetarian",
+            "过敏",
+            "不能",
+            "需要",
+            "忌口",
+            "约束",
+        ]
+        .iter()
+        .any(|cue| lower.contains(cue))
+        {
+            MemoryKind::Constraint
+        } else if [
+            "past trip",
+            "last trip",
+            "previous trip",
+            "learned",
+            "上次",
+            "之前旅行",
+            "经验",
+        ]
+        .iter()
+        .any(|cue| lower.contains(cue))
+        {
+            MemoryKind::PastTripInsight
+        } else if [
+            "prefers",
+            "likes",
+            "favors",
+            "loves",
+            "would rather",
+            "喜欢",
+            "偏好",
+            "想要",
+        ]
+        .iter()
+        .any(|cue| lower.contains(cue))
+        {
+            MemoryKind::Preference
+        } else if [
+            "lives in",
+            "works as",
+            "passport",
+            "born in",
+            "住在",
+            "出生于",
+            "职业是",
+        ]
+        .iter()
+        .any(|cue| lower.contains(cue))
+        {
+            MemoryKind::Fact
+        } else {
+            continue;
+        };
+        let mut content = line.to_owned();
+        for prefix in ["the user ", "user ", "用户"] {
+            if content.to_lowercase().starts_with(prefix) {
+                content = content[prefix.len()..].trim().to_owned();
+                break;
+            }
+        }
+        if content.is_empty() {
+            continue;
+        }
+        let valid_to = parse_validity_hint(&lower).and_then(|date| {
+            let end = date.and_hms_opt(23, 59, 59)?.and_utc();
+            (end > now).then_some(end)
+        });
+        drafts.push(ExtractedCandidate {
+            kind,
+            content,
+            confidence: 0.55,
+            valid_from: None,
+            valid_to,
+        });
+    }
+    drafts
+}
+
+fn parse_validity_hint(lower: &str) -> Option<NaiveDate> {
+    let marker = ["until ", "before ", "有效期至", "截止"]
+        .iter()
+        .find_map(|marker| lower.find(marker).map(|index| index + marker.len()))?;
+    let date = lower[marker..].split_whitespace().next()?;
+    NaiveDate::parse_from_str(
+        date.trim_matches(|c: char| !c.is_ascii_digit() && c != '-'),
+        "%Y-%m-%d",
+    )
+    .ok()
 }
 
 fn redact_item(mut item: MemoryItem) -> MemoryItem {

@@ -106,6 +106,26 @@ when no embedder is configured or embedding fails. When embeddings succeed, resu
 weighted blend of lexical match, cosine similarity, confidence, recency, and pinning with stable
 tie-breaking; without embeddings the existing lexical ordering is preserved.
 
+## Automatic candidate extraction and consolidation
+
+When `AgentLoopConfig.memory_extraction_enabled` is enabled (desktop host enables it; default
+`false` for deterministic headless callers), a committed compaction checkpoint runs a bounded
+extraction pass over its summary. An optional `memory_extractor` port is used when configured;
+an unavailable/failing extractor falls back to deterministic offline extraction. The extractor
+recognizes durable preference/constraint/fact/past-trip-insight cues (English and Chinese),
+strips leading user prefixes, parses optional `until YYYY-MM-DD` validity hints, and creates at
+most `max_extracted_memory_candidates` (default 5, range 1–10) `candidate` entries with
+`agent_inferred` provenance, source reference `compaction:<checkpoint_id>`, confidence 0.55,
+and secret redaction. Candidates never activate automatically; an identical active/candidate
+content is skipped idempotently, while high token similarity (Jaccard ≥ 0.6) against an active
+entry produces a supersession candidate referencing `supersedes_id`; existing active entries stay
+untouched until user confirmation.
+
+After extraction, bounded `MemoryService::consolidate` maintenance archives expired entries and
+lower-ranked duplicate entries (same scope and normalized content), keeps pinned/higher-confidence
+user-authored entries, and applies a one-time confidence floor of 0.7 to stale (>90 days)
+unpinned active entries. Runs are idempotent within the configured item budget.
+
 ## Runtime context injection
 
 `ContextManager::with_memory_context` adds one user-role `<runtime-context>` message after any

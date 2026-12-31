@@ -40,6 +40,7 @@ use crate::hooks::{
     CompactionEvent, CompactionOutcome, Hooks, ModelCallEvent, ModelPurpose, PromptSubmit,
     StopEvent, ToolResultEvent, ToolUseEvent,
 };
+use crate::memory::{MemoryExtractor, MemoryService};
 use crate::memory_hook::MemoryContextHook;
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
@@ -79,6 +80,11 @@ pub struct AgentLoopConfig {
     pub trip_context_enabled: bool,
     /// 可选的本地混合检索 embedding 端口；默认 None 表示仅 FTS/字面检索。
     pub memory_embedder: Option<Arc<dyn MemoryEmbedder>>,
+    /// 是否在 compaction checkpoint 提交后自动抽取候选记忆并执行有界 consolidation；桌面开启。
+    pub memory_extraction_enabled: bool,
+    pub max_extracted_memory_candidates: usize,
+    /// 可选的外部抽取器；未配置或失败时回退到确定性离线抽取。
+    pub memory_extractor: Option<Arc<dyn MemoryExtractor>>,
 }
 
 impl Default for AgentLoopConfig {
@@ -107,6 +113,9 @@ impl Default for AgentLoopConfig {
             memory_context_enabled: false,
             trip_context_enabled: false,
             memory_embedder: None,
+            memory_extraction_enabled: false,
+            max_extracted_memory_candidates: 5,
+            memory_extractor: None,
         }
     }
 }
@@ -131,6 +140,7 @@ impl AgentLoopConfig {
             && self.compaction_keep_tail_percent < self.compaction_trigger_percent
             && self.max_summary_bytes >= 1
             && self.max_compactions_per_turn >= 1
+            && (1..=10).contains(&self.max_extracted_memory_candidates)
             && self.context_window_tokens.is_none_or(|window| {
                 window
                     > self
@@ -1342,10 +1352,28 @@ impl<'a> AgentLoop<'a> {
                         .commit_compaction(scope, previous, draft, facts.now)
                         .await
                     {
-                        Ok(_) => CompactionStep::Compacted(CompactionApplied {
-                            compacted_messages: prepared.shadowed_messages,
-                            summary_tokens: u32::try_from(summary_tokens).unwrap_or(u32::MAX),
-                        }),
+                        Ok(checkpoint) => {
+                            if self.config.memory_extraction_enabled {
+                                let service = MemoryService::new(self.memory);
+                                let _ = service
+                                    .extract_candidates_from_summary(
+                                        &facts.scope.agent_did,
+                                        checkpoint.checkpoint_id,
+                                        &checkpoint.summary,
+                                        facts.now,
+                                        self.config.max_extracted_memory_candidates,
+                                        self.config.memory_extractor.as_deref(),
+                                    )
+                                    .await;
+                                let _ = service
+                                    .consolidate(&facts.scope.agent_did, facts.now, 100)
+                                    .await;
+                            }
+                            CompactionStep::Compacted(CompactionApplied {
+                                compacted_messages: prepared.shadowed_messages,
+                                summary_tokens: u32::try_from(summary_tokens).unwrap_or(u32::MAX),
+                            })
+                        }
                         Err(_) => CompactionStep::Failed,
                     };
                 }

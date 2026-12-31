@@ -5230,3 +5230,66 @@ async fn builtin_memory_context_hook_bounds_hit_count_and_size() {
     );
     assert_eq!(injected.text.matches("Seat preference").count(), 2);
 }
+
+#[tokio::test]
+async fn compaction_extracts_bounded_candidates_from_checkpoint_summary() {
+    let db = Database::new();
+    let store = db.open();
+    let scope = new_scope();
+    let provider = scripted_provider(vec![
+        Ok(text_response(&format!(
+            "first answer {}",
+            "x".repeat(2_400)
+        ))),
+        Ok(text_response(&format!(
+            "second answer {}",
+            "y".repeat(2_400)
+        ))),
+        Ok(text_response(
+            "## Objective\nThe user prefers window seats.\nThe user is allergic to peanuts.",
+        )),
+        Ok(text_response("Compacted reply.")),
+    ]);
+    let memory = TestMemory::new(store.clone());
+    let skills = NoSkills;
+    let authorizer = RecordingAuthorizer::default();
+    let mut config = compaction_config();
+    config.memory_extraction_enabled = true;
+    config.max_extracted_memory_candidates = 1;
+    let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
+    let first = format!("FIRST-UNIQUE {}", "alpha ".repeat(400));
+    let second = format!("SECOND-UNIQUE {}", "beta ".repeat(400));
+    let third = format!("THIRD-UNIQUE {}", "gamma ".repeat(400));
+    run_turn(&agent_loop, &scope, TurnInput::UserMessage(first), "")
+        .await
+        .unwrap();
+    run_turn(&agent_loop, &scope, TurnInput::UserMessage(second), "")
+        .await
+        .unwrap();
+    run_turn(&agent_loop, &scope, TurnInput::UserMessage(third), "")
+        .await
+        .unwrap();
+    let candidates = store
+        .list(&scope.agent_did, MemoryStatus::Candidate, 10)
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].content, "prefers window seats");
+    assert_eq!(candidates[0].status, MemoryStatus::Candidate);
+    assert_eq!(candidates[0].kind, MemoryKind::Preference);
+    let checkpoint = store
+        .active_history(&scope, 100)
+        .await
+        .unwrap()
+        .checkpoint
+        .unwrap();
+    assert_eq!(
+        candidates[0].source_ref.as_deref(),
+        Some(format!("compaction:{}", checkpoint.checkpoint_id).as_str())
+    );
+    assert!(store
+        .list(&scope.agent_did, MemoryStatus::Active, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
