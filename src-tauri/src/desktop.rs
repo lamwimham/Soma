@@ -601,6 +601,7 @@ fn build_runtime(
         approver: action_approver,
         model_credential: assembly.credential,
         wasm_tools: Vec::new(),
+        plugin_hooks: Vec::new(),
         http_transport: Some(Arc::new(ReqwestHttpTransport::new()?)),
         mcp: McpSetup {
             servers: mcp_servers,

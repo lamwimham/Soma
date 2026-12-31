@@ -25,6 +25,9 @@ pub struct PluginManifest {
     /// 依赖的其他插件或宿主能力
     #[serde(default)]
     pub dependencies: HashMap<String, String>,
+    /// 可选的 hook 声明文件（相对插件目录的文件路径，内容为与 settings.json 相同的 `hooks` 结构）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<String>,
 }
 
 /// 清单格式与插件发布版本独立演进。
@@ -100,6 +103,12 @@ pub enum PluginCapability {
     // L2: 外部交互能力
     LlmInvoke,
     NetworkOutbound,
+    /// 在生命周期事件上声明对应 hook；处理器种类另需 `process_spawn`（command）或
+    /// `network_outbound`（http）。
+    HookUserPromptSubmit,
+    HookPreToolUse,
+    HookPostToolUse,
+    HookStop,
 
     // L3: 高危系统能力
     FilesystemReadWrite,
