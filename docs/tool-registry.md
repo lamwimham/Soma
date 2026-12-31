@@ -48,11 +48,17 @@
   `workspace.script`. `write_file` accepts script extensions only under the workspace `scripts/`
   directory and rejects other script paths with `script_outside_scripts_dir`. Both are
   side-effecting and resolve the Session/Project workspace at
-  execution: Project Sessions use their validated Project root and Inbox Sessions use the
-  configured default root. Missing Project roots fail with `workspace_unavailable`. The
-  `ask_question` tool (action `question.ask`, resource `question/pending`) is registered as a
-  side-effecting local tool that persists a session-scoped question; see
-  [project/session architecture](project-session-architecture.md).
+  execution: each turn pins a snapshot of the Session's assignment and root at start and binds
+  the workspace executors to it, and every call rechecks the assignment before using the pinned
+  root. Project Sessions use their validated Project root and Inbox Sessions use the configured
+  default root. A missing Project root fails with `workspace_unavailable` (including a root that
+  was missing at turn start and reappears mid-turn); assignment or root drift during the turn
+  fails with `workspace_changed`. Registration and per-turn rebinding share one tool manifest
+  (`WorkspaceToolKind`), and a missing registered tool rejects the turn with `InvalidConfig`
+  rather than running an unbound executor. The same turn binding covers `list_scripts` and the
+  read-only workspace tools. The `ask_question` tool (action `question.ask`, resource
+  `question/pending`) is registered as a side-effecting local tool that persists a
+  session-scoped question; see [project/session architecture](project-session-architecture.md).
 - The same workspace configuration also registers two read-only L1 tools that remain available in
   **Read Only** mode: `workspace_list` (`workspace.list`, resource `workspace/tree`) and
   `workspace_read` (`workspace.read`, resource `workspace/file`). `workspace_list` accepts an
@@ -94,7 +100,10 @@ in `agent-infra::wasm` is the first executor candidate for that wiring.
 once at registration by `(priority, registration order)`. `PreToolUse` runs after preparation and
 authorization and before dispatch: an interceptor denial is mapped to a stable tool error
 (`hook_denied`, or the hook's stable code) and no executor, journal entry, or side effect occurs,
-while the turn continues and the model sees the error. `PostToolUse` observers receive the
+while the turn continues and the model sees the error. Command hooks run with their own policy,
+sandbox, grant, and `hook_outcome` audit and may have independent side effects; workspace tools
+check the pinned assignment only after the hook passes, so the `workspace_changed` executor
+guarantee does not cover side effects a `PreToolUse` hook performs itself. `PostToolUse` observers receive the
 committed outcome (including the committed duration) after `record_tool_outcome`; observer
 failures are recorded in `TurnOutcome.hook_runs` as `failed` and never change the tool result.
 Hook contexts expose only the conversation scope, execution id, time, and cancellation port.
@@ -114,7 +123,10 @@ denied-no-dispatch case.
 When `HostConfig.workspace_root` is set on macOS, `agent-host` registers `run_script` as a
 side-effecting tool with the L2 action `workspace.script` and resource `workspace/script`, plus
 the read-only `list_scripts` discovery tool with the L1 local action `workspace.list_scripts`
-and resource `workspace/scripts`. `list_scripts` reports only workspace-relative `.py`, `.sh`,
+and resource `workspace/scripts`. Registration requires both the configured default root and
+macOS; per-turn rebinding uses the same conditions. `run_script` and `list_scripts` use the
+turn-pinned workspace binding and report assignment drift as `workspace_changed` instead of
+collapsing resolution errors to `workspace_unavailable`. `list_scripts` reports only workspace-relative `.py`, `.sh`,
 and `.bash` regular files under `scripts/` that `run_script` accepts, sorted and bounded, and
 remains available in Read Only mode. `run_script` rejects paths outside `scripts/` with
 `script_outside_scripts_dir`.

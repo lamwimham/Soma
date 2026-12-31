@@ -2,7 +2,7 @@ use agent_core::conversation::ConversationScope;
 use agent_core::identity::{AgentDid, ConversationId, ProjectId};
 use agent_core::project::{
     Project, ProjectStatus, ProjectStore, ProjectStoreError, SessionAssignment, SessionFilter,
-    SessionRole, SessionSummary,
+    SessionRole, SessionSummary, SessionWorkspace,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -172,6 +172,55 @@ impl ProjectStore for SqliteAgentStore {
                 .transpose()?;
             let role = SessionRole::parse(&role).ok_or(ProjectStoreError::Unavailable)?;
             Ok(Some(SessionAssignment { project_id, role }))
+        })
+        .await
+    }
+
+    async fn session_workspace(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<SessionWorkspace, ProjectStoreError> {
+        let scope = scope.clone();
+        self.run(unavailable, move |connection| {
+            // 以单行派生表驱动 LEFT JOIN：无会话记录时仍返回一行 Inbox Lead。
+            connection
+                .query_row(
+                    "SELECT c.project_id, c.role, p.workspace_root
+                     FROM (SELECT ?1 AS agent_did, ?2 AS conversation_id) AS requested
+                     LEFT JOIN conversations c
+                        ON c.agent_did = requested.agent_did
+                       AND c.conversation_id = requested.conversation_id
+                     LEFT JOIN projects p
+                        ON p.agent_did = c.agent_did
+                       AND p.project_id = c.project_id",
+                    params![
+                        scope.agent_did.as_str(),
+                        Uuid::from(scope.conversation_id).to_string()
+                    ],
+                    |row| {
+                        let project: Option<String> = row.get(0)?;
+                        let role: Option<String> = row.get(1)?;
+                        let workspace_root: Option<String> = row.get(2)?;
+                        Ok((project, role, workspace_root))
+                    },
+                )
+                .map_err(|_| unavailable())
+                .and_then(|(project, role, workspace_root)| {
+                    let project_id = project
+                        .map(|value| parse_uuid::<ProjectId>(&value))
+                        .transpose()?;
+                    let role = match role {
+                        Some(role) => {
+                            SessionRole::parse(&role).ok_or(ProjectStoreError::Unavailable)?
+                        }
+                        None => SessionRole::Lead,
+                    };
+                    Ok(SessionWorkspace {
+                        project_id,
+                        role,
+                        workspace_root,
+                    })
+                })
         })
         .await
     }

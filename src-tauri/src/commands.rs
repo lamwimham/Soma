@@ -35,7 +35,9 @@ use agent_core::skill::{SkillId, SkillScope};
 use agent_core::trip::{
     Trip, TripBooking, TripEvent, TripId, TripItineraryItem, TripTask, TripTraveler,
 };
-use agent_host::{DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot};
+use agent_host::{
+    ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot,
+};
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
     McpResourceContent, McpResourceItem,
@@ -575,6 +577,7 @@ const UI_KEYS: &[&str] = &[
     "error.workspace_not_found",
     "error.workspace_too_large",
     "error.workspace_unavailable",
+    "error.workspace_changed",
     "error.workspace_open_unavailable",
     "error.question_not_found",
     "error.question_not_pending",
@@ -1179,6 +1182,10 @@ pub async fn set_workspace_root(
                     .translator
                     .translate("error.workspace_unavailable", &[]),
             },
+            HostError::Workspace(agent_host::WorkspaceError::Changed) => UiError {
+                code: "workspace_changed".to_owned(),
+                message: state.translator.translate("error.workspace_changed", &[]),
+            },
             _ => UiError {
                 code: "invalid_input".to_owned(),
                 message: state
@@ -1363,8 +1370,10 @@ pub async fn send_message(
     input: String,
     session_id: Option<String>,
     project_id: Option<String>,
+    inbox: Option<bool>,
 ) -> Result<TurnView, UiError> {
-    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let target =
+        resolve_turn_target(&state, session_id.as_deref(), project_id.as_deref(), inbox).await?;
     run_input(
         state,
         window,
@@ -1380,8 +1389,10 @@ pub async fn retry_turn(
     window: WebviewWindow,
     session_id: Option<String>,
     project_id: Option<String>,
+    inbox: Option<bool>,
 ) -> Result<TurnView, UiError> {
-    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let target =
+        resolve_turn_target(&state, session_id.as_deref(), project_id.as_deref(), inbox).await?;
     let latest = state
         .host()
         .latest_execution(&target.scope)
@@ -1595,8 +1606,22 @@ fn parse_project_id(project_id: Option<&str>) -> Result<Option<ProjectId>, ()> {
     }
 }
 
-fn project_matches(requested: Option<ProjectId>, actual: Option<ProjectId>) -> bool {
-    requested.is_none_or(|project_id| Some(project_id) == actual)
+/// 校验调用方声明的目标与存储中的会话归属是否一致。
+///
+/// `inbox = Some(true)` 表示界面显式选择 Inbox，要求会话仍无项目归属且未同时给出项目；
+/// `Some(false)` 要求会话确有项目归属；`None` 保留旧调用省略项目时匹配任意归属的语义。
+fn project_matches(
+    requested: Option<ProjectId>,
+    inbox: Option<bool>,
+    actual: Option<ProjectId>,
+) -> bool {
+    match inbox {
+        Some(true) => requested.is_none() && actual.is_none(),
+        Some(false) => {
+            actual.is_some() && requested.is_none_or(|project_id| Some(project_id) == actual)
+        }
+        None => requested.is_none_or(|project_id| Some(project_id) == actual),
+    }
 }
 
 fn scope_for(state: &AppState, session_id: Option<&str>) -> Result<ConversationScope, UiError> {
@@ -1614,6 +1639,16 @@ async fn resolve_target(
     session_id: Option<&str>,
     project_id: Option<&str>,
 ) -> Result<SessionTarget, UiError> {
+    resolve_turn_target(state, session_id, project_id, None).await
+}
+
+/// 回合启动命令额外接受显式 Inbox 标记；`inbox=true` 时归属必须仍为 Inbox。
+async fn resolve_turn_target(
+    state: &AppState,
+    session_id: Option<&str>,
+    project_id: Option<&str>,
+    inbox: Option<bool>,
+) -> Result<SessionTarget, UiError> {
     let scope = scope_for(state, session_id)?;
     let requested = parse_project_id(project_id).map_err(|_| invalid_input(state))?;
     let host = state.host();
@@ -1622,7 +1657,7 @@ async fn resolve_target(
         .await
         .map_err(|error| ui_error(state, &error))?;
     let actual = assignment.and_then(|assignment| assignment.project_id);
-    if !project_matches(requested, actual) {
+    if !project_matches(requested, inbox, actual) {
         return Err(invalid_input(state));
     }
     Ok(SessionTarget {
@@ -1724,8 +1759,19 @@ async fn run_input(
         correlation: correlation.clone(),
     };
     let outcome = host
-        .run_turn_streaming(&target.scope, request_id, input, &cancellation, &stream)
+        .run_turn_confirmed_streaming(
+            &target.scope,
+            request_id,
+            input,
+            &cancellation,
+            ConfirmedProject(target.project_id),
+            &stream,
+        )
         .await;
+    // 接纳前的归属漂移不是一轮失败：直接以稳定错误码拒绝，不改写上一轮或历史。
+    if let Err(error @ HostError::Workspace(agent_host::WorkspaceError::Changed)) = &outcome {
+        return Err(ui_error(&state, error));
+    }
     if let Err(HostError::Loop(AgentLoopError::Store(ConversationStoreError::Question(error)))) =
         &outcome
     {
@@ -1862,8 +1908,10 @@ pub async fn submit_question_batch(
     input: QuestionBatchInput,
     session_id: Option<String>,
     project_id: Option<String>,
+    inbox: Option<bool>,
 ) -> Result<TurnView, UiError> {
-    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let target =
+        resolve_turn_target(&state, session_id.as_deref(), project_id.as_deref(), inbox).await?;
     run_input(
         state,
         window,
@@ -1878,6 +1926,7 @@ pub async fn submit_question_batch(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn answer_question(
     state: State<'_, AppState>,
     window: WebviewWindow,
@@ -1886,8 +1935,10 @@ pub async fn answer_question(
     text: Option<String>,
     session_id: Option<String>,
     project_id: Option<String>,
+    inbox: Option<bool>,
 ) -> Result<TurnView, UiError> {
-    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let target =
+        resolve_turn_target(&state, session_id.as_deref(), project_id.as_deref(), inbox).await?;
     let question_id = parse_question_id(&state, &question_id)?;
     let answer = QuestionAnswer {
         option_id: option_id.filter(|value| !value.trim().is_empty()),
@@ -1912,8 +1963,10 @@ pub async fn decline_question(
     question_id: String,
     session_id: Option<String>,
     project_id: Option<String>,
+    inbox: Option<bool>,
 ) -> Result<TurnView, UiError> {
-    let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
+    let target =
+        resolve_turn_target(&state, session_id.as_deref(), project_id.as_deref(), inbox).await?;
     let question_id = parse_question_id(&state, &question_id)?;
     run_input(
         state,
@@ -3363,6 +3416,9 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         HostError::Workspace(agent_host::WorkspaceError::Unavailable) => {
             ("workspace_unavailable", "error.workspace_unavailable")
         }
+        HostError::Workspace(agent_host::WorkspaceError::Changed) => {
+            ("workspace_changed", "error.workspace_changed")
+        }
         HostError::Question(QuestionStoreError::NotFound) => {
             ("question_not_found", "error.question_not_found")
         }
@@ -4017,14 +4073,53 @@ mod tests {
             Ok(Some(ProjectId::from(project_id)))
         );
         assert!(parse_project_id(Some("bad")).is_err());
-        assert!(project_matches(None, Some(ProjectId::from(project_id))));
         assert!(project_matches(
-            Some(ProjectId::from(project_id)),
+            None,
+            None,
             Some(ProjectId::from(project_id))
         ));
-        assert!(!project_matches(Some(ProjectId::from(project_id)), None));
+        assert!(project_matches(
+            Some(ProjectId::from(project_id)),
+            None,
+            Some(ProjectId::from(project_id))
+        ));
         assert!(!project_matches(
             Some(ProjectId::from(project_id)),
+            None,
+            None
+        ));
+        assert!(!project_matches(
+            Some(ProjectId::from(project_id)),
+            None,
+            Some(ProjectId::from(Uuid::from_u128(31)))
+        ));
+        // 显式 Inbox 必须仍是 Inbox，且不能同时携带项目。
+        assert!(project_matches(None, Some(true), None));
+        assert!(!project_matches(
+            None,
+            Some(true),
+            Some(ProjectId::from(project_id))
+        ));
+        assert!(!project_matches(
+            Some(ProjectId::from(project_id)),
+            Some(true),
+            None
+        ));
+        // 显式非 Inbox 要求会话确有项目。
+        assert!(!project_matches(None, Some(false), None));
+        assert!(project_matches(
+            None,
+            Some(false),
+            Some(ProjectId::from(project_id))
+        ));
+        assert!(project_matches(
+            Some(ProjectId::from(project_id)),
+            Some(false),
+            Some(ProjectId::from(project_id))
+        ));
+        assert!(!project_matches(
+            Some(ProjectId::from(project_id)),
+            Some(false),
             Some(ProjectId::from(Uuid::from_u128(31)))
         ));
     }

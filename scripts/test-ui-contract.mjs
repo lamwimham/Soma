@@ -454,13 +454,24 @@ assert.ok(capabilitiesDocs.includes('reasoning_content') && capabilitiesDocs.inc
 
 // 12. Per-Session UI state and IPC correlation (#219 frontend slice).
 const sessionStateSource = read('ui/session-state.js');
-for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs']) {
+for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'turnArgs']) {
   assert.ok(sessionStateSource.includes(`export function ${marker}`), `session-state.js must export ${marker}`);
 }
-for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'sessionStore', 'sessionArgs']) {
+for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'turnArgs', 'sessionStore', 'sessionArgs']) {
   assert.ok(app.includes(marker), `app.js must wire per-session state/correlation marker ${marker}`);
 }
-assert.ok(app.includes("invoke('cancel_turn', targetArgs(target))") && app.includes("invoke('send_message', { input: outgoing, ...targetArgs(target) })") && app.includes("invoke('history', targetArgs(target))"), 'conversation IPC must carry explicit session target');
+assert.ok(
+  app.includes("invoke('cancel_turn', targetArgs(target))")
+    && app.includes("invoke('send_message', { input: outgoing, ...turnArgs(target) })")
+    && app.includes("invoke('retry_turn', turnArgs(target))")
+    && app.includes("invoke(options.command, { ...options.payload, ...turnArgs(target) })")
+    && app.includes("invoke('history', targetArgs(target))"),
+  'conversation IPC must carry explicit session target and inbox marker',
+);
+assert.ok(commands.includes('inbox: Option<bool>') && commands.includes('resolve_turn_target'), 'turn commands must accept an explicit inbox marker');
+assert.ok(commands.includes('ConfirmedProject(target.project_id)') && commands.includes('run_turn_confirmed_streaming'), 'Tauri must pass the confirmed project to the host');
+assert.ok(commands.includes('WorkspaceError::Changed') && catalog.includes('error.workspace_changed') && commands.includes('"error.workspace_changed"'), 'workspace drift must map to a stable error key');
+assert.ok(app.includes("failure?.code === 'workspace_changed'") && app.includes('error.workspace_changed'), 'UI must handle pre-admission workspace drift separately');
 assert.ok(app.includes('sessionStore.setDraft') && app.includes('sessionStore.setScrollTop') && app.includes('sessionStore.setBusy'), 'UI must keep drafts, scroll, and busy state per session');
 assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/test-session-state.mjs'), 'CI must run session-state checks');
 

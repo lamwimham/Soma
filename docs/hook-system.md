@@ -284,7 +284,10 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   `run_script`.
 - **Host registration**: `DesktopHost::run_turn` snapshots the user hook configuration at the
   start of each turn for the conversation's workspace root plus the data directory, so settings
-  edits take effect on the next turn without reopening the host. Trusted hooks register after
+  edits take effect on the next turn without reopening the host. The workspace root comes from
+  the same turn-pinned snapshot used by workspace tools; a desktop-supplied
+  `ConfirmedProject` that no longer matches the snapshot rejects the turn before any hook
+  configuration is loaded or any hook runs. Trusted hooks register after
   built-ins (user priority 100, source `user`) through `AgentLoop::with_hooks`; the L2 approval
   and grant come from the same authorizer used for tools and models.
 - **Plugin hooks**: a plugin manifest may carry an optional `hooks` string naming a JSON file
@@ -310,7 +313,12 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   missing binary, unavailable sandbox, or `Read Only` mode returns `hook_unavailable` without
   spawning; `http` hooks do not require a workspace or command sandbox and rely on policy,
   approval, and the destination binding. A denied `PreToolUse` becomes a tool error result with
-  code `hook_denied`; the model sees the error, the turn does not crash.
+  code `hook_denied`; the model sees the error, the turn does not crash. `PreToolUse` command
+  hooks run before the workspace tool executor and have their own executive side effects under
+  their policy, sandbox, grant, and `hook_outcome` audit; the turn-pinned workspace check
+  (`workspace_changed`) applies when the executor runs after an allowed hook and does not undo
+  or prevent hook side effects. A turn rejected before admission loads no hooks, so no hook
+  audit record is written for it.
 - **Execution parity**: command hooks reuse the same sandbox helpers as workspace scripts and the
   terminal, now shared in `agent_infra::sandbox` (Seatbelt profile, restricted environment,
   per-run directory, process-group guard). `Workspace Write` runs them under the Seatbelt profile
@@ -361,6 +369,7 @@ table or schema migration.
 | 1 — kernel | Empty chain is identity; ordering by priority then registration; short-circuit; replace; deny; fail-open vs fail-closed per point; cancellation during a hook; payload round-trip contract fixtures |
 | 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; `MemoryContextHook` injects bounded search hits into one tagged user message only when enabled, leaves system prompt/tools/skills unchanged, and fails open (`hook_failed`) on store errors; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
 | 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing and audits the decision; allowed run audits outcome and duration; untrusted project hook skipped and audited, then runs after trust; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
+| 2 — host workspace pin (#298) | Confirmed project mismatch rejects before admission with `workspace_changed`, no message is written, no hooks load, and no hook audit record exists (while the same project hook is shown to run on a normal turn); explicit Inbox confirmation rejects after reassignment; workspace assignment drift during a turn returns `workspace_changed` for write, script, and read-only tools with no executor side effects and a failed audit record each; a root missing at turn start stays `workspace_unavailable` even after the directory is restored |
 | 2 — UI | Turn payload fixture pins `hook_runs` field names (with and without `decision_code`); denied-turn error keeps collected runs; conversation fixture renders a collapsed `Hooks · N` summary, expands to rows with outcome/name/source/duration/decision code, shows the attention marker and text outcome words for denied/failed runs, and keeps the summary on a failed turn without assistant steps; existing rendering tests unchanged |
 | 3 — plugins | `agent-plugin-sdk` fixtures pin the optional `hooks` reference and `hook_*` capability wire names, legacy manifests stay valid; plugin hooks load only when the file stays inside the plugin directory and every entry is covered by `hook_*` plus `process_spawn` or `network_outbound` capabilities; undeclared event or handler is skipped with `hook_undeclared` and spawns nothing; plugin hook runs deny/allow tools through the same `hook.run` policy, grant, and audit path with source `plugin`; replacing the plugin sources unregisters removed plugin hooks on the next turn; `http` entries validate as absolute HTTPS endpoints |
 | 3 — http | `HttpHandler` loopback-server tests cover POST of the projected JSON, allow/deny decision bodies, non-2xx and unfollowed redirect to `hook_failed` with a single request, timeout to `hook_timeout`, cancellation, oversized/invalid bodies to `hook_invalid_output`, and observer points accepting empty 2xx bodies; policy contract pins `hook.run` HTTPS rules to exact destinations; host tests cover policy denial with zero connections and audit (destination, handler kind, code, duration), plus approved request with grant issuance/use and `hook_failed` audit |

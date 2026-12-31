@@ -42,8 +42,9 @@ use agent_core::trip::{
 #[cfg(feature = "wasm-plugins")]
 use agent_host::HttpTransport;
 use agent_host::{
-    ActionApprover, DesktopHost, HostConfig, HostError, McpSetup, ModelCredential,
-    PluginHookSource, ProjectDraft, TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
+    ActionApprover, ConfirmedProject, DesktopHost, HostConfig, HostError, McpSetup,
+    ModelCredential, PluginHookSource, ProjectDraft, TerminalError, TerminalStatus, WasmToolSetup,
+    WorkspaceError,
 };
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::local::SqliteAgentStore;
@@ -7243,4 +7244,759 @@ async fn memory_get_tool_returns_active_entry_and_records_usage_feedback() {
     assert_eq!(stored.use_count, 1);
     assert_eq!(stored.revision, item.revision);
     assert_eq!(stored.updated_at, item.updated_at);
+}
+
+struct PausedScriptProvider {
+    started: mpsc::UnboundedSender<()>,
+    gate: Arc<Notify>,
+    paused: Mutex<bool>,
+    script: Mutex<VecDeque<Result<ModelResponse, ModelProviderError>>>,
+}
+
+impl PausedScriptProvider {
+    fn new(
+        script: Vec<Result<ModelResponse, ModelProviderError>>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
+        let (started, receiver) = mpsc::unbounded_channel();
+        (
+            Arc::new(Self {
+                started,
+                gate: Arc::new(Notify::new()),
+                paused: Mutex::new(true),
+                script: Mutex::new(script.into()),
+            }),
+            receiver,
+        )
+    }
+
+    fn release(&self) {
+        self.gate.notify_one();
+    }
+}
+
+#[async_trait]
+impl ModelProvider for PausedScriptProvider {
+    async fn generate(
+        &self,
+        _context: &ModelContext,
+        _request: &ModelRequest,
+    ) -> Result<ModelResponse, ModelProviderError> {
+        let pause = {
+            let mut paused = self.paused.lock().unwrap();
+            std::mem::replace(&mut *paused, false)
+        };
+        if pause {
+            let _ = self.started.send(());
+            self.gate.notified().await;
+        }
+        self.script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Err(ModelProviderError::ProviderUnavailable))
+    }
+
+    fn supports_tool_calls(&self) -> bool {
+        true
+    }
+}
+
+async fn run_turn_confirmed_for(
+    host: &DesktopHost,
+    scope: &ConversationScope,
+    input: TurnInput,
+    confirmed: ConfirmedProject,
+) -> Result<TurnOutcome, HostError> {
+    host.run_turn_confirmed(
+        scope,
+        Uuid::now_v7(),
+        input,
+        &Cancellation::new(),
+        confirmed,
+    )
+    .await
+}
+
+fn write_project_allowing_hook(project_dir: &Path, marker: &Path) {
+    std::fs::create_dir_all(project_dir.join(".soma")).unwrap();
+    let command = "touch \"$0\"; printf '{\"decision\":\"allow\"}'";
+    std::fs::write(
+        project_dir.join(".soma/settings.json"),
+        json!({"hooks": {"PreToolUse": [command_hook(
+            "project-guard",
+            "/bin/sh",
+            vec!["-c", command, marker.to_str().unwrap()],
+            None,
+        )]}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn workspace_failed_audit_count(records: &[agent_core::audit::AuditRecord], code: &str) -> usize {
+    records
+        .iter()
+        .filter(|record| {
+            matches!(
+                &record.event.body,
+                agent_core::audit::AuditEventBody::ExecutionOutcome {
+                    outcome: agent_core::audit::AuditExecutionOutcome::Failed,
+                    code: failed_code,
+                } if failed_code.as_str() == code
+            )
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn merge_during_model_wait_denies_tool_writes_and_audits_workspace_changed() {
+    let directory = TempDirectory::new("pin-workspace-merge");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let (provider, mut started) = PausedScriptProvider::new(vec![
+        Ok(tool_response(write_file(
+            "call_write",
+            "report.txt",
+            "must not land in B",
+        ))),
+        Ok(text_response("Denied.")),
+        Ok(tool_response(write_file(
+            "call_next",
+            "after.txt",
+            "from next turn",
+        ))),
+        Ok(text_response("Next done.")),
+    ]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_a = scope_with(801);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    let confirmed = alpha.project_id;
+
+    let task = {
+        let host = Arc::clone(&host);
+        let scope = scope_a.clone();
+        tokio::spawn(async move {
+            run_turn_confirmed_for(
+                &host,
+                &scope,
+                TurnInput::UserMessage("Write report.".to_owned()),
+                ConfirmedProject(Some(confirmed)),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .expect("model request should start")
+        .expect("started signal");
+    host.merge_projects(alpha.project_id, beta.project_id)
+        .await
+        .unwrap();
+    provider.release();
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(tool_error_code(&outcome, "call_write"), "workspace_changed");
+    assert!(!project_a.join("report.txt").exists());
+    assert!(!project_b.join("report.txt").exists());
+    assert!(!default_workspace.join("report.txt").exists());
+
+    // 新回合重新固定归属并写入合并后的目标项目。
+    let next = run_turn_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("Write after merge.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tool_result_value(&next, "call_next")["path"],
+        json!("after.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_b.join("after.txt")).unwrap(),
+        "from next turn"
+    );
+    assert!(!project_a.join("after.txt").exists());
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        workspace_failed_audit_count(&records, "workspace_changed"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn reassign_during_model_wait_denies_tool_writes_and_audits_workspace_changed() {
+    let directory = TempDirectory::new("pin-workspace-reassign");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let (provider, mut started) = PausedScriptProvider::new(vec![
+        Ok(tool_response(write_file(
+            "call_write",
+            "report.txt",
+            "must not land in B",
+        ))),
+        Ok(text_response("Denied.")),
+    ]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_a = scope_with(809);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    let confirmed = alpha.project_id;
+
+    let task = {
+        let host = Arc::clone(&host);
+        let scope = scope_a.clone();
+        tokio::spawn(async move {
+            run_turn_confirmed_for(
+                &host,
+                &scope,
+                TurnInput::UserMessage("Write report.".to_owned()),
+                ConfirmedProject(Some(confirmed)),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .expect("model request should start")
+        .expect("started signal");
+    host.assign_session(&scope_a, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    provider.release();
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(tool_error_code(&outcome, "call_write"), "workspace_changed");
+    assert!(!project_a.join("report.txt").exists());
+    assert!(!project_b.join("report.txt").exists());
+    assert!(!default_workspace.join("report.txt").exists());
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        workspace_failed_audit_count(&records, "workspace_changed"),
+        1
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn delete_project_during_turn_denies_write_and_script_without_running_markers() {
+    let directory = TempDirectory::new("pin-workspace-delete");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    for root in [&default_workspace, &project_a] {
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        // A 与 Inbox 都放置可写标记文件的同名脚本，避免因脚本缺失而碰巧通过。
+        std::fs::write(
+            root.join("scripts/marker.sh"),
+            "printf ran > marker-run.txt\n",
+        )
+        .unwrap();
+    }
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let script_call = run_script("call_script", "scripts/marker.sh", &[]);
+    let batch = ModelResponse {
+        reasoning: String::new(),
+        text: String::new(),
+        tool_calls: vec![
+            write_file("call_write", "report.txt", "must not write"),
+            script_call,
+        ],
+        stop_reason: ModelStopReason::ToolCalls,
+        usage: None,
+    };
+    let (provider, mut started) =
+        PausedScriptProvider::new(vec![Ok(batch), Ok(text_response("Denied."))]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let scope_a = scope_with(802);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    let confirmed = alpha.project_id;
+
+    let task = {
+        let host = Arc::clone(&host);
+        let scope = scope_a.clone();
+        tokio::spawn(async move {
+            run_turn_confirmed_for(
+                &host,
+                &scope,
+                TurnInput::UserMessage("Write and run.".to_owned()),
+                ConfirmedProject(Some(confirmed)),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .expect("model request should start")
+        .expect("started signal");
+    host.delete_project(alpha.project_id).await.unwrap();
+    provider.release();
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(tool_error_code(&outcome, "call_write"), "workspace_changed");
+    assert_eq!(
+        tool_error_code(&outcome, "call_script"),
+        "workspace_changed"
+    );
+    assert!(!project_a.join("report.txt").exists());
+    assert!(!default_workspace.join("report.txt").exists());
+    assert!(!project_a.join("marker-run.txt").exists());
+    assert!(!default_workspace.join("marker-run.txt").exists());
+    assert!(project_a.join("scripts/marker.sh").exists());
+    assert!(default_workspace.join("scripts/marker.sh").exists());
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        workspace_failed_audit_count(&records, "workspace_changed"),
+        2
+    );
+}
+
+#[tokio::test]
+async fn confirmed_project_mismatch_rejects_before_hooks_and_admission() {
+    let directory = TempDirectory::new("pin-workspace-confirmed");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let marker = directory.path().join("project-b-hook-ran");
+    write_project_allowing_hook(&project_b, &marker);
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(default_workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("warm-call", "tea"))),
+        Ok(text_response("Warm complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_a = scope_with(803);
+    let scope_b = scope_with(804);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    host.assign_session(&scope_b, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    agent_host::hook_config::confirm_project_trust(directory.path(), &project_b).unwrap();
+
+    // 先确认 B 的受信任项目 Hook 在正常回合确实运行并留审计。
+    let warm = run_turn_for(
+        &host,
+        &scope_b,
+        TurnInput::UserMessage("Warm B.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        warm.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert!(marker.exists(), "trusted project hook must run normally");
+    std::fs::remove_file(&marker).unwrap();
+
+    // 模拟 resolve_target 已确认 A，随后 A 合并到 B，宿主才取快照。
+    host.merge_projects(alpha.project_id, beta.project_id)
+        .await
+        .unwrap();
+    let error = run_turn_confirmed_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("Late message.".to_owned()),
+        ConfirmedProject(Some(alpha.project_id)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        HostError::Workspace(WorkspaceError::Changed)
+    ));
+    assert!(
+        !marker.exists(),
+        "rejected turn must not load or run B's project hook"
+    );
+    assert!(
+        host.history(&scope_a, None, 20).await.unwrap().is_empty(),
+        "rejected turn must not admit the user message"
+    );
+    assert!(host.latest_execution(&scope_a).await.is_err());
+    drop(host);
+
+    // 只算正常 B 回合的 Hook 审计；拒绝回合没有对应的 Hook 审计记录。
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Ok);
+}
+
+#[tokio::test]
+async fn confirmed_inbox_mismatch_rejects_before_loading_project_hooks() {
+    let directory = TempDirectory::new("pin-workspace-confirmed-inbox");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let marker = directory.path().join("inbox-project-b-hook-ran");
+    write_project_allowing_hook(&project_b, &marker);
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(default_workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("warm-call", "tea"))),
+        Ok(text_response("Warm complete.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_b = scope_with(805);
+    let scope_inbox = scope_with(806);
+    host.assign_session(&scope_b, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    agent_host::hook_config::confirm_project_trust(directory.path(), &project_b).unwrap();
+
+    let warm = run_turn_for(
+        &host,
+        &scope_b,
+        TurnInput::UserMessage("Warm B.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        warm.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert!(marker.exists());
+    std::fs::remove_file(&marker).unwrap();
+
+    // 显式 Inbox 的用户在点击发送后，会话被分到 B，宿主按确认的 Inbox 拒绝。
+    host.assign_session(&scope_inbox, Some(beta.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    let error = run_turn_confirmed_for(
+        &host,
+        &scope_inbox,
+        TurnInput::UserMessage("Sent from inbox.".to_owned()),
+        ConfirmedProject(None),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        HostError::Workspace(WorkspaceError::Changed)
+    ));
+    assert!(!marker.exists());
+    assert!(host
+        .history(&scope_inbox, None, 20)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(host.latest_execution(&scope_inbox).await.is_err());
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Ok);
+}
+
+#[tokio::test]
+async fn root_missing_at_turn_start_stays_unavailable_after_root_is_restored() {
+    let directory = TempDirectory::new("pin-workspace-missing-root");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    for path in [&default_workspace, &project_a] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    let (provider, mut started) = PausedScriptProvider::new(vec![
+        Ok(tool_response(write_file(
+            "call_write",
+            "report.txt",
+            "must not write",
+        ))),
+        Ok(text_response("Done.")),
+    ]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let scope_a = scope_with(807);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&project_a).unwrap();
+    let confirmed = alpha.project_id;
+
+    let task = {
+        let host = Arc::clone(&host);
+        let scope = scope_a.clone();
+        tokio::spawn(async move {
+            run_turn_confirmed_for(
+                &host,
+                &scope,
+                TurnInput::UserMessage("Missing root.".to_owned()),
+                ConfirmedProject(Some(confirmed)),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .expect("model request should start")
+        .expect("started signal");
+    // 回合中目录恢复也不改变本回合固定的“根不可用”快照。
+    std::fs::create_dir_all(&project_a).unwrap();
+    provider.release();
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(
+        tool_error_code(&outcome, "call_write"),
+        "workspace_unavailable"
+    );
+    assert!(!project_a.join("report.txt").exists());
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        workspace_failed_audit_count(&records, "workspace_unavailable"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn read_only_tools_report_workspace_changed_in_post_hook_and_audit() {
+    let directory = TempDirectory::new("pin-workspace-read-drift");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path.join("scripts")).unwrap();
+    }
+    std::fs::write(project_a.join("a-only.txt"), "alpha content\n").unwrap();
+    std::fs::write(project_b.join("b-only.txt"), "beta secret\n").unwrap();
+    for root in [&project_a, &project_b] {
+        std::fs::write(root.join("scripts/marker.sh"), "echo marker\n").unwrap();
+    }
+    let captured = directory.path().join("post-tool.jsonl");
+    write_user_settings(
+        &directory,
+        json!({
+            "PostToolUse": [command_hook(
+                "audit-tool",
+                "/bin/sh",
+                vec!["-c", "cat >> \"$0\"", captured.to_str().unwrap()],
+                None,
+            )]
+        }),
+    );
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(default_workspace);
+    let mut calls = vec![
+        workspace_list("call_list", json!({})),
+        workspace_read("call_read_a", json!({"path": "a-only.txt"})),
+        workspace_glob("call_glob", json!({"pattern": "**/*"})),
+        workspace_grep("call_grep", json!({"pattern": "beta"})),
+        workspace_read("call_read_b", json!({"path": "b-only.txt"})),
+    ];
+    #[cfg(target_os = "macos")]
+    calls.push(list_scripts("call_scripts"));
+    let call_ids = calls
+        .iter()
+        .map(|call| call.call_id.clone())
+        .collect::<Vec<_>>();
+    let batch = ModelResponse {
+        reasoning: String::new(),
+        text: String::new(),
+        tool_calls: calls,
+        stop_reason: ModelStopReason::ToolCalls,
+        usage: None,
+    };
+    let (provider, mut started) =
+        PausedScriptProvider::new(vec![Ok(batch), Ok(text_response("Done."))]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let beta = create_project(&host, "Beta", Some(project_b)).await;
+    let scope_a = scope_with(808);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    let confirmed = alpha.project_id;
+
+    let task = {
+        let host = Arc::clone(&host);
+        let scope = scope_a.clone();
+        tokio::spawn(async move {
+            run_turn_confirmed_for(
+                &host,
+                &scope,
+                TurnInput::UserMessage("Read workspace.".to_owned()),
+                ConfirmedProject(Some(confirmed)),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .expect("model request should start")
+        .expect("started signal");
+    host.merge_projects(alpha.project_id, beta.project_id)
+        .await
+        .unwrap();
+    provider.release();
+    let outcome = task.await.unwrap().unwrap();
+    for call_id in &call_ids {
+        assert_eq!(tool_error_code(&outcome, call_id), "workspace_changed");
+    }
+    let captured_body = std::fs::read_to_string(&captured).unwrap();
+    // Hook 载荷是连续写入的 JSON 文档（无分隔换行），按流解析而不是按行解析。
+    let payloads = serde_json::Deserializer::from_str(&captured_body)
+        .into_iter::<serde_json::Value>()
+        .map(|payload| payload.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(payloads.len(), call_ids.len());
+    for payload in &payloads {
+        assert_eq!(payload["outcome"], json!("error"));
+        assert_eq!(payload["error_code"], json!("workspace_changed"));
+    }
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        workspace_failed_audit_count(&records, "workspace_changed"),
+        call_ids.len()
+    );
+}
+
+#[tokio::test]
+async fn retry_after_merge_pins_new_project_and_writes_there() {
+    let directory = TempDirectory::new("pin-workspace-retry");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    let project_b = directory.path().join("project-b");
+    for path in [&default_workspace, &project_a, &project_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(default_workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Err(ModelProviderError::ProviderUnavailable),
+        Ok(tool_response(write_file(
+            "retry_write",
+            "retry.txt",
+            "from retry",
+        ))),
+        Ok(text_response("Retried.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let alpha = create_project(&host, "Alpha", Some(project_a.clone())).await;
+    let beta = create_project(&host, "Beta", Some(project_b.clone())).await;
+    let scope_a = scope_with(809);
+    host.assign_session(&scope_a, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    run_turn_for(
+        &host,
+        &scope_a,
+        TurnInput::UserMessage("First attempt.".to_owned()),
+    )
+    .await
+    .unwrap_err();
+    let failed = host.latest_execution(&scope_a).await.unwrap();
+    assert_eq!(failed.state, ExecutionState::Stopped(ExecutionStop::Failed));
+    host.merge_projects(alpha.project_id, beta.project_id)
+        .await
+        .unwrap();
+    let outcome = run_turn_for(&host, &scope_a, TurnInput::Retry(failed.execution_id))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_result_value(&outcome, "retry_write")["path"],
+        json!("retry.txt")
+    );
+    assert_eq!(
+        std::fs::read_to_string(project_b.join("retry.txt")).unwrap(),
+        "from retry"
+    );
+    assert!(!project_a.join("retry.txt").exists());
 }

@@ -25,6 +25,7 @@ import {
   eventMatchesTarget,
   responseMatchesTarget,
   targetArgs,
+  turnArgs,
 } from './session-state.js';
 import { createShell } from './shell.js';
 import {
@@ -4689,11 +4690,11 @@ const state = {
     let turn;
     try {
       if (mode === 'send') {
-        turn = await invoke('send_message', { input: outgoing, ...targetArgs(target) });
+        turn = await invoke('send_message', { input: outgoing, ...turnArgs(target) });
       } else if (mode === 'question') {
-        turn = await invoke(options.command, { ...options.payload, ...targetArgs(target) });
+        turn = await invoke(options.command, { ...options.payload, ...turnArgs(target) });
       } else {
-        turn = await invoke('retry_turn', targetArgs(target));
+        turn = await invoke('retry_turn', turnArgs(target));
       }
     } catch (failure) {
       if (mode === 'question') {
@@ -4710,6 +4711,21 @@ const state = {
         await loadQuestions();
         if (!isActiveTarget(target, selection)) return;
         if (!options.payload.input) appendErrorCard(questionErrorMessage(failure), false);
+        return;
+      }
+      if (failure?.code === 'workspace_changed') {
+        // Pre-admission rejection: keep the user's input and busy cleared without touching the last turn.
+        sessionStore.setBusy(false, target);
+        if (!isActiveTarget(target)) return;
+        removeWorking();
+        removeOptimisticUser();
+        if (mode === 'send') {
+          sessionStore.setDraft(outgoing, target);
+          const composer = $('composerInput');
+          if (composer) composer.value = outgoing;
+        }
+        setBusy(false);
+        appendErrorCard(failure.message || text('error.workspace_changed'), false);
         return;
       }
       turn = {

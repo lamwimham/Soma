@@ -982,6 +982,10 @@ const ENGLISH_MESSAGES: &[(&str, &str)] = &[
     ("error.workspace_not_found", "The file or folder was not found."),
     ("error.workspace_too_large", "The file is too large to preview."),
     ("error.workspace_unavailable", "The workspace is unavailable."),
+    (
+        "error.workspace_changed",
+        "The project or workspace changed before the request started.",
+    ),
     ("error.workspace_open_unavailable", "No application can open this file."),
     ("error.question_not_found", "That question is no longer available."),
     ("error.question_not_pending", "That question has already been resolved."),

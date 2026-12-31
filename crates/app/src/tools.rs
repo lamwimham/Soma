@@ -52,6 +52,8 @@ pub const OUTPUT_TOO_LARGE: &str = "output_too_large";
 /// `PreToolUse` 拦截器拒绝工具调用时的稳定错误码；其他 hook 拒绝码也按同一词汇表透传。
 pub const HOOK_DENIED: &str = "hook_denied";
 pub const WORKSPACE_UNAVAILABLE: &str = "workspace_unavailable";
+/// 回合固定的项目归属或工作区在工具执行前发生变化时的稳定错误码。
+pub const WORKSPACE_CHANGED: &str = "workspace_changed";
 /// 工作区读取工具的目标不存在、不是 UTF-8 文本或超过读取上限时的稳定错误码。
 pub const FILE_NOT_FOUND: &str = "file_not_found";
 pub const FILE_NOT_TEXT: &str = "file_not_text";
@@ -363,6 +365,21 @@ impl ToolRegistry {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.definition.name != name);
         before != self.entries.len()
+    }
+
+    /// 替换同名工具的执行器，保留定义、动作、资源、效果与顺序；名称不存在时返回 false。
+    pub fn replace_executor(&mut self, name: &str, executor: Arc<dyn ToolExecutor>) -> bool {
+        match self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.definition.name == name)
+        {
+            Some(entry) => {
+                entry.executor = executor;
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -1346,6 +1363,28 @@ mod tests {
 
     struct EchoExecutor;
 
+    struct RejectExecutor;
+
+    #[async_trait::async_trait]
+    impl ToolExecutor for RejectExecutor {
+        fn prepare(
+            &self,
+            _arguments: &Value,
+            _config: &AgentLoopConfig,
+        ) -> Result<Invocation, &'static str> {
+            Err(INVALID_ARGUMENTS)
+        }
+
+        async fn execute(
+            &self,
+            _context: &ToolContext<'_>,
+            _invocation: &Invocation,
+            _skill: Option<&SkillMetadata>,
+        ) -> ToolOutcome {
+            error(TOOL_FAILED)
+        }
+    }
+
     #[async_trait::async_trait]
     impl ToolExecutor for EchoExecutor {
         fn prepare(
@@ -1464,6 +1503,44 @@ mod tests {
         assert!(!registry.remove("wasm/echo"));
         assert!(registry.find("wasm/echo").is_none());
         assert_eq!(registry.definitions().len(), 5);
+    }
+
+    #[test]
+    fn replace_executor_keeps_metadata_order_and_reports_unknown_names() {
+        let config = config();
+        let mut registry = ToolRegistry::builtin(&config);
+        let definition = echo_definition("wasm/echo");
+        registry
+            .register(
+                definition.clone(),
+                ActionId::try_from("wasm.memory_read".to_owned()).unwrap(),
+                "plugin/echo".to_owned(),
+                ToolEffect::SideEffecting,
+                Arc::new(EchoExecutor),
+            )
+            .unwrap();
+        let names_before = registry
+            .definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect::<Vec<_>>();
+        assert!(!registry.replace_executor("missing", Arc::new(EchoExecutor)));
+        assert!(registry.replace_executor("wasm/echo", Arc::new(RejectExecutor)));
+        let names_after = registry
+            .definitions()
+            .into_iter()
+            .map(|definition| definition.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names_before, names_after);
+        let tool = registry.find("wasm/echo").unwrap();
+        assert_eq!(tool.definition(), &definition);
+        assert_eq!(tool.action().as_str(), "wasm.memory_read");
+        assert_eq!(tool.resource(), "plugin/echo");
+        assert_eq!(tool.effect(), ToolEffect::SideEffecting);
+        assert_eq!(
+            tool.prepare(&json!({"query": "tea"}), &config),
+            Err(INVALID_ARGUMENTS)
+        );
     }
 
     #[test]

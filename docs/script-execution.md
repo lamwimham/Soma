@@ -8,9 +8,12 @@ permissions; the host tests exercise the actual Seatbelt sandbox.
 
 ## Tool contract
 
-The desktop host registers `run_script` when a workspace root is configured. At execution it
-resolves the target Session's workspace: a Project Session uses that Project's validated bound
-folder, and an Inbox Session uses the configured default workspace. It accepts:
+The desktop host registers `run_script` when a workspace root is configured on macOS. At
+execution it resolves the target Session's workspace through the turn-pinned binding: a Project
+Session uses that Project's validated bound folder, and an Inbox Session uses the configured
+default workspace. The assignment is rechecked before each script call; a merge, delete,
+reassignment, or root change during the turn returns `workspace_changed` without starting a
+process, and a root missing at turn start returns `workspace_unavailable`. It accepts:
 
 ```json
 {"path": "scripts/probe.py", "args": ["--flag", "value"]}
@@ -75,8 +78,9 @@ empty JSON object and returns the scripts under `scripts/` that `run_script` can
   `workspace/scripts`, `ToolEffect::ReadOnly`, and the L1 local policy class. It needs no
   approval, grant, dispatch journal entry, or process start, and remains available in **Read
   Only** mode because it never reads file contents or changes the workspace. Missing or
-  unavailable workspaces return `workspace_unavailable`; malformed arguments return
-  `invalid_arguments`.
+  unavailable workspaces return `workspace_unavailable`, assignment drift during a turn returns
+  `workspace_changed`, and malformed arguments return `invalid_arguments`. `list_scripts` is registered
+  only when a default workspace root is configured on macOS.
 
 ## Permission modes
 
