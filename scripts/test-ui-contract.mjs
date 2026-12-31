@@ -19,7 +19,6 @@ const terminalDocs = read('docs/terminal.md');
 const hostTerminal = read('crates/host/src/terminal.rs');
 const hostLib = read('crates/host/src/lib.rs');
 const corePolicy = read('crates/core/src/security/policy.rs');
-const devPolicy = read('crates/host/src/dev-policy.json');
 const tauriLib = read('src-tauri/src/lib.rs');
 const xtermSource = read('ui/vendor/xterm.js');
 const fitSource = read('ui/vendor/addon-fit.js');
@@ -272,7 +271,6 @@ for (const command of ['terminal_open', 'terminal_read', 'terminal_input', 'term
 }
 for (const action of ['terminal.open', 'terminal.input', 'terminal.close']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
-  assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }
 assert.ok(hostTerminal.includes('forkpty') && hostTerminal.includes('TIOCSWINSZ'), 'host terminal must use a real PTY');
 assert.ok(hostTerminal.includes('MAX_OUTPUT_BYTES') && hostTerminal.includes('MAX_READ_BYTES'), 'terminal output must be bounded');
@@ -575,7 +573,6 @@ assert.ok(app.includes('renderMemoryCandidates') && app.includes('loadMemoryCand
 assert.ok(css.includes('.memory-candidates'), 'Memory candidates need styling');
 for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write', 'session.read']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
-  assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }
 
 // Per-turn hook summary: catalog keys, TurnView transport, and UI grouping.

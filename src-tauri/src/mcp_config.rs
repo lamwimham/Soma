@@ -202,25 +202,19 @@ pub(crate) fn policy_with_mcp_rules(
     if servers.is_empty() {
         return Ok(Some(document));
     }
-    let mut root: serde_json::Value = serde_json::from_str(&document).map_err(|_| ())?;
-    let rules = root
-        .get_mut("rules")
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or(())?;
-    for server in servers {
-        for action_id in ["mcp.invoke", "mcp.read"] {
-            let mut rule = serde_json::json!({
-                "action_id": action_id,
-                "resource": format!("mcp/{}", server.id.as_str()),
-                "max_data_scope": "agent_private",
-            });
-            if let McpTransportConfig::Http { endpoint } = &server.transport {
-                rule["destination"] = serde_json::Value::String(endpoint.as_str().to_owned());
-            }
-            rules.push(rule);
-        }
-    }
-    serde_json::to_string(&root).map(Some).map_err(|_| ())
+    let rules: Vec<agent_core::security::policy::McpPolicyRule> = servers
+        .iter()
+        .map(|server| agent_core::security::policy::McpPolicyRule {
+            server_id: server.id.as_str().to_owned(),
+            endpoint: match &server.transport {
+                McpTransportConfig::Http { endpoint } => Some(endpoint.as_str().to_owned()),
+                _ => None,
+            },
+        })
+        .collect();
+    agent_core::security::policy::add_mcp_policy_rules(&document, &rules)
+        .map(Some)
+        .map_err(|_| ())
 }
 
 #[cfg(test)]
@@ -345,6 +339,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let value: serde_json::Value = serde_json::from_str(&policy).unwrap();
+        assert_eq!(value["revision"], 3);
         let rules = value["rules"].as_array().unwrap();
         assert_eq!(rules.len(), 5);
         assert_eq!(rules[1]["action_id"], "mcp.invoke");
