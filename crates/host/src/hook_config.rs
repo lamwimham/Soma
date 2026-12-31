@@ -100,7 +100,7 @@ impl HookEvent {
         Self::ALL.into_iter().find(|event| event.as_str() == name)
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Self::UserPromptSubmit => 0,
             Self::PreToolUse => 1,
@@ -141,10 +141,20 @@ pub struct HookDiagnostic {
     pub message: String,
 }
 
+/// 因信任门未注册的 hook 条目；宿主据此写入 `Skipped` 审计记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedHook {
+    pub event: HookEvent,
+    pub layer: HookLayer,
+    pub name: Option<String>,
+    pub code: &'static str,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookLoadOutcome {
     pub hooks: Vec<UserHookConfig>,
     pub diagnostics: Vec<HookDiagnostic>,
+    pub skipped: Vec<SkippedHook>,
 }
 
 /// 信任记录：项目设置文件的规范路径 + 其内容 SHA-256。
@@ -243,7 +253,7 @@ pub fn load_user_hooks(data_directory: &Path, project_directory: Option<&Path>) 
         };
         if layer == HookLayer::Project && !is_project_settings_trusted(data_directory, &path, &body)
         {
-            report_untrusted_entries(&raw_hooks, &mut outcome.diagnostics);
+            report_untrusted_entries(&raw_hooks, &mut outcome.diagnostics, &mut outcome.skipped);
             continue;
         }
         merge_layer(layer, &raw_hooks, &mut merged, &mut outcome.diagnostics);
@@ -336,6 +346,7 @@ fn is_project_settings_trusted(data_directory: &Path, settings_path: &Path, body
 fn report_untrusted_entries(
     raw_hooks: &serde_json::Map<String, serde_json::Value>,
     diagnostics: &mut Vec<HookDiagnostic>,
+    skipped: &mut Vec<SkippedHook>,
 ) {
     for (key, value) in raw_hooks {
         let Some(event) = HookEvent::parse(key) else {
@@ -345,9 +356,12 @@ fn report_untrusted_entries(
             continue;
         };
         for (index, entry) in entries.iter().enumerate() {
-            let label = entry
+            let name = entry
                 .get("name")
                 .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let label = name
+                .as_deref()
                 .map(|name| format!(" {name:?}"))
                 .unwrap_or_default();
             diagnostics.push(HookDiagnostic {
@@ -357,6 +371,12 @@ fn report_untrusted_entries(
                     "project hook{label} {}[{index}] is untrusted; confirm trust for this file content",
                     event.as_str()
                 ),
+            });
+            skipped.push(SkippedHook {
+                event,
+                layer: HookLayer::Project,
+                name,
+                code: HOOK_UNTRUSTED,
             });
         }
     }
@@ -779,6 +799,15 @@ mod tests {
         assert_eq!(untrusted.diagnostics[0].code, HOOK_UNTRUSTED);
         assert!(untrusted.diagnostics[0].message.contains("guard"));
         assert!(untrusted.diagnostics[0].message.contains("untrusted"));
+        assert_eq!(
+            untrusted.skipped,
+            vec![SkippedHook {
+                event: HookEvent::PreToolUse,
+                layer: HookLayer::Project,
+                name: Some("guard".to_owned()),
+                code: HOOK_UNTRUSTED,
+            }]
+        );
 
         let first = confirm_project_trust(data.path(), project.path()).unwrap();
         assert_eq!(first.sha256.len(), 64);

@@ -578,6 +578,7 @@ fn build_runtime(
         agent_did: seed.agent_did.clone(),
         owner: seed.owner,
         device_id: seed.device_id,
+        data_directory: seed.data_directory.clone(),
         conversation_database: seed.data_directory.join("conversation.sqlite"),
         audit_database: seed.data_directory.join("audit.sqlite"),
         grant_database: seed.data_directory.join("grants.sqlite"),

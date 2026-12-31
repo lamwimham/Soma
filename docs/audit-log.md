@@ -31,9 +31,11 @@ with its execution:
 | `body` | A typed event variant. |
 
 The stable body kinds are `policy_decision`, `approval_outcome`, `grant_issued`, `grant_used`,
-`grant_revoked`, `device_revoked`, `credential_outcome`, `execution_outcome`, and
-`policy_changed`. Reason and result codes use `AuditCode`: lowercase letters, digits, `_` and
-`-`, at most 64 bytes. The vocabulary is closed and stored with each record.
+`grant_revoked`, `device_revoked`, `credential_outcome`, `execution_outcome`, `policy_changed`,
+`mcp_capability`, and `hook_outcome`. Reason and result codes use `AuditCode`: lowercase
+letters, digits, `_` and `-`, at most 64 bytes. The vocabulary is closed and stored with each
+record. `hook_outcome` records the hook point, handler kind, outcome, stable code, and duration
+of a user hook run; it never stores the command, arguments, output, or denial text.
 
 Events never carry prompts, request or provider bodies, credential material, credential-bearing
 URLs or headers, free-form tool output, or localized copy. Credential events store only an

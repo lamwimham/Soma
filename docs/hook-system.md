@@ -1,8 +1,10 @@
-# Hook system (proposed)
+# Hook system
 
-Status: **Proposed** — design accepted 2026-12-30; implementation is tracked in
-[hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone **Hook System**.
-This document changes no runtime behavior.
+Status: **Accepted** — the kernel, registry, built-in hooks, user hook configuration and command
+handler, and host registration with policy and audit (HOOK-01 through HOOK-09) are implemented.
+Phase 3 items (plugin hooks, `http` handler, blocking `Stop`, and the per-turn UI summary) remain
+tracked in [hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone
+**Hook System**.
 
 ## Problem
 
@@ -146,6 +148,20 @@ pub trait Observer<T>: Send + Sync {
   from configuration, and `with_hooks` merges them with the caller's chain instead of silently
   disabling a built-in that configuration enabled.
 
+## Failure mapping
+
+| Point | Shape | On denial or error |
+| --- | --- | --- |
+| `UserPromptSubmit`, `PreModelCall` | Interceptor (fail-closed) | The turn commits `ExecutionStop::Failed` and returns `AgentLoopError::HookDenied { point, code, message }`; the provider is not called. |
+| `PreToolUse` | Interceptor (fail-closed) | The tool call completes with `ToolOutcome::Error { code }` using the stable code; the turn continues and the model sees the error. |
+| `ContextAssemble` | Interceptor (fail-open) | The previous plan is kept and the run is recorded `Failed`; append-only or budget violations use `hook_invalid_output`. |
+| `PostModelCall`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop` | Observer | The failure is recorded `Failed` with its stable code; the result is never changed and the turn does not block. |
+| any point, cancelled | — | Remaining hooks are recorded `Skipped`; the value folded so far is returned and the loop's cancellation checkpoints decide the outcome. |
+
+`code` is one of `hook_denied`, `hook_timeout`, `hook_failed`, `hook_invalid_output`, or
+`hook_unavailable`. A policy denial for a user hook is `hook_denied`; an audit write failure at a
+blocking point fails the hook with `hook_failed` so no unaudited run can pass.
+
 ## Built-in hooks
 
 Phase 1 ships one real consumer of `ContextAssemble`:
@@ -188,7 +204,9 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   `matcher`, `handler { "type": "command", "command": "..." , "args": [...] }`, and optional
   `timeout_ms` (default 30 000, capped at 120 000; zero is invalid). Layers concatenate
   user → project → local: a named entry replaces the same name from a lower layer in place, and
-  unnamed entries append in layer order. Bounds: 128 KiB per file, 32 entries per event, 64
+  unnamed entries append in layer order. An optional `matcher` filters tool-event hooks
+  (`PreToolUse`, `PostToolUse`) against the tool name using `*` and `?` wildcards; events without
+  a tool name ignore the matcher. Bounds: 128 KiB per file, 32 entries per event, 64
   arguments of at most 4096 bytes, and a command of 1..=4096 bytes. Invalid JSON, oversized
   files, unknown events, or invalid entries skip only the affected layer or entry and are
   reported as diagnostics (`hook_config_invalid`, `hook_config_too_large`,
@@ -211,14 +229,26 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   or an unknown/missing event is a non-blocking `hook_failed`. Output is parsed only when the
   hook is an `Interceptor` at a point that supports blocking.
 - **Payload projection**: user hooks receive a documented subset of the in-process payload, never
-  the full conversation history, system prompt, credentials, or approval evidence.
-  `UserPromptSubmit` carries the submitted prompt; `PreToolUse` exposes tool name and arguments;
-  `PostToolUse` exposes the tool name and bounded outcome summary subject to the existing
-  redaction rules; `Stop` exposes the stop reason and `model_rounds`/`tool_calls` counts. The host
-  wrapper (HOOK-09) builds the projection and passes the handler only this JSON object.
-- **Authorization**: every run is a policy action (`hook.run`, resource = event name + handler
-  kind) with an audit record carrying subject, decision, target, result, and duration. Undeclared
-  network access is denied. Commands run under the same sandbox as `run_script`.
+  the full conversation history, system prompt, credentials, or approval evidence. Every payload
+  carries `hook_event_name`, `session_id` (conversation id), and `cwd` (the resolved workspace
+  root). `UserPromptSubmit` adds `prompt` when the input is plain text; `PreToolUse` adds
+  `tool_name` and `arguments`; `PostToolUse` adds `tool_name` and `outcome` (`ok`, or `error` with
+  `error_code`), never tool output bodies; `Stop` adds `reason` and `model_rounds`/`tool_calls`
+  counts. The host wrapper (HOOK-09) builds the projection and passes the handler only this JSON
+  object.
+- **Authorization**: every run is a policy action (`hook.run`, resource = `<point>/<handler kind>`
+  such as `pre_tool_use/command`; same L2 class and grant path as `workspace.script`), evaluated
+  and recorded before any process spawns; a policy denial spawns nothing. Decisions, approvals,
+  and grants write the existing audit records, and each run appends a `hook_outcome` audit event
+  with event, handler kind, outcome, stable code, and duration (never the command, arguments,
+  output, or denial text). Hooks skipped by the trust gate are recorded as `hook_outcome` with
+  outcome `skipped`, code `hook_untrusted`, and duration 0. Commands run under the same sandbox
+  as `run_script`.
+- **Host registration**: `DesktopHost::run_turn` snapshots the user hook configuration at the
+  start of each turn for the conversation's workspace root plus the data directory, so settings
+  edits take effect on the next turn without reopening the host. Trusted hooks register after
+  built-ins (user priority 100, source `user`) through `AgentLoop::with_hooks`; the L2 approval
+  and grant come from the same authorizer used for tools and models.
 - **Limits**: default timeout 30 s, configurable per entry and capped at 120 s; stdout and stderr
   are each capped at 8 KiB (exceeding either is `hook_invalid_output`) and denial reasons are
   bounded to 512 bytes. Commands run in their own process group; a timeout (`hook_timeout`) or
@@ -245,10 +275,11 @@ and named arguments, not free text.
 ## Observability
 
 Each invocation records `HookRun { point, name, source (Builtin | User | Plugin), duration_ms,
-outcome (Ok | Denied | Failed | Skipped), decision_code }`. Runs are emitted with the turn events
-and rendered as a per-turn summary, so "which hook ran, how often, how long, what it decided" is
-visible without enabling debug logs. No new persistence table in phase 1; if runs must survive
-the turn, that is a separate schema change with migration tests.
+outcome (Ok | Denied | Failed | Skipped), decision_code }`. `TurnOutcome::hook_runs` already
+carries them; turn events and the per-turn summary UI follow in HOOK-10. User hook runs are also
+persisted as `hook_outcome` audit events (stable code, outcome, duration; no prompt or output
+text), so "which hook ran, how often, how long, what it decided" survives the turn without a
+dedicated hook table or schema migration.
 
 ## Invariants and failure modes
 
@@ -266,7 +297,7 @@ the turn, that is a separate schema change with migration tests.
 | --- | --- |
 | 1 — kernel | Empty chain is identity; ordering by priority then registration; short-circuit; replace; deny; fail-open vs fail-closed per point; cancellation during a hook; payload round-trip contract fixtures |
 | 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; `MemoryContextHook` injects bounded search hits into one tagged user message only when enabled, leaves system prompt/tools/skills unchanged, and fails open (`hook_failed`) on store errors; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
-| 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing; audit record written; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
+| 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing and audits the decision; allowed run audits outcome and duration; untrusted project hook skipped and audited, then runs after trust; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
 | 2 — UI | Per-turn summary lists runs, counts, durations, and outcomes; a failed hook is visible without logs |
 | 3 — plugins | Manifest-declared hooks register through the same path; undeclared event or handler is denied; `http` handler requires outbound capability and grant |
 
@@ -296,8 +327,8 @@ the turn, that is a separate schema change with migration tests.
 
 ## Open questions
 
-- Should `Stop` support blocking in phase 2 (continue the turn with a reason) or stay observe-only
-  until a concrete use case exists?
+- Resolved: `Stop` stays observe-only in phase 2; blocking `Stop` is deferred to HOOK-13 behind an
+  explicit decision gate.
 - Should `ContextAssemble` hooks later be allowed to drop segments as well as append? Phase 1 is
   append-only; dropping stays deferred until a concrete use case exists.
 - Resolved for phase 2: the whole project-layer shared settings file is content-hash trust-gated

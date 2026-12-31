@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": 10,
+  "revision": 11,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
@@ -18,6 +18,7 @@
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
     {"action_id": "terminal.input", "max_data_scope": "agent_private"},
     {"action_id": "terminal.close", "max_data_scope": "agent_private"},
+    {"action_id": "hook.run", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "destination": "https://provider.example/chat",

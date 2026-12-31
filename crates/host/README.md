@@ -14,6 +14,10 @@ Tauri or webview code; the desktop shell depends on it.
   validates and merges command hook entries, and content-hash gates project-layer hooks until
   trust for that exact file content is confirmed. Config problems become diagnostics rather than
   errors. See [hook system](../../docs/hook-system.md).
+- User hook registration (`user_hooks`): snapshots the hook configuration per turn, wraps trusted
+  command hooks as `Interceptor`/`Observer` values after built-ins, authorizes each run as the L2
+  `hook.run` action before spawning, projects only the documented payload fields, and appends a
+  `hook_outcome` audit event (untrusted project hooks are audited as `skipped`).
 - The optional `workspace_root` configuration, which registers the workspace-scoped
   `write_file`, `list_scripts`, and `run_script` tools and confines them to that directory.
 - The injected `ModelProvider` adapter.

@@ -338,7 +338,7 @@ mod tests {
         };
 
         let policy = LocalPolicy::load(Some(DEV_POLICY));
-        assert_eq!(policy.revision().unwrap().get(), 10);
+        assert_eq!(policy.revision().unwrap().get(), 11);
         let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
         let facts = ActionFacts {
             action_id: ActionId::try_from("workspace.script".to_owned()).unwrap(),
@@ -357,7 +357,7 @@ mod tests {
                 destination: ActionDestination::Local,
                 plugin: None,
             },
-            policy_revision: 10.try_into().unwrap(),
+            policy_revision: 11.try_into().unwrap(),
         };
         let action = PreparedAction::new(facts, json!({})).unwrap();
         let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
@@ -389,7 +389,7 @@ mod tests {
                     destination: ActionDestination::Local,
                     plugin: None,
                 },
-                policy_revision: 10.try_into().unwrap(),
+                policy_revision: 11.try_into().unwrap(),
             };
             let read_action = PreparedAction::new(read_facts, json!({})).unwrap();
             let read_evaluation = policy.evaluate(&read_action, SubjectTrust::Verified, None);
@@ -527,5 +527,41 @@ mod tests {
         assert_eq!(response.stop_reason, ModelStopReason::EndTurn);
         assert!(response.tool_calls.is_empty());
         assert_eq!(response.text, "Development provider reply: hello");
+    }
+
+    #[test]
+    fn development_policy_allows_hook_run_with_approval() {
+        use agent_core::security::policy::{LocalPolicy, RiskLevel, SubjectTrust};
+        use agent_core::security::{
+            ActionContext, ActionDestination, ActionFacts, ActionResource, ActionTarget, DataScope,
+            PolicyDecision, PolicyReason, PreparedAction,
+        };
+
+        let policy = LocalPolicy::load(Some(DEV_POLICY));
+        let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
+        let facts = ActionFacts {
+            action_id: ActionId::try_from("hook.run".to_owned()).unwrap(),
+            context: ActionContext {
+                owner: Uuid::from_u128(1).into(),
+                agent_did: agent_did.clone(),
+                device: DeviceId::from(Uuid::from_u128(2)),
+                task: TaskId::from(Uuid::from_u128(3)),
+                request_id: Uuid::from_u128(4),
+                attempt_id: Uuid::from_u128(5),
+            },
+            target: ActionTarget {
+                resource: ActionResource::new(agent_did, "pre_tool_use/command".to_owned())
+                    .unwrap(),
+                data_scope: DataScope::AgentPrivate,
+                destination: ActionDestination::Local,
+                plugin: None,
+            },
+            policy_revision: 11.try_into().unwrap(),
+        };
+        let action = PreparedAction::new(facts, json!({})).unwrap();
+        let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
+        assert_eq!(evaluation.decision(), PolicyDecision::RequireApproval);
+        assert_eq!(evaluation.reason(), PolicyReason::ApprovalRequiredByPolicy);
+        assert_eq!(evaluation.risk(), Some(RiskLevel::L2));
     }
 }

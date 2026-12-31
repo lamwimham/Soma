@@ -12,6 +12,8 @@ mod sandbox;
 mod scripts;
 mod terminal;
 mod trips;
+#[cfg(unix)]
+mod user_hooks;
 mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
@@ -27,6 +29,7 @@ use agent_app::agent::{AgentLoop, AgentLoopConfig, Cancellation, TurnOutcome, Tu
 use agent_app::authorization::{
     AgentAuthorizer, AuthorizationError, ModelRequestAuthorization, ToolCallAuthorization,
 };
+use agent_app::hooks::Hooks;
 use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
 use agent_app::memory::{MemoryService, MemoryServiceError};
 use agent_app::security::prepare_action;
@@ -171,6 +174,8 @@ pub struct HostConfig {
     pub agent_did: AgentDid,
     pub owner: UserId,
     pub device_id: DeviceId,
+    /// 桌面应用数据目录；用户级 hook 设置与信任记录都存放在这里。
+    pub data_directory: PathBuf,
     pub conversation_database: PathBuf,
     pub audit_database: PathBuf,
     pub grant_database: PathBuf,
@@ -719,6 +724,7 @@ impl DesktopHost {
         // 权限模式由宿主统一持有；每轮循环都读取共享句柄的实时值再注入模型上下文。
         let mut loop_config = self.config.loop_config.clone();
         loop_config.permission_mode = self.config.permission_mode.clone();
+        let hooks = self.prepare_user_hooks(scope, request_id).await?;
         let agent_loop = AgentLoop::with_dispatch(
             self.provider.as_ref(),
             &self.store,
@@ -729,7 +735,8 @@ impl DesktopHost {
             tools,
             Some(&self.store),
         )
-        .with_trips(&self.store);
+        .with_trips(&self.store)
+        .with_hooks(hooks);
         let agent_loop = match observer {
             Some(observer) => agent_loop.with_model_stream(observer),
             None => agent_loop,
@@ -747,6 +754,66 @@ impl DesktopHost {
                 cancellation,
             )
             .await?)
+    }
+
+    /// 每回合快照用户 hook 配置（设置变更立即生效），并注册信任门跳过的审计记录。
+    #[cfg(unix)]
+    async fn prepare_user_hooks<'a>(
+        &'a self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+    ) -> Result<Hooks<'a>, HostError> {
+        let project_directory = self.workspace.resolve_root(scope).await.ok();
+        let outcome =
+            hook_config::load_user_hooks(&self.config.data_directory, project_directory.as_deref());
+        if !outcome.skipped.is_empty() {
+            let action_id = ActionId::try_from(user_hooks::HOOK_RUN_ACTION.to_owned())
+                .map_err(|_| HostError::InvalidConfig)?;
+            let subject = AuditSubject {
+                owner: self.config.owner,
+                agent_did: self.config.agent_did.clone(),
+                device: Some(self.config.device_id),
+                task: None,
+            };
+            let correlation = AuditCorrelation {
+                request_id: Some(request_id),
+                conversation_id: Some(scope.conversation_id),
+                action_id: Some(action_id),
+                ..AuditCorrelation::default()
+            };
+            user_hooks::record_skipped(
+                self.audit.as_ref(),
+                &subject,
+                &correlation,
+                &outcome.skipped,
+            )?;
+        }
+        if outcome.hooks.is_empty() {
+            return Ok(Hooks::new());
+        }
+        let runtime = Arc::new(user_hooks::UserHookRuntime::new(
+            self.policy.as_ref(),
+            self.audit.as_ref(),
+            self.grants.as_ref(),
+            self.approver.as_ref(),
+            self.config.owner,
+            self.config.agent_did.clone(),
+            self.config.device_id,
+            request_id,
+            project_directory,
+            self.config.permission_mode.get(),
+        ));
+        Ok(user_hooks::register(Hooks::new(), runtime, &outcome.hooks))
+    }
+
+    /// 非 Unix 平台暂无命令 hook 沙箱：保持零 hook 恒等。
+    #[cfg(not(unix))]
+    async fn prepare_user_hooks<'a>(
+        &'a self,
+        _scope: &ConversationScope,
+        _request_id: Uuid,
+    ) -> Result<Hooks<'a>, HostError> {
+        Ok(Hooks::new())
     }
 
     /// 已配置 MCP 服务器的当前状态；未配置的 id 返回 None。
