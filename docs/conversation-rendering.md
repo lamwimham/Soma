@@ -114,6 +114,10 @@ Collapsed settled turn:
   stopped turns auto-expand the process and keep the error row discoverable instead of hiding failure
   behind a success-looking fold.
 - A turn with no process rows hides the turn-process disclosure and renders only the answer.
+- A turn with hook runs appends a collapsed-per-default `Hooks · N` disclosure at the end of the
+  turn (a textual `N failed or denied` marker when any run was denied or failed). It lists each
+  run's outcome, name, source, point, duration, and decision code, and stays visible on failed
+  turns that have no assistant steps. See [hook-system.md](hook-system.md).
 
 Visual tokens:
 

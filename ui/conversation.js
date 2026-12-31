@@ -20,6 +20,7 @@ function getView(container) {
       elements: new Map(),
       expandedReasoning: new Set(),
       expandedTools: new Set(),
+      expandedHooks: new Set(),
       turnExpansion: new Map(),
     };
     views.set(container, view);
@@ -542,6 +543,102 @@ function buildToolRow(block, ctx, view) {
   return row;
 }
 
+function hookOutcomeLabel(outcome, labels) {
+  switch (outcome) {
+    case 'ok':
+      return labels.hookOutcomeOk || 'ok';
+    case 'denied':
+      return labels.hookOutcomeDenied || 'denied';
+    case 'skipped':
+      return labels.hookOutcomeSkipped || 'skipped';
+    case 'failed':
+    default:
+      return labels.hookOutcomeFailed || 'failed';
+  }
+}
+
+function hookSourceLabel(source, labels) {
+  switch (source) {
+    case 'builtin':
+      return labels.hookSourceBuiltin || 'built-in';
+    case 'user':
+      return labels.hookSourceUser || 'user';
+    case 'plugin':
+      return labels.hookSourcePlugin || 'plugin';
+    default:
+      return '';
+  }
+}
+
+function buildHookSummary(turn, ctx, view) {
+  const section = make(ctx.doc, 'div', 'turn-hooks');
+  const detailId = `turn-hooks-${(detailSequence += 1)}`;
+  const toggle = make(ctx.doc, 'button', 'turn-hooks-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-controls', detailId);
+  toggle.title = ctx.labels.hookDetails || '';
+  toggle.appendChild(createChevron(ctx, 'turn-hooks-chevron'));
+  const summary =
+    typeof ctx.labels.hookSummary === 'function'
+      ? ctx.labels.hookSummary(turn.hookRuns.length)
+      : `Hooks · ${turn.hookRuns.length}`;
+  toggle.appendChild(make(ctx.doc, 'span', 'turn-hooks-label', summary));
+  const attentionCount = turn.hookRuns.filter(
+    (run) => run.outcome === 'denied' || run.outcome === 'failed',
+  ).length;
+  if (attentionCount > 0) {
+    const attention =
+      typeof ctx.labels.hookAttention === 'function'
+        ? ctx.labels.hookAttention(attentionCount)
+        : `${attentionCount} failed or denied`;
+    const alert = make(ctx.doc, 'span', 'turn-hooks-alert', attention);
+    alert.dataset.hookAlert = 'true';
+    toggle.appendChild(alert);
+  }
+  const body = make(ctx.doc, 'div', 'turn-hooks-body');
+  body.id = detailId;
+  body.setAttribute('role', 'region');
+  body.setAttribute('aria-label', ctx.labels.hookDetails || '');
+  turn.hookRuns.forEach((run) => {
+    const row = make(ctx.doc, 'div', 'hook-run');
+    row.dataset.outcome = run.outcome;
+    if (run.source) row.dataset.source = run.source;
+    if (run.point) row.dataset.point = run.point;
+    row.appendChild(
+      make(
+        ctx.doc,
+        'span',
+        `hook-outcome hook-outcome-${run.outcome}`,
+        hookOutcomeLabel(run.outcome, ctx.labels),
+      ),
+    );
+    row.appendChild(make(ctx.doc, 'span', 'hook-name', run.name));
+    const source = hookSourceLabel(run.source, ctx.labels);
+    if (source) row.appendChild(make(ctx.doc, 'span', 'hook-source', source));
+    if (run.point) row.appendChild(make(ctx.doc, 'span', 'hook-point', run.point));
+    if (typeof ctx.labels.formatDuration === 'function') {
+      const duration = ctx.labels.formatDuration(run.durationMs);
+      if (duration) row.appendChild(make(ctx.doc, 'span', 'hook-duration', duration));
+    }
+    if (run.decisionCode) row.appendChild(make(ctx.doc, 'span', 'hook-code', run.decisionCode));
+    body.appendChild(row);
+  });
+  section.appendChild(toggle);
+  section.appendChild(body);
+  const setExpanded = (expanded) => {
+    toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    body.hidden = !expanded;
+  };
+  setExpanded(view.expandedHooks.has(turn.id));
+  toggle.addEventListener('click', () => {
+    const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+    if (expanded) view.expandedHooks.add(turn.id);
+    else view.expandedHooks.delete(turn.id);
+    setExpanded(expanded);
+  });
+  return section;
+}
+
 function buildTurn(turn, index, ctx, view) {
   const turnEl = make(ctx.doc, 'section', 'conversation-turn');
   turnEl.dataset.turnId = turn.id;
@@ -653,6 +750,9 @@ function buildTurn(turn, index, ctx, view) {
   }
   if (stepsEl.children.length) turnEl.appendChild(stepsEl);
   appendQuestions(turnEl, turn.questions, ctx);
+  if (Array.isArray(turn.hookRuns) && turn.hookRuns.length) {
+    turnEl.appendChild(buildHookSummary(turn, ctx, view));
+  }
 
   const applyExpanded = (next) => {
     expanded = next;

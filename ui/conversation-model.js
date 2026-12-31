@@ -10,6 +10,31 @@ const TURN_STATUSES = new Set([
   'interrupted',
 ]);
 const BLOCK_KINDS = new Set(['reasoning', 'text', 'tool_call']);
+const HOOK_OUTCOMES = new Set(['ok', 'denied', 'failed', 'skipped']);
+
+function normalizeHookRuns(value) {
+  if (!Array.isArray(value)) return [];
+  const runs = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    if (!name) continue;
+    const durationMs =
+      typeof raw.duration_ms === 'number' && Number.isFinite(raw.duration_ms) && raw.duration_ms >= 0
+        ? raw.duration_ms
+        : 0;
+    runs.push({
+      point: typeof raw.point === 'string' ? raw.point : '',
+      name,
+      source: typeof raw.source === 'string' ? raw.source : '',
+      durationMs,
+      // 未知结果按失败展示，避免把无法识别的 hook 结果显示成成功。
+      outcome: HOOK_OUTCOMES.has(raw.outcome) ? raw.outcome : 'failed',
+      decisionCode: typeof raw.decision_code === 'string' ? raw.decision_code : '',
+    });
+  }
+  return runs;
+}
 
 function normalizeMessageId(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -266,6 +291,7 @@ function finalizeTurn(shell, meta) {
     (count, block) => count + (block.kind === 'tool_call' ? 1 : 0),
     0,
   );
+  const hookRuns = normalizeHookRuns(override && override.hookRuns);
   return {
     id: shell.id,
     user: shell.user,
@@ -283,6 +309,7 @@ function finalizeTurn(shell, meta) {
         }
       : null,
     toolCount,
+    ...(hookRuns.length ? { hookRuns } : {}),
   };
 }
 

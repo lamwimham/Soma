@@ -555,3 +555,27 @@ for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write'])
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
   assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }
+
+// Per-turn hook summary: catalog keys, TurnView transport, and UI grouping.
+for (const key of [
+  'ui.hooks.summary',
+  'ui.hooks.attention',
+  'ui.hooks.source.builtin',
+  'ui.hooks.source.user',
+  'ui.hooks.source.plugin',
+  'ui.hooks.outcome.ok',
+  'ui.hooks.outcome.denied',
+  'ui.hooks.outcome.failed',
+  'ui.hooks.outcome.skipped',
+  'a11y.hook_runs',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(commands.includes('pub hook_runs: Vec<HookRunRecord>'), 'TurnView must carry hook_runs');
+assert.ok(commands.includes('hook_runs: outcome.hook_runs'), 'completed turns must expose TurnOutcome.hook_runs');
+assert.ok(commands.includes('AgentLoopError::HookDenied { hook_runs, .. }) => hook_runs.clone()'), 'denied turns must keep collected hook runs');
+assert.ok(app.includes('turn.hook_runs') && app.includes('hookRuns'), 'app.js must store turn hook runs in turn metadata');
+assert.ok(app.includes("text('a11y.hook_runs')") && app.includes("formatText('ui.hooks.summary'"), 'app.js must wire hook summary labels through the catalog');
+assert.ok(read('ui/conversation.js').includes('buildHookSummary') && read('ui/conversation.js').includes('turn-hooks-toggle'), 'conversation.js must render a collapsible hook summary');
+assert.ok(css.includes('.turn-hooks-toggle') && css.includes('.hook-outcome-denied') && css.includes('.hook-outcome-failed'), 'hook summary needs collapsed and failure styles');

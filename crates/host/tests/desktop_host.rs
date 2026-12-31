@@ -6018,10 +6018,15 @@ async fn user_prompt_submit_hook_denies_turn_before_model_call_and_audits_outcom
             point,
             code,
             message,
+            hook_runs,
         }) => {
             assert_eq!(point, agent_core::hook::HookPoint::UserPromptSubmit);
             assert_eq!(code, "hook_denied");
             assert_eq!(message, "prompt blocked");
+            assert_eq!(hook_runs.len(), 1);
+            assert_eq!(hook_runs[0].name, "blocker");
+            assert_eq!(hook_runs[0].outcome, agent_core::hook::HookOutcome::Denied);
+            assert_eq!(hook_runs[0].decision_code.as_deref(), Some("hook_denied"));
         }
         other => panic!("unexpected error: {other:?}"),
     }

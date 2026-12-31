@@ -426,4 +426,73 @@ check('marks non-zero or signal-ended script results as failed while exit code z
   assert.deepEqual(states, ['ok', 'error', 'error', 'error', 'ok', 'ok', 'ok']);
 });
 
+check('projects normalized hook runs from turn meta and omits the field when empty', () => {
+  const messages = [
+    { message_id: 60, role: 'user', text: 'run a hook' },
+    { message_id: 61, role: 'assistant', text: 'Done.' },
+  ];
+  const plain = projectConversation(messages);
+  assert.equal('hookRuns' in plain[0], false);
+
+  const turns = projectConversation(messages, {
+    turnMeta: {
+      'turn-60': {
+        status: 'completed',
+        hookRuns: [
+          {
+            point: 'pre_tool_use',
+            name: 'guard',
+            source: 'user',
+            duration_ms: 12,
+            outcome: 'denied',
+            decision_code: 'hook_denied',
+          },
+          { point: 'post_tool_use', name: 'memory-context', source: 'builtin', outcome: 'ok' },
+          { name: '  ', outcome: 'failed' },
+          { name: 'mystery', duration_ms: -4, outcome: 'unknown' },
+          null,
+        ],
+      },
+    },
+  });
+  assert.deepEqual(turns[0].hookRuns, [
+    {
+      point: 'pre_tool_use',
+      name: 'guard',
+      source: 'user',
+      durationMs: 12,
+      outcome: 'denied',
+      decisionCode: 'hook_denied',
+    },
+    {
+      point: 'post_tool_use',
+      name: 'memory-context',
+      source: 'builtin',
+      durationMs: 0,
+      outcome: 'ok',
+      decisionCode: '',
+    },
+    {
+      point: '',
+      name: 'mystery',
+      source: '',
+      durationMs: 0,
+      outcome: 'failed',
+      decisionCode: '',
+    },
+  ]);
+
+  const failed = projectConversation([{ message_id: 70, role: 'user', text: 'blocked' }], {
+    turnMeta: {
+      'turn-70': {
+        status: 'failed',
+        hookRuns: [{ point: 'user_prompt_submit', name: 'block', source: 'user', outcome: 'denied' }],
+      },
+    },
+  });
+  assert.equal(failed[0].status, 'failed');
+  assert.equal(failed[0].hookRuns.length, 1);
+  assert.equal(failed[0].hookRuns[0].outcome, 'denied');
+});
+
 console.log(`\n${passed} conversation model checks passed`);

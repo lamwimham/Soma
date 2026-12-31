@@ -21,7 +21,10 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   `full_access`), and the canonical `workspace_root` path.
 - `send_message` / `retry_turn` run one bounded turn and return the committed timeline, a
   stable error code when the turn fails, and trajectory stats (`model_rounds`, `tool_calls`,
-  `duration_ms`) for completed or stopped turns. `cancel_turn` returns whether it signalled the
+  `duration_ms`) for completed or stopped turns. Every turn result also carries `hook_runs`
+  (`point`, `name`, `source`, `duration_ms`, `outcome`, and `decision_code` when present); a
+  fail-closed hook denial keeps the records collected up to the denial so the failed turn still
+  shows its hook summary. `cancel_turn` returns whether it signalled the
   active turn and cancels its token; the in-flight provider future is dropped. Active-turn state
   is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer turn
   and a dropped command future still releases the handle.

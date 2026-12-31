@@ -15,6 +15,7 @@ use agent_core::conversation::{
     ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
     ToolCallRecord, ToolOutcome, TurnInput,
 };
+use agent_core::hook::HookRunRecord;
 use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionBatchId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{
@@ -342,6 +343,16 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.card_truncated",
     "ui.conversation.open_results",
     "ui.conversation.copy_reply",
+    "ui.hooks.summary",
+    "ui.hooks.attention",
+    "ui.hooks.source.builtin",
+    "ui.hooks.source.user",
+    "ui.hooks.source.plugin",
+    "ui.hooks.outcome.ok",
+    "ui.hooks.outcome.denied",
+    "ui.hooks.outcome.failed",
+    "ui.hooks.outcome.skipped",
+    "a11y.hook_runs",
     "a11y.reasoning_details",
     "ui.turn.stopped",
     "ui.turn.stopping",
@@ -955,6 +966,8 @@ pub struct TurnView {
     pub error: Option<UiError>,
     pub messages: Vec<MessageView>,
     pub stats: Option<TurnStatsView>,
+    /// 本轮各 hook 点的运行记录；零 hook 时为空。失败回合也携带已完成的记录。
+    pub hook_runs: Vec<HookRunRecord>,
 }
 
 #[tauri::command]
@@ -1630,18 +1643,27 @@ async fn run_input(
                 error: None,
                 messages,
                 stats: Some(stats),
+                hook_runs: outcome.hook_runs,
             }
         }
-        Err(error) => TurnView {
-            request_id,
-            session_id,
-            project_id,
-            status: "failed".to_owned(),
-            reply: None,
-            error: Some(ui_error(&state, &error)),
-            messages,
-            stats: None,
-        },
+        Err(error) => {
+            // fail-closed 的 hook 拒绝也把已记录的运行带回 UI；其它错误没有 hook 摘要。
+            let hook_runs = match &error {
+                HostError::Loop(AgentLoopError::HookDenied { hook_runs, .. }) => hook_runs.clone(),
+                _ => Vec::new(),
+            };
+            TurnView {
+                request_id,
+                session_id,
+                project_id,
+                status: "failed".to_owned(),
+                reply: None,
+                error: Some(ui_error(&state, &error)),
+                messages,
+                stats: None,
+                hook_runs,
+            }
+        }
     })
 }
 
@@ -3765,6 +3787,7 @@ mod tests {
             error: None,
             messages: Vec::new(),
             stats: None,
+            hook_runs: Vec::new(),
         };
         let json = serde_json::to_value(view).unwrap();
         assert_eq!(json["request_id"], "req-1");
@@ -3779,10 +3802,66 @@ mod tests {
             error: None,
             messages: Vec::new(),
             stats: None,
+            hook_runs: Vec::new(),
         };
         let json = serde_json::to_value(inbox).unwrap();
         assert!(json.get("project_id").is_some());
         assert!(json["project_id"].is_null());
+    }
+
+    #[test]
+    fn turn_view_serializes_hook_runs_with_stable_fields() {
+        use agent_core::hook::{HookOutcome, HookPoint, HookRunRecord, HookSource};
+
+        let view = TurnView {
+            request_id: "req-hooks".to_owned(),
+            session_id: "session-hooks".to_owned(),
+            project_id: None,
+            status: "completed".to_owned(),
+            reply: Some("Done.".to_owned()),
+            error: None,
+            messages: Vec::new(),
+            stats: None,
+            hook_runs: vec![
+                HookRunRecord {
+                    point: HookPoint::PreToolUse,
+                    name: "guard".to_owned(),
+                    source: HookSource::User,
+                    duration_ms: 12,
+                    outcome: HookOutcome::Denied,
+                    decision_code: Some("hook_denied".to_owned()),
+                },
+                HookRunRecord {
+                    point: HookPoint::PostToolUse,
+                    name: "memory-context".to_owned(),
+                    source: HookSource::Builtin,
+                    duration_ms: 0,
+                    outcome: HookOutcome::Ok,
+                    decision_code: None,
+                },
+            ],
+        };
+        let json = serde_json::to_value(view).unwrap();
+        assert_eq!(
+            json["hook_runs"],
+            serde_json::json!([
+                {
+                    "point": "pre_tool_use",
+                    "name": "guard",
+                    "source": "user",
+                    "duration_ms": 12,
+                    "outcome": "denied",
+                    "decision_code": "hook_denied"
+                },
+                {
+                    "point": "post_tool_use",
+                    "name": "memory-context",
+                    "source": "builtin",
+                    "duration_ms": 0,
+                    "outcome": "ok"
+                }
+            ])
+        );
     }
 }
 

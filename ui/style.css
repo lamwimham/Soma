@@ -453,6 +453,64 @@ body.has-messages .thread-wrap { display: block; }
 .turn-answer-copy:hover { background: var(--interactive); color: var(--ink); }
 .turn-answer-copy[data-copy-state="failed"] { color: var(--danger); }
 
+/* per-turn hook summary */
+.turn-hooks { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 8px; }
+.turn-hooks-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.turn-hooks-toggle:hover { background: var(--interactive); color: var(--ink-2); }
+.turn-hooks-chevron { display: inline-flex; width: 14px; height: 14px; color: var(--caption); transition: transform 0.15s ease; }
+.turn-hooks-chevron svg { width: 14px; height: 14px; }
+.turn-hooks-toggle[aria-expanded="false"] .turn-hooks-chevron { transform: rotate(-90deg); }
+.turn-hooks-alert {
+  padding: 1px 6px;
+  border: 0.5px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 16px;
+}
+.turn-hooks-body { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 4px 0 0 2px; }
+.hook-run { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--ink-3); font-size: 12px; line-height: 18px; }
+.hook-outcome {
+  padding: 1px 6px;
+  border: 0.5px solid var(--border-l3);
+  border-radius: var(--radius-sm);
+  background: var(--tag-bg);
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 16px;
+}
+.hook-outcome-denied, .hook-outcome-failed {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 600;
+}
+.hook-name { color: var(--ink-2); }
+.hook-source, .hook-duration { color: var(--ink-3); }
+.hook-point, .hook-code {
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--tag-bg);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .reasoning-row { min-width: 0; }
 .reasoning-toggle {
   display: flex;

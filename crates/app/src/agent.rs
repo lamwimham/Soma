@@ -208,6 +208,8 @@ pub enum AgentLoopError {
         point: HookPoint,
         code: &'static str,
         message: String,
+        /// 到拒绝发生为止已记录的 hook 运行；UI 在失败回合仍可展示摘要。
+        hook_runs: Vec<HookRunRecord>,
     },
 }
 
@@ -439,6 +441,7 @@ impl<'a> AgentLoop<'a> {
                 point: HookPoint::UserPromptSubmit,
                 code: denial.code,
                 message: denial.message,
+                hook_runs: state.hook_log.into_records(),
             });
         }
 
@@ -553,6 +556,7 @@ impl<'a> AgentLoop<'a> {
                                     point: HookPoint::PreModelCall,
                                     code: denial.code,
                                     message: denial.message,
+                                    hook_runs: state.hook_log.into_records(),
                                 });
                             }
                             CompactionStep::Skipped | CompactionStep::Failed => {
@@ -627,6 +631,7 @@ impl<'a> AgentLoop<'a> {
                                 point: HookPoint::PreModelCall,
                                 code: denial.code,
                                 message: denial.message,
+                                hook_runs: state.hook_log.into_records(),
                             });
                         }
                         CompactionStep::Skipped | CompactionStep::Failed => {
@@ -684,6 +689,7 @@ impl<'a> AgentLoop<'a> {
                         point: HookPoint::PreModelCall,
                         code: denial.code,
                         message: denial.message,
+                        hook_runs: state.hook_log.into_records(),
                     });
                 }
 
@@ -812,6 +818,7 @@ impl<'a> AgentLoop<'a> {
                                         point: HookPoint::PreModelCall,
                                         code: denial.code,
                                         message: denial.message,
+                                        hook_runs: state.hook_log.into_records(),
                                     });
                                 }
                                 CompactionStep::Skipped | CompactionStep::Failed => {
