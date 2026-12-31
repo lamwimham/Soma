@@ -47,6 +47,8 @@ const TOOL_TITLE_KEYS = Object.freeze({
   memory_search: 'ui.conversation.tool.memory_search',
   memory_propose: 'ui.conversation.tool.memory_propose',
   memory_write: 'ui.conversation.tool.memory_write',
+  session_search: 'ui.conversation.tool.session_search',
+  session_get: 'ui.conversation.tool.session_get',
   trip_list: 'ui.conversation.tool.trip_list',
   trip_get: 'ui.conversation.tool.trip_get',
   trip_update: 'ui.conversation.tool.trip_update',

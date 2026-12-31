@@ -128,6 +128,7 @@ impl ActionClass {
             | "memory.write"
             | "trip.read"
             | "trip.write"
+            | "session.read"
             | "skill.load"
             | "workspace.write"
             | "workspace.list"

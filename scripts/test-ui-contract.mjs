@@ -416,6 +416,7 @@ const localV5 = read('crates/infra/src/local/schema.v5.sql');
 const localV6 = read('crates/infra/src/local/schema.v6.sql');
 const localV9 = read('crates/infra/src/local/schema.v9.sql');
 const localV10 = read('crates/infra/src/local/schema.v10.sql');
+const localV11 = read('crates/infra/src/local/schema.v11.sql');
 const localMod = read('crates/infra/src/local/mod.rs');
 const capabilitiesDocs = read('docs/agent-capabilities.md');
 assert.ok(coreConversation.includes('enum AssistantBlock') && coreConversation.includes('blocks: Vec<AssistantBlock>') && coreConversation.includes('pub duration_ms: Option<u64>'), 'core conversation must model ordered blocks and tool duration');
@@ -424,9 +425,10 @@ assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_re
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
 assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('aliases TEXT') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
 assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 10;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localMod.includes('schema.v9.sql') && localMod.includes('schema.v10.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v10 to schema v10');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 11;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localMod.includes('schema.v9.sql') && localMod.includes('schema.v10.sql') && localMod.includes('schema.v11.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v11 to schema v11');
 assert.ok(localSchema.includes('CREATE VIRTUAL TABLE memory_fts USING fts5') && localV9.includes('CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts') && localV9.includes('INSERT INTO memory_fts'), 'schema v9 must add and backfill memory FTS5');
 assert.ok(localSchema.includes('CREATE TABLE trips') && localSchema.includes('CREATE TABLE trip_events') && localV10.includes('CREATE TABLE trips') && localV10.includes('ON DELETE CASCADE'), 'schema v10 must add Trip Dossier tables and cascades');
+assert.ok(localSchema.includes('CREATE VIRTUAL TABLE session_fts USING fts5') && localV11.includes('CREATE VIRTUAL TABLE IF NOT EXISTS session_fts') && localV11.includes('INSERT INTO session_fts'), 'schema v11 must add and backfill episodic session FTS5');
 assert.ok(localSchema.includes('CREATE TABLE user_questions') && localV6.includes('CREATE TABLE user_questions') && localV6.includes('FOREIGN KEY (agent_did, conversation_id)'), 'schema v6 must persist session-scoped user questions');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
@@ -551,7 +553,7 @@ for (const command of ['memory_candidates', 'memory_confirm', 'memory_dismiss'])
 assert.ok(html.includes('id="memoryCandidates"') && html.includes('id="memoryCandidateList"'), 'Memory pane must render pending candidates');
 assert.ok(app.includes('renderMemoryCandidates') && app.includes('loadMemoryCandidates'), 'Memory pane must load and render candidates');
 assert.ok(css.includes('.memory-candidates'), 'Memory candidates need styling');
-for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write']) {
+for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write', 'session.read']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
   assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }

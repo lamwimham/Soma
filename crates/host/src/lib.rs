@@ -10,6 +10,7 @@ mod questions;
 mod sandbox;
 #[cfg(target_os = "macos")]
 mod scripts;
+mod session_recall;
 mod terminal;
 mod trips;
 #[cfg(unix)]
@@ -437,6 +438,32 @@ impl DesktopHost {
                 )),
             )
             .map_err(|_| HostError::InvalidConfig)?;
+        let session_read_action =
+            ActionId::try_from(session_recall::SESSION_READ_ACTION.to_owned())
+                .map_err(|_| HostError::InvalidConfig)?;
+        for (definition, tool) in [
+            (
+                session_recall::session_search_definition(),
+                session_recall::SessionTool::Search,
+            ),
+            (
+                session_recall::session_get_definition(),
+                session_recall::SessionTool::Get,
+            ),
+        ] {
+            tools
+                .register(
+                    definition,
+                    session_read_action.clone(),
+                    session_recall::SESSION_HISTORY_RESOURCE.to_owned(),
+                    ToolEffect::ReadOnly,
+                    Arc::new(session_recall::SessionRecallExecutor::new(
+                        store.clone(),
+                        tool,
+                    )),
+                )
+                .map_err(|_| HostError::InvalidConfig)?;
+        }
         let trip_write_action = ActionId::try_from(trips::TRIP_WRITE_ACTION.to_owned())
             .map_err(|_| HostError::InvalidConfig)?;
         tools

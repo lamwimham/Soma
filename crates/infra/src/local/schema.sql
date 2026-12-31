@@ -297,3 +297,24 @@ CREATE TABLE trip_events (
 ) STRICT;
 CREATE INDEX trip_events_by_trip
     ON trip_events (agent_did, trip_id, seq DESC);
+
+-- v11: 会话历史/压缩摘要的 FTS5 索引。消息使用正 rowid=message_id，checkpoint 使用负 rowid=-seq。
+CREATE VIRTUAL TABLE session_fts USING fts5(
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER conversation_messages_session_fts_insert AFTER INSERT ON conversation_messages BEGIN
+    INSERT INTO session_fts (rowid, content)
+    SELECT new.message_id, new.text
+    WHERE new.text IS NOT NULL AND length(trim(new.text)) > 0;
+END;
+CREATE TRIGGER conversation_messages_session_fts_delete AFTER DELETE ON conversation_messages BEGIN
+    DELETE FROM session_fts WHERE rowid = old.message_id;
+END;
+CREATE TRIGGER compaction_checkpoints_session_fts_insert AFTER INSERT ON compaction_checkpoints BEGIN
+    INSERT INTO session_fts (rowid, content)
+    VALUES (-new.seq, new.summary);
+END;
+CREATE TRIGGER compaction_checkpoints_session_fts_delete AFTER DELETE ON compaction_checkpoints BEGIN
+    DELETE FROM session_fts WHERE rowid = -old.seq;
+END;
