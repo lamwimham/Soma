@@ -78,6 +78,7 @@ const state = {
     memoryItems: [],
     memoryCandidates: [],
     memoryQuery: '',
+    memoryScope: { kind: '', id: '' },
     memoryBusy: false,
     trips: [],
     selectedTripId: null,
@@ -3003,6 +3004,7 @@ const state = {
     } else if (section === 'memory') {
       renderMemoryList();
       renderMemoryCandidates();
+      loadMemoryScopeOptions();
       loadMemoryCandidates();
       const input = $('memorySearchInput');
       if (input) input.focus({ preventScroll: true });
@@ -3058,6 +3060,78 @@ const state = {
     }
   }
 
+  function parseMemoryScopeValue(value) {
+    const raw = String(value || '');
+    if (!raw) return { kind: '', id: '' };
+    if (raw === 'global') return { kind: 'global', id: '' };
+    const index = raw.indexOf(':');
+    if (index < 0) return { kind: '', id: '' };
+    return { kind: raw.slice(0, index), id: raw.slice(index + 1) };
+  }
+
+  function memoryScopeArgs() {
+    const scope = state.memoryScope || { kind: '', id: '' };
+    return {
+      scopeKind: scope.kind || null,
+      scopeId: scope.id || null,
+    };
+  }
+
+  function memoryForgetLabel() {
+    return (state.memoryScope || {}).kind
+      ? text('ui.memory.forget_scope')
+      : text('ui.memory.forget_all');
+  }
+
+  function resetMemoryForgetButton() {
+    const button = $('memoryForgetBtn');
+    if (!button) return;
+    button.dataset.armed = '';
+    button.classList.remove('danger');
+    button.textContent = memoryForgetLabel();
+  }
+
+  async function loadMemoryScopeOptions() {
+    const select = $('memoryScopeFilter');
+    if (!select) return;
+    const options = [
+      { value: '', label: text('ui.memory.scope.all') },
+      { value: 'global', label: text('ui.memory.scope.global') },
+    ];
+    try {
+      const trips = await invoke('trips_list', { limit: 50 });
+      (Array.isArray(trips) ? trips : []).forEach((trip) => {
+        options.push({
+          value: `trip:${trip.trip_id}`,
+          label: `${text('ui.memory.scope.trip')}: ${trip.title}`,
+        });
+      });
+    } catch (_) {
+      /* trips are optional scope options */
+    }
+    try {
+      const overview = await invoke('projects_overview');
+      const projects = overview && Array.isArray(overview.projects) ? overview.projects : [];
+      projects.forEach((project) => {
+        options.push({
+          value: `project:${project.project_id}`,
+          label: `${text('ui.memory.scope.project')}: ${project.name}`,
+        });
+      });
+    } catch (_) {
+      /* projects are optional scope options */
+    }
+    const current = select.value || '';
+    select.replaceChildren();
+    options.forEach((option) => {
+      const node = create('option', '', option.label);
+      node.value = option.value;
+      select.append(node);
+    });
+    select.value = options.some((option) => option.value === current) ? current : '';
+    state.memoryScope = parseMemoryScopeValue(select.value);
+  }
+
   function memoryScopeLabel(item) {
     if (!item || !item.scope_kind) return '—';
     const kind = String(item.scope_kind);
@@ -3069,7 +3143,14 @@ const state = {
     const list = $('memoryCandidateList');
     if (!section || !list) return;
     list.replaceChildren();
-    const candidates = Array.isArray(state.memoryCandidates) ? state.memoryCandidates : [];
+    const selected = state.memoryScope || { kind: '', id: '' };
+    const candidates = (Array.isArray(state.memoryCandidates) ? state.memoryCandidates : []).filter(
+      (item) => {
+        if (!selected.kind) return true;
+        if (item.scope_kind !== selected.kind) return false;
+        return selected.kind === 'global' || item.scope_id === selected.id;
+      },
+    );
     section.hidden = candidates.length === 0;
     candidates.forEach((item) => list.append(memoryCandidateCard(item)));
   }
@@ -3160,7 +3241,14 @@ const state = {
     if (item.valid_to) {
       rows.push([text('ui.memory.valid_until'), formatMemoryTime(item.valid_to)]);
     }
-    rows.push([text('ui.memory.scope'), memoryScopeLabel(item)]);
+    rows.push(
+      [text('ui.memory.scope'), memoryScopeLabel(item)],
+      [
+        text('ui.memory.last_used'),
+        item.last_used_at ? formatMemoryTime(item.last_used_at) : '—',
+      ],
+      [text('ui.memory.use_count'), String(item.use_count || 0)],
+    );
     rows.forEach(([label, value]) => {
       detail.append(
         create('span', 'memory-detail-label', label),
@@ -3235,7 +3323,11 @@ const state = {
     updateMemoryBusy();
     showMemoryError('');
     try {
-      const matches = await invoke('memory_search', { query, limit: 20 });
+      const matches = await invoke('memory_search', {
+        query,
+        limit: 20,
+        ...memoryScopeArgs(),
+      });
       state.memoryQuery = query;
       state.memoryItems = Array.isArray(matches) ? matches : [];
       renderMemoryList();
@@ -3946,7 +4038,7 @@ const state = {
   async function exportMemory() {
     showMemoryError('');
     try {
-      const items = await invoke('memory_export');
+      const items = await invoke('memory_export', memoryScopeArgs());
       const payload = JSON.stringify(
         { exported_at: new Date().toISOString(), memories: Array.isArray(items) ? items : [] },
         null,
@@ -4920,7 +5012,7 @@ const state = {
       }
       button.disabled = true;
       try {
-        await invoke('memory_forget');
+        await invoke('memory_forget', memoryScopeArgs());
         state.memoryItems = [];
         state.memoryCandidates = [];
         state.memoryQuery = '';
@@ -4932,10 +5024,15 @@ const state = {
         showMemoryError(memoryErrorText(error));
       } finally {
         button.disabled = false;
-        button.dataset.armed = '';
-        button.classList.remove('danger');
-        button.textContent = text('ui.memory.forget_all');
+        resetMemoryForgetButton();
       }
+    });
+    $('memoryScopeFilter').addEventListener('change', (event) => {
+      state.memoryScope = parseMemoryScopeValue(event.target.value);
+      resetMemoryForgetButton();
+      renderMemoryCandidates();
+      if (state.memoryQuery) loadMemories(state.memoryQuery);
+      else renderMemoryList();
     });
     $('tripNewBtn').addEventListener('click', () => {
       const form = $('tripCreateForm');

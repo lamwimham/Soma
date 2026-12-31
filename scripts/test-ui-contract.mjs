@@ -677,6 +677,14 @@ assert.ok(read('docs/trip-dossier.md').includes('Desktop UI') && read('docs/trip
 
 // Memory sensitivity, redaction, and data controls (#279).
 for (const key of [
+  'ui.memory.scope_filter',
+  'ui.memory.scope.all',
+  'ui.memory.scope.global',
+  'ui.memory.scope.project',
+  'ui.memory.scope.trip',
+  'ui.memory.forget_scope',
+  'ui.memory.last_used',
+  'ui.memory.use_count',
   'ui.memory.sensitivity',
   'ui.memory.sensitivity.normal',
   'ui.memory.sensitivity.sensitive',
@@ -702,7 +710,7 @@ assert.ok(
     html.includes('id="memoryCaptureSensitivity"'),
   'Memory pane must expose export, forget-all, and capture sensitivity controls',
 );
-for (const marker of ['exportMemory', 'memoryCaptureSensitivity', 'ui.memory.confirm_forget', 'ui.memory.redacted', 'memory.sensitivity']) {
+for (const marker of ['exportMemory', 'memoryCaptureSensitivity', 'ui.memory.confirm_forget', 'ui.memory.redacted', 'memory.sensitivity', 'memoryScopeFilter', 'loadMemoryScopeOptions', 'memoryScopeArgs', 'ui.memory.forget_scope']) {
   assert.ok(app.includes(marker), `app.js must wire memory privacy marker ${marker}`);
 }
 assert.ok(read('docs/memory-contract.md').includes('Sensitivity') && read('docs/memory-contract.md').includes('Export and forget'), 'memory contract docs must cover sensitivity, redaction, and data controls');
