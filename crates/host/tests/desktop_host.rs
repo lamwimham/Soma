@@ -3416,6 +3416,65 @@ time.sleep(30)
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
+async fn run_script_output_over_budget_returns_promptly_and_kills_descendants() {
+    let directory = TempDirectory::new("script-output-budget");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(workspace.join("scripts")).unwrap();
+    std::fs::write(
+        workspace.join("scripts/flood.py"),
+        r#"import pathlib, subprocess, sys, time
+subprocess.Popen([
+    sys.executable,
+    "-c",
+    "import pathlib, time; time.sleep(2); pathlib.Path('descendant-marker').write_text('alive')",
+])
+sys.stdout.write('x' * 4096)
+sys.stdout.flush()
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    config.loop_config.max_tool_output_bytes = 64;
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(run_script(
+            "call_script_flood",
+            "scripts/flood.py",
+            &[],
+        ))),
+        Ok(text_response("Output was too large.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let started = std::time::Instant::now();
+    let outcome = run_turn(&host, TurnInput::UserMessage("Flood stdout.".to_owned()))
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    let record = outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == "call_script_flood")
+        .expect("run_script tool record");
+    assert_eq!(
+        record.outcome,
+        agent_core::conversation::ToolOutcome::Error {
+            code: "output_too_large".to_owned()
+        }
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "script overflow did not return promptly: {elapsed:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+    assert!(!workspace.join("descendant-marker").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
 async fn run_script_runs_posix_shell_scripts() {
     let directory = TempDirectory::new("script-shell");
     let clock = Clock::new();

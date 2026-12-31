@@ -34,6 +34,10 @@ process, and a root missing at turn start returns `workspace_unavailable`. It ac
   non-zero `exit_code` or a missing exit code (signal termination) renders as a failed tool row
   summarized as "Script exited with code N" or "Script ended without an exit code." The
   structured result stays unchanged for the model.
+- stdout and stderr are drained concurrently into bounded buffers while the process runs. When
+  their combined size exceeds `loop_config.max_tool_output_bytes`, the host stops reading,
+  terminates the process group, reaps the child, and returns `output_too_large` promptly without
+  waiting for a blocked script to exit. Output at or under the budget is returned unchanged.
 
 `.py` runs `/usr/bin/python3`, `.sh` runs `/bin/sh`, and `.bash` runs `/bin/bash`.
 
@@ -73,7 +77,10 @@ empty JSON object and returns the scripts under `scripts/` that `run_script` can
   at most 16 path components and 512 bytes.
 - Discovery starts at `scripts/`, scans nested directories up to the same depth, skips
   symlinks and non-script files, and bounds the result at 100 scripts and 2000 scanned entries.
-  `truncated` is `true` when a bound stops the scan before it completes.
+  `truncated` is `true` when a bound stops the scan before it completes. The directory is
+  consumed lazily: the scan never materializes a full directory, stops after the 2000-entry
+  budget is used, and marks `truncated` when more entries exist without inspecting them. The
+  same budget is shared across nested directories.
 - `list_scripts` is registered with action `workspace.list_scripts`, resource
   `workspace/scripts`, `ToolEffect::ReadOnly`, and the L1 local policy class. It needs no
   approval, grant, dispatch journal entry, or process start, and remains available in **Read
@@ -154,8 +161,9 @@ remaining group members when a call completes. The loop's existing `tool_call_ti
 Host tests on macOS cover:
 
 - `list_scripts` discovery in Read Only mode: recursive paths under `scripts/`, interpreter
-  labels, symlink and non-script exclusion, sorting, bounded truncation, and empty results for a
-  missing or symlinked `scripts/` directory;
+  labels, symlink and non-script exclusion, sorting, bounded truncation, the lazy 2000-entry
+  scan budget shared across nested directories, and empty results for a missing or symlinked
+  `scripts/` directory;
 - `write_file` rejecting script extensions outside `scripts/` with `script_outside_scripts_dir`
   and creating `scripts/` when writing inside it, while non-script files remain unrestricted;
 - `run_script` rejecting root-level scripts with `script_outside_scripts_dir` before dispatch;
@@ -165,7 +173,9 @@ Host tests on macOS cover:
 - Full Access direct execution for a Lead/Inbox Session;
 - Worker Session Full Access forcing Seatbelt confinement and blocking another Project's files;
 - per-Session/Project workspace resolution and scoped path containment;
-- non-zero exit codes and the output budget;
+- non-zero exit codes and streaming output budget enforcement (stdout, stderr, and combined
+  overflow returning `output_too_large` promptly while terminating descendants, output exactly
+  at the limit succeeding);
 - process-group cleanup with a descendant that would write a marker after a timeout or a
   cooperative cancellation.
 

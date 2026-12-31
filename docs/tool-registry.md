@@ -127,15 +127,17 @@ and resource `workspace/scripts`. Registration requires both the configured defa
 macOS; per-turn rebinding uses the same conditions. `run_script` and `list_scripts` use the
 turn-pinned workspace binding and report assignment drift as `workspace_changed` instead of
 collapsing resolution errors to `workspace_unavailable`. `list_scripts` reports only workspace-relative `.py`, `.sh`,
-and `.bash` regular files under `scripts/` that `run_script` accepts, sorted and bounded, and
-remains available in Read Only mode. `run_script` rejects paths outside `scripts/` with
-`script_outside_scripts_dir`.
+and `.bash` regular files under `scripts/` that `run_script` accepts, sorted and bounded, scans
+the directory lazily within a shared 2000-entry budget, and remains available in Read Only mode.
+`run_script` rejects paths outside `scripts/` with `script_outside_scripts_dir`.
 `Read Only` rejects it; `Workspace Write` invokes the interpreter through the macOS Seatbelt
 profile anchored at the target Session/Project root, allowing outbound network access while
 keeping file writes confined; `Full Access` invokes it directly except
 for Worker Sessions, which still force **Workspace Write** confinement. The tool rejects
 absolute paths, traversal, symlinks, unknown extensions, and unbounded arguments. It returns the
-exit code and bounded stdout/stderr, and has a scrubbed environment plus process-group cleanup.
+exit code and bounded stdout/stderr, drains both streams concurrently against the output budget
+(terminating the process group as soon as the combined limit is exceeded), and has a scrubbed
+environment plus process-group cleanup.
 
 ## Permission mode in model context
 

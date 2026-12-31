@@ -21,7 +21,8 @@ use agent_core::security::PermissionMode;
 use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::{Child, Command};
 
 use crate::sandbox::{
     apply_environment, sandbox_profile, ProcessGroupGuard, RunDirectory, SANDBOX_EXEC,
@@ -276,24 +277,90 @@ impl ToolExecutor for ScriptExecutor {
             Ok(child) => child,
             Err(_) => return error(TOOL_FAILED),
         };
-        let _process_group = child.id().map(|id| ProcessGroupGuard::new(id as i32));
-        let output = match child.wait_with_output().await {
-            Ok(output) => output,
-            Err(_) => return error(TOOL_FAILED),
-        };
-        if output.stdout.len().saturating_add(output.stderr.len()) > self.max_output {
-            return error(OUTPUT_TOO_LARGE);
-        }
+        let process_group = child.id().map(|id| ProcessGroupGuard::new(id as i32));
+        let (status, stdout, stderr) =
+            match read_bounded_output(child, process_group, self.max_output).await {
+                Ok(output) => output,
+                Err(code) => return error(code),
+            };
         ToolOutcome::Result {
             value: json!({
                 "path": parsed.relative,
                 "interpreter": interpreter.label,
-                "exit_code": output.status.code(),
-                "stdout": String::from_utf8_lossy(&output.stdout),
-                "stderr": String::from_utf8_lossy(&output.stderr),
+                "exit_code": status.code(),
+                "stdout": String::from_utf8_lossy(&stdout),
+                "stderr": String::from_utf8_lossy(&stderr),
             }),
         }
     }
+}
+
+const OUTPUT_CHUNK_BYTES: usize = 8 * 1024;
+
+async fn read_stream_chunk<R: AsyncRead + Unpin>(
+    stream: &mut Option<R>,
+    buffer: &mut [u8],
+) -> std::io::Result<usize> {
+    match stream {
+        Some(stream) => stream.read(buffer).await,
+        None => Ok(0),
+    }
+}
+
+/// 并发读取 stdout/stderr 到有界缓冲区；合计超过 `max_output` 时立刻停止读取、
+/// 杀掉整个进程组并回收子进程，避免阻塞脚本或大量输出占满内存。
+async fn read_bounded_output(
+    mut child: Child,
+    process_group: Option<ProcessGroupGuard>,
+    max_output: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), &'static str> {
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let mut stdout_bytes = Vec::new();
+    let mut stderr_bytes = Vec::new();
+    let mut stdout_chunk = [0u8; OUTPUT_CHUNK_BYTES];
+    let mut stderr_chunk = [0u8; OUTPUT_CHUNK_BYTES];
+    let mut stdout_open = stdout.is_some();
+    let mut stderr_open = stderr.is_some();
+    let failure = loop {
+        if !stdout_open && !stderr_open {
+            break None;
+        }
+        tokio::select! {
+            result = read_stream_chunk(&mut stdout, &mut stdout_chunk), if stdout_open => {
+                match result {
+                    Ok(0) => stdout_open = false,
+                    Ok(read) => {
+                        stdout_bytes.extend_from_slice(&stdout_chunk[..read]);
+                        if stdout_bytes.len().saturating_add(stderr_bytes.len()) > max_output {
+                            break Some(OUTPUT_TOO_LARGE);
+                        }
+                    }
+                    Err(_) => break Some(TOOL_FAILED),
+                }
+            }
+            result = read_stream_chunk(&mut stderr, &mut stderr_chunk), if stderr_open => {
+                match result {
+                    Ok(0) => stderr_open = false,
+                    Ok(read) => {
+                        stderr_bytes.extend_from_slice(&stderr_chunk[..read]);
+                        if stdout_bytes.len().saturating_add(stderr_bytes.len()) > max_output {
+                            break Some(OUTPUT_TOO_LARGE);
+                        }
+                    }
+                    Err(_) => break Some(TOOL_FAILED),
+                }
+            }
+        }
+    };
+    if let Some(code) = failure {
+        // 丢弃 guard 即向整个进程组发送 SIGKILL，随后 wait 回收子进程。
+        drop(process_group);
+        let _ = child.wait().await;
+        return Err(code);
+    }
+    let status = child.wait().await.map_err(|_| TOOL_FAILED)?;
+    Ok((status, stdout_bytes, stderr_bytes))
 }
 
 struct ScriptArguments {
@@ -365,6 +432,10 @@ fn parse_list_arguments(arguments: &Value) -> Result<(), &'static str> {
 }
 
 fn list_scripts(root: &Path) -> Result<ScriptListing, ()> {
+    list_scripts_scanning(root).map(|(listing, _)| listing)
+}
+
+fn list_scripts_scanning(root: &Path) -> Result<(ScriptListing, usize), ()> {
     let mut listing = ScriptListing {
         scripts: Vec::new(),
         truncated: false,
@@ -387,10 +458,11 @@ fn list_scripts(root: &Path) -> Result<ScriptListing, ()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(()),
     }
+    let inspected = MAX_SCAN_ENTRIES - budget.entries_left;
     listing
         .scripts
         .sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(listing)
+    Ok((listing, inspected))
 }
 
 fn collect_scripts(
@@ -408,12 +480,15 @@ fn collect_scripts(
         Err(_) if depth == 0 => return Err(()),
         Err(_) => return Ok(()),
     };
-    let mut children = read_dir.flatten().collect::<Vec<_>>();
-    children.sort_by_key(|entry| entry.file_name());
-    for entry in children {
+    // 惰性消费目录项，预算用尽时只探测是否还有剩余项，绝不物化整个目录。
+    for entry in read_dir {
         if listing.truncated {
             return Ok(());
         }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
         if budget.entries_left == 0 {
             listing.truncated = true;
             return Ok(());
@@ -728,6 +803,115 @@ mod tests {
         let listing = list_scripts(workspace.path()).unwrap();
         assert!(listing.truncated);
         assert_eq!(listing.scripts.len(), MAX_LISTED_SCRIPTS);
+    }
+
+    #[cfg(unix)]
+    async fn run_bounded_shell(
+        script: &str,
+        max_output: usize,
+    ) -> (
+        Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), &'static str>,
+        std::time::Duration,
+    ) {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .process_group(0);
+        let child = command.spawn().unwrap();
+        let process_group = child.id().map(|id| ProcessGroupGuard::new(id as i32));
+        let started = std::time::Instant::now();
+        let result = read_bounded_output(child, process_group, max_output).await;
+        (result, started.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_over_budget_stops_reading_and_kills_the_process_group() {
+        let directory = TempWorkspace::new("output-overflow");
+        let marker = directory.path().join("descendant-marker");
+        let script = format!(
+            "(sleep 2; touch '{}') & printf '%0100d' 0; sleep 10",
+            marker.display()
+        );
+        let (result, elapsed) = run_bounded_shell(&script, 64).await;
+        assert_eq!(result.err(), Some(OUTPUT_TOO_LARGE));
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "overflow waited for natural exit: {elapsed:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+        assert!(!marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stderr_and_combined_output_overflow_while_exact_limit_succeeds() {
+        let stderr_only = run_bounded_shell("printf '%0100d' 0 >&2", 64).await.0;
+        assert_eq!(stderr_only.err(), Some(OUTPUT_TOO_LARGE));
+        let combined = run_bounded_shell("printf '%040d' 0; printf '%040d' 0 >&2", 64)
+            .await
+            .0;
+        assert_eq!(combined.err(), Some(OUTPUT_TOO_LARGE));
+        let within = run_bounded_shell("printf '%040d' 0; printf '%024d' 0 >&2", 64)
+            .await
+            .0
+            .unwrap();
+        assert_eq!(within.0.code(), Some(0));
+        assert_eq!(within.1.len(), 40);
+        assert_eq!(within.2.len(), 24);
+        let exact = run_bounded_shell("printf '%064d' 0", 64).await.0.unwrap();
+        assert_eq!(exact.0.code(), Some(0));
+        assert_eq!(exact.1.len(), 64);
+        assert!(exact.2.is_empty());
+    }
+
+    #[test]
+    fn list_scripts_reports_truncated_for_more_than_the_scan_budget() {
+        let workspace = TempWorkspace::new("scan-budget-flat");
+        fs::create_dir_all(workspace.path().join("scripts")).unwrap();
+        for index in 0..=MAX_SCAN_ENTRIES {
+            fs::write(
+                workspace
+                    .path()
+                    .join(format!("scripts/note_{index:04}.txt")),
+                "",
+            )
+            .unwrap();
+        }
+        let listing = list_scripts(workspace.path()).unwrap();
+        assert!(listing.truncated);
+        assert!(listing.scripts.is_empty());
+    }
+
+    #[test]
+    fn scan_budget_stops_at_limit_and_is_shared_across_nested_directories() {
+        let workspace = TempWorkspace::new("scan-budget-nested");
+        fs::create_dir_all(workspace.path().join("scripts/nested")).unwrap();
+        for index in 0..1_100 {
+            fs::write(
+                workspace
+                    .path()
+                    .join(format!("scripts/note_{index:04}.txt")),
+                "",
+            )
+            .unwrap();
+            fs::write(
+                workspace
+                    .path()
+                    .join(format!("scripts/nested/note_{index:04}.txt")),
+                "",
+            )
+            .unwrap();
+        }
+        let (listing, inspected) = list_scripts_scanning(workspace.path()).unwrap();
+        assert!(listing.truncated);
+        assert!(listing.scripts.is_empty());
+        assert_eq!(inspected, MAX_SCAN_ENTRIES);
     }
 
     #[test]
