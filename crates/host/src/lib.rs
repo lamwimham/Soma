@@ -1382,39 +1382,6 @@ impl DesktopHost {
             .await?)
     }
 
-    /// 只读列出工作区目录；未配置工作区或路径越界时返回稳定错误。
-    pub fn workspace_list(&self, relative: Option<&str>) -> Result<Vec<WorkspaceEntry>, HostError> {
-        let root = self
-            .config
-            .workspace_root
-            .as_ref()
-            .ok_or(HostError::InvalidConfig)?;
-        let root = workspace::canonical_root(root)?;
-        Ok(workspace::list_entries(&root, relative)?)
-    }
-
-    /// 解析工作区内的普通文件为规范化绝对路径，供桌面宿主以系统应用打开。
-    pub fn workspace_resolve_file(&self, relative: &str) -> Result<PathBuf, HostError> {
-        let root = self
-            .config
-            .workspace_root
-            .as_ref()
-            .ok_or(HostError::InvalidConfig)?;
-        let root = workspace::canonical_root(root)?;
-        Ok(workspace::resolve_file(&root, relative)?)
-    }
-
-    /// 只读读取工作区内的文本文件（上限 128 KiB，二进制返回元数据）。
-    pub fn workspace_read(&self, relative: &str) -> Result<WorkspaceFile, HostError> {
-        let root = self
-            .config
-            .workspace_root
-            .as_ref()
-            .ok_or(HostError::InvalidConfig)?;
-        let root = workspace::canonical_root(root)?;
-        Ok(workspace::read_file(&root, relative)?)
-    }
-
     /// 按 Session 的 Project 归属只读列出工作区目录。
     pub async fn workspace_list_for(
         &self,

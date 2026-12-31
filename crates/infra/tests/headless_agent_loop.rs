@@ -1406,7 +1406,7 @@ async fn skill_text_cannot_change_authority_or_return_code() {
     );
 
     let policy = LocalPolicy::load(Some(include_str!(
-        "../../core/tests/fixtures/desktop-policy-v1.json"
+        "../../core/tests/fixtures/policy-contract-v1.json"
     )));
     let action = prepared_memory_read();
     let before = policy.evaluate(&action, SubjectTrust::Verified, None);

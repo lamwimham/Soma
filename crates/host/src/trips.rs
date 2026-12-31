@@ -282,7 +282,7 @@ impl ToolExecutor for TripExecutor {
 }
 
 /// 供宿主与桌面 UI 复用的行程聚合快照。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TripDossier {
     pub trip: Trip,
     pub travelers: Vec<TripTraveler>,

@@ -148,8 +148,9 @@ values. Secrets and raw audit bodies are never returned.
   or request those OS authorization prompts.
 - The window loads local assets with a restrictive CSP; `withGlobalTauri` exposes only the
   IPC and event APIs the static UI uses.
-- `crates/host/src/dev-policy.json` is the development policy fixture used by the host model
-  assembly. A release host must load a reviewed policy document.
+- The host model assembly generates the desktop policy from
+  `agent_core::security::policy::DesktopPolicyBuilder` (revision increments on destination/MCP
+  composition). A release host must load a reviewed policy document.
 - The desktop issues app-signed approval evidence automatically for every policy-gated L2
   action, including model sends, external tools, and MCP calls. There is no approval card,
   session delegation, or OS presence adapter; the existing challenge, grant, credential, and

@@ -33,12 +33,10 @@ use agent_core::question_batch::{
 };
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
-use agent_core::trip::{
-    Trip, TripBooking, TripEvent, TripId, TripItineraryItem, TripTask, TripTraveler,
-};
+use agent_core::trip::{Trip, TripId};
 use agent_host::{
     trip_error_ipc, ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError,
-    TerminalSnapshot, TripContract,
+    TerminalSnapshot, TripContract, TripDossier,
 };
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
@@ -837,16 +835,6 @@ pub struct MemoryScopeOptionView {
     pub scope_kind: Option<String>,
     pub scope_id: Option<String>,
     pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct TripDossierView {
-    pub trip: Trip,
-    pub travelers: Vec<TripTraveler>,
-    pub itinerary_items: Vec<TripItineraryItem>,
-    pub bookings: Vec<TripBooking>,
-    pub tasks: Vec<TripTask>,
-    pub events: Vec<TripEvent>,
 }
 
 #[derive(Serialize)]
@@ -2529,24 +2517,16 @@ pub async fn trip_dossier(
     state: State<'_, AppState>,
     trip_id: String,
     limit: Option<usize>,
-) -> Result<TripDossierView, UiError> {
+) -> Result<TripDossier, UiError> {
     let trip_id = parse_trip_id(&state, &trip_id)?;
     let limit = limit
         .unwrap_or(DEFAULT_TRIP_QUERY_LIMIT)
         .clamp(1, MAX_TRIP_QUERY_LIMIT);
-    let dossier = state
+    state
         .host()
         .trip_dossier(trip_id, limit)
         .await
-        .map_err(|error| ui_error(&state, &error))?;
-    Ok(TripDossierView {
-        trip: dossier.trip,
-        travelers: dossier.travelers,
-        itinerary_items: dossier.itinerary_items,
-        bookings: dossier.bookings,
-        tasks: dossier.tasks,
-        events: dossier.events,
-    })
+        .map_err(|error| ui_error(&state, &error))
 }
 
 #[tauri::command]

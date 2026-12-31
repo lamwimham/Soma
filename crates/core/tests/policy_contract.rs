@@ -8,7 +8,7 @@ use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest, PluginRuntime
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const POLICY_JSON: &str = include_str!("fixtures/desktop-policy-v1.json");
+const POLICY_JSON: &str = include_str!("fixtures/policy-contract-v1.json");
 const VERIFIED: SubjectTrust = SubjectTrust::Verified;
 
 fn facts(id: &str) -> ActionFacts {
