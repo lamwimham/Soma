@@ -1,8 +1,9 @@
 # Hook system implementation plan
 
-Status: **Active** — implementation plan derived from [hook-system.md](hook-system.md) (design
-accepted 2026-12-30). Tracking: GitHub milestone **Hook System** (#16) on `lamwimham/Soma`, issues #247–#259; every
-issue links back to the section here and this document is the source of truth for scope.
+Status: **Completed** — implementation plan derived from [hook-system.md](hook-system.md) (design
+accepted 2026-12-30; HOOK-13 decision gate closed 2026-12-31 as not planned). Tracking: GitHub
+milestone **Hook System** (#16) on `lamwimham/Soma`, issues #247–#259; every issue links back to
+the section here and this document is the source of truth for scope.
 
 The design document answers "what and why". This document answers "in what order, by whom, with
 what done". Each `HOOK-nn` section below is mirrored as one GitHub issue with the same scope,
@@ -63,7 +64,7 @@ flowchart LR
   H09 --> H10
   H09 --> H11["HOOK-11 plugin hooks"]
   H09 --> H12["HOOK-12 http handler"]
-  H09 --> H13["HOOK-13 blocking Stop"]
+  H09 --> H13["HOOK-13 Stop decision gate"]
 ```
 
 ## Issue index
@@ -100,7 +101,7 @@ plan resolves them as follows; each owning issue updates `docs/hook-system.md` i
 | Phase-2 user events | User hooks may attach to `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`. `ContextAssemble`, model-call, and compaction events stay built-in only until a user need appears. | HOOK-09 |
 | Built-in memory injection | Today memory only enters through the `memory_search` tool. Automatic injection is new behavior and therefore opt-in: `AgentLoopConfig` gains `memory_context_enabled` (default `false`) so the default remains identity. | HOOK-06 |
 | Hook failure mapping | Fail-closed points (`UserPromptSubmit`, `PreModelCall`, `PreToolUse`) turn a hook error into a typed denial: `PreToolUse` produces a tool error result (`hook_denied`, `hook_timeout`, `hook_failed`, `hook_invalid_output`, `hook_unavailable`) and the turn continues; `UserPromptSubmit` and `PreModelCall` commit `ExecutionStop::Failed` and return `AgentLoopError::HookDenied`. `ContextAssemble` is fail-open: previous plan kept, `Failed` recorded. Observers record `Failed` and never affect the turn. | HOOK-03, HOOK-04, HOOK-09 |
-| Blocking `Stop` | Deferred to HOOK-13 behind an explicit decision gate; no blocking behavior ships in phase 1 or 2. | HOOK-13 |
+| Blocking `Stop` | Decision gate closed 2026-12-31: not planned; `Stop` stays an observer and no blocking behavior ships. Rationale is in [hook-system.md](hook-system.md#blocking-stop-decision). | HOOK-13 |
 
 ## HOOK-01 — [Hooks] Core hook contract and chain runner
 
@@ -679,6 +680,9 @@ capability, grant, timeout, and audit rules as other external actions.
 
 - **Phase**: 3
 - **Depends on**: HOOK-09
+- **Outcome**: closed 2026-12-31 as **not planned** — no use case was accepted, so `Stop` stays
+  an observer. The dated decision and rationale are recorded in
+  [hook-system.md](hook-system.md#blocking-stop-decision); no code changed.
 
 **Goal**: Decide and, only if a concrete use case exists, implement a `Stop` hook that can keep
 the turn going with a reason instead of ending it.
@@ -719,7 +723,7 @@ the turn going with a reason instead of ending it.
 | Design section | Issues |
 | --- | --- |
 | Decision (one kernel, two tiers; typed shapes; zero hooks identity) | HOOK-01, HOOK-02, HOOK-07, HOOK-11 |
-| Hook points table (nine points) | HOOK-02 (tool), HOOK-03 (prompt/model), HOOK-04 (context), HOOK-05 (compaction/stop), HOOK-13 (blocking stop) |
+| Hook points table (nine points) | HOOK-02 (tool), HOOK-03 (prompt/model), HOOK-04 (context), HOOK-05 (compaction/stop), HOOK-13 (blocking stop decision) |
 | Contract | HOOK-01, HOOK-02, HOOK-04 |
 | Ownership by crate | HOOK-01 (core), HOOK-02–06 (app), HOOK-07/09 (host), HOOK-08/12 (infra), HOOK-10 (src-tauri/UI) |
 | User hooks | HOOK-07 (declaration/merge/trust), HOOK-08 (handler/protocol/limits), HOOK-09 (authorization/audit) |
@@ -728,7 +732,7 @@ the turn going with a reason instead of ending it.
 | Invariants and failure modes | HOOK-02, HOOK-03, HOOK-04, HOOK-06, HOOK-09 |
 | Test matrix | Acceptance criteria of HOOK-01 … HOOK-12 |
 | Rollout | Phase column of every issue |
-| Open questions | Decisions table above; HOOK-13 gate |
+| Open questions | Decisions table above; HOOK-13 decision (2026-12-31, not planned) |
 
 ## Follow-ups not scheduled here
 
