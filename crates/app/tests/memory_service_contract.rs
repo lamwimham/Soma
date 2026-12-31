@@ -54,9 +54,17 @@ impl MemoryStore for FakeStore {
             .unwrap()
             .iter()
             .filter(|item| {
+                let scope_matches = match query.scope_kind {
+                    None => true,
+                    Some(kind) => {
+                        item.scope_kind == kind
+                            && item.scope_id.as_deref() == query.scope_id.as_deref()
+                    }
+                };
                 &item.agent_did == agent_did
                     && item.status == MemoryStatus::Active
                     && item.content.contains(&query.text)
+                    && scope_matches
             })
             .take(query.limit)
             .cloned()
@@ -288,6 +296,36 @@ async fn scoped_capture_and_list_require_matching_scope_and_return_only_matching
         )
         .await
         .unwrap();
+    let proposed = service
+        .propose_scoped(
+            owner.clone(),
+            MemoryScopeKind::Trip,
+            Some("trip-1".to_owned()),
+            MemoryKind::Note,
+            "Trip candidate".to_owned(),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(proposed.status, MemoryStatus::Candidate);
+    assert_eq!(proposed.scope_kind, MemoryScopeKind::Trip);
+    let written = service
+        .write_scoped(
+            owner.clone(),
+            MemoryScopeKind::Trip,
+            Some("trip-1".to_owned()),
+            MemoryKind::Note,
+            "Trip active note".to_owned(),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(written.status, MemoryStatus::Active);
+    assert_eq!(written.scope_kind, MemoryScopeKind::Trip);
+    store.delete(&owner, written.memory_id).await.unwrap();
+    store.delete(&owner, proposed.memory_id).await.unwrap();
     let global = service
         .capture(
             owner.clone(),

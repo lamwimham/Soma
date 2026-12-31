@@ -11,6 +11,7 @@ mod sandbox;
 #[cfg(target_os = "macos")]
 mod scripts;
 mod terminal;
+mod trips;
 mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
@@ -388,6 +389,46 @@ impl DesktopHost {
         let workspace_resolver =
             workspace::WorkspaceResolver::new(store.clone(), default_root.clone());
         let mut tools = ToolRegistry::builtin(&config.loop_config);
+        let trip_read_action = ActionId::try_from(trips::TRIP_READ_ACTION.to_owned())
+            .map_err(|_| HostError::InvalidConfig)?;
+        tools
+            .register(
+                trips::trip_list_definition(),
+                trip_read_action.clone(),
+                trips::TRIP_LIST_RESOURCE.to_owned(),
+                ToolEffect::ReadOnly,
+                Arc::new(trips::TripExecutor::new(
+                    store.clone(),
+                    trips::TripTool::List,
+                )),
+            )
+            .map_err(|_| HostError::InvalidConfig)?;
+        tools
+            .register(
+                trips::trip_get_definition(),
+                trip_read_action,
+                trips::TRIP_DOSSIER_RESOURCE.to_owned(),
+                ToolEffect::ReadOnly,
+                Arc::new(trips::TripExecutor::new(
+                    store.clone(),
+                    trips::TripTool::Get,
+                )),
+            )
+            .map_err(|_| HostError::InvalidConfig)?;
+        let trip_write_action = ActionId::try_from(trips::TRIP_WRITE_ACTION.to_owned())
+            .map_err(|_| HostError::InvalidConfig)?;
+        tools
+            .register(
+                trips::trip_update_definition(),
+                trip_write_action,
+                trips::TRIP_DOSSIER_RESOURCE.to_owned(),
+                ToolEffect::SideEffecting,
+                Arc::new(trips::TripExecutor::new(
+                    store.clone(),
+                    trips::TripTool::Update,
+                )),
+            )
+            .map_err(|_| HostError::InvalidConfig)?;
         let question_action = ActionId::try_from(questions::ASK_QUESTION_ACTION.to_owned())
             .map_err(|_| HostError::InvalidConfig)?;
         tools
@@ -687,7 +728,8 @@ impl DesktopHost {
             loop_config,
             tools,
             Some(&self.store),
-        );
+        )
+        .with_trips(&self.store);
         let agent_loop = match observer {
             Some(observer) => agent_loop.with_model_stream(observer),
             None => agent_loop,

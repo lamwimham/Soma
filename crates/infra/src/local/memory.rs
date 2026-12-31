@@ -71,13 +71,22 @@ impl MemoryStore for SqliteAgentStore {
         let text = query.text.trim().to_owned();
         let limit = query.limit;
         let as_of = query.as_of;
+        let scope_kind = query.scope_kind.map(MemoryScopeKind::as_str);
+        let scope_id = query.scope_id.clone();
         let fts = build_fts_query(&text);
         self.run(unavailable, move |connection| {
             // 先按 Agent 隔离，再通过状态与作用域过滤。FTS5 命中与字面子串取并集，
             // 兼容中文子串、标点和百分号等非词项查询，最后按更新时间与 ID 稳定排序。
             let mut matches = Vec::new();
             let mut seen = HashSet::new();
-            for id in search_candidate_ids(connection, &agent_did, &text, fts.as_deref())? {
+            for id in search_candidate_ids(
+                connection,
+                &agent_did,
+                &text,
+                fts.as_deref(),
+                scope_kind,
+                scope_id.as_deref(),
+            )? {
                 if seen.contains(&id) {
                     continue;
                 }
@@ -223,43 +232,53 @@ fn search_candidate_ids(
     agent_did: &AgentDid,
     text: &str,
     fts: Option<&str>,
+    scope_kind: Option<&str>,
+    scope_id: Option<&str>,
 ) -> Result<Vec<String>, MemoryStoreError> {
+    let scope_filter = "AND (?4 IS NULL OR COALESCE(json_extract(m.record, '$.scope_kind'), 'global') = ?4)
+           AND (?4 IS NULL OR (?5 IS NULL AND json_extract(m.record, '$.scope_id') IS NULL) OR json_extract(m.record, '$.scope_id') = ?5)";
     let sql = if fts.is_some() {
-        "SELECT m.memory_id
-         FROM memory_items m
-         WHERE m.agent_did = ?1
-           AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
-           AND (
-               m.rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?2)
-               OR instr(
+        format!(
+            "SELECT m.memory_id
+             FROM memory_items m
+             WHERE m.agent_did = ?1
+               AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
+               {scope_filter}
+               AND (
+                   m.rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?2)
+                   OR instr(
+                       lower(COALESCE(json_extract(m.record, '$.content'), '')),
+                       lower(?3)
+                   ) > 0
+               )
+             ORDER BY m.updated_seconds DESC, m.updated_nanos DESC, m.memory_id"
+        )
+    } else {
+        format!(
+            "SELECT m.memory_id
+             FROM memory_items m
+             WHERE m.agent_did = ?1
+               AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
+               {scope_filter}
+               AND instr(
                    lower(COALESCE(json_extract(m.record, '$.content'), '')),
                    lower(?3)
                ) > 0
-           )
-         ORDER BY m.updated_seconds DESC, m.updated_nanos DESC, m.memory_id"
-    } else {
-        "SELECT m.memory_id
-         FROM memory_items m
-         WHERE m.agent_did = ?1
-           AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
-           AND instr(
-               lower(COALESCE(json_extract(m.record, '$.content'), '')),
-               lower(?3)
-           ) > 0
-         ORDER BY m.updated_seconds DESC, m.updated_nanos DESC, m.memory_id"
+             ORDER BY m.updated_seconds DESC, m.updated_nanos DESC, m.memory_id"
+        )
     };
-    let mut stmt = connection.prepare_cached(sql).map_err(|_| unavailable())?;
+    let mut stmt = connection.prepare_cached(&sql).map_err(|_| unavailable())?;
     let mut ids = Vec::new();
     if let Some(fts) = fts {
         let mut rows = stmt
-            .query(params![agent_did.as_str(), fts, text])
+            .query(params![agent_did.as_str(), fts, text, scope_kind, scope_id])
             .map_err(|_| unavailable())?;
         while let Some(row) = rows.next().map_err(|_| unavailable())? {
             ids.push(row.get(0).map_err(|_| unavailable())?);
         }
     } else {
         let mut rows = stmt
-            .query(params![agent_did.as_str(), "", text])
+            .query(params![agent_did.as_str(), "", text, scope_kind, scope_id])
             .map_err(|_| unavailable())?;
         while let Some(row) = rows.next().map_err(|_| unavailable())? {
             ids.push(row.get(0).map_err(|_| unavailable())?);

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use agent_app::agent::{AgentLoopError, Cancellation, TurnOutcome};
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
+use agent_app::trip::TripService;
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ExecutionState, ExecutionStop, ToolOutcome,
     TurnInput,
@@ -32,6 +33,10 @@ use agent_core::security::ActionPlugin;
 use agent_core::security::PreparedAction;
 use agent_core::security::{ActionId, HttpsEndpoint, PermissionMode, PermissionModeHandle};
 use agent_core::skill::{SkillId, SkillScope};
+use agent_core::trip::{
+    Trip, TripBooking, TripBookingKind, TripItineraryItem, TripItineraryItemStatus, TripStatus,
+    TripTask, TripTaskStatus, TripTraveler,
+};
 #[cfg(feature = "wasm-plugins")]
 use agent_host::HttpTransport;
 use agent_host::{
@@ -55,10 +60,12 @@ use uuid::Uuid;
 
 const POLICY: &str = r#"{
   "schema_version": 1,
-  "revision": 11,
+  "revision": 12,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
+    {"action_id": "trip.read", "max_data_scope": "agent_private"},
+    {"action_id": "trip.write", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.list", "max_data_scope": "agent_private"},
@@ -297,6 +304,90 @@ fn ask_question_call(call_id: &str, prompt: &str) -> ModelToolCall {
             "blocking": true
         }),
     }
+}
+
+fn trip_call(call_id: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: "trip_update".to_owned(),
+        arguments,
+    }
+}
+
+fn tool_result_value<'a>(outcome: &'a TurnOutcome, call_id: &str) -> &'a serde_json::Value {
+    match &outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == call_id)
+        .expect("tool call record")
+        .outcome
+    {
+        ToolOutcome::Result { value } => value,
+        other => panic!("expected successful tool result, got {other:?}"),
+    }
+}
+
+fn tool_error_code(outcome: &TurnOutcome, call_id: &str) -> String {
+    match &outcome
+        .tool_calls
+        .iter()
+        .find(|record| record.call_id == call_id)
+        .expect("tool call record")
+        .outcome
+    {
+        ToolOutcome::Error { code } => code.clone(),
+        other => panic!("expected tool error, got {other:?}"),
+    }
+}
+
+fn test_now() -> DateTime<Utc> {
+    DateTime::from_timestamp(START_SECONDS, 0).unwrap()
+}
+
+fn conversation_store(directory: &TempDirectory) -> SqliteAgentStore {
+    SqliteAgentStore::open(&directory.path().join("conversation.sqlite")).unwrap()
+}
+
+async fn seed_active_trip(
+    directory: &TempDirectory,
+    agent: &AgentDid,
+) -> (Trip, TripTask, TripBooking) {
+    let store = conversation_store(directory);
+    let service = TripService::new(&store, &store);
+    let now = test_now();
+    let mut trip = service
+        .create_trip(agent.clone(), "Tokyo trip", now)
+        .await
+        .unwrap();
+    trip.destination = Some("Tokyo".to_owned());
+    trip.starts_at = Some(now - TimeDelta::days(1));
+    trip.ends_at = Some(now + TimeDelta::days(3));
+    trip.timezone = Some("Asia/Tokyo".to_owned());
+    trip.status = TripStatus::Active;
+    let trip = service.update_trip(trip, now).await.unwrap();
+    let traveler = TripTraveler::new(agent.clone(), trip.trip_id, "Alex", now).unwrap();
+    service.save_traveler(traveler, now).await.unwrap();
+    let mut itinerary =
+        TripItineraryItem::new(agent.clone(), trip.trip_id, "Museum visit", 0, now).unwrap();
+    itinerary.starts_at = Some(now + TimeDelta::hours(2));
+    itinerary.status = TripItineraryItemStatus::Confirmed;
+    service.save_itinerary_item(itinerary, now).await.unwrap();
+    let mut booking = TripBooking::new(
+        agent.clone(),
+        trip.trip_id,
+        TripBookingKind::Flight,
+        "Outbound flight",
+        now,
+    )
+    .unwrap();
+    booking.starts_at = Some(now + TimeDelta::hours(4));
+    booking.provider = Some("Example Air".to_owned());
+    booking.confirmation_ref = Some("ABC-123".to_owned());
+    booking.currency = Some("JPY".to_owned());
+    let booking = service.save_booking(booking, now).await.unwrap();
+    let task = TripTask::new(agent.clone(), trip.trip_id, "Buy JR pass", now).unwrap();
+    let task = service.save_task(task, now).await.unwrap();
+    (trip, task, booking)
 }
 
 fn scope() -> ConversationScope {
@@ -5149,5 +5240,641 @@ async fn ask_question_batch_delivers_one_structured_user_reply() {
     assert_eq!(
         reply["items"][1]["option_labels"],
         json!(["Daxing", "Capital"])
+    );
+}
+
+#[tokio::test]
+async fn trip_tools_create_read_update_append_event_and_persist_across_restart() {
+    let directory = TempDirectory::new("trip-tools");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(trip_call(
+            "call-create",
+            json!({
+                "operation": "create_trip",
+                "title": "Tokyo spring trip",
+                "destination": "Tokyo",
+                "timezone": "Asia/Tokyo",
+                "starts_at": "2027-01-14T09:00:00Z",
+                "ends_at": "2027-01-18T18:00:00Z"
+            }),
+        ))),
+        Ok(text_response("Created.")),
+    ]);
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        Arc::clone(&provider),
+        &clock,
+    );
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Create a Tokyo trip.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let created = tool_result_value(&outcome, "call-create");
+    let trip_id = created["trip"]["trip_id"].as_str().unwrap().to_owned();
+    assert_eq!(created["trip"]["status"], "planning");
+    assert_eq!(created["trip"]["timezone"], "Asia/Tokyo");
+    drop(host);
+
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-list".to_owned(),
+            name: "trip_list".to_owned(),
+            arguments: json!({}),
+        })),
+        Ok(tool_response(trip_call(
+            "call-itinerary",
+            json!({
+                "operation": "save_itinerary_item",
+                "trip_id": trip_id,
+                "title": "Museum visit",
+                "starts_at": "2027-01-15T02:00:00Z",
+                "ends_at": "2027-01-15T04:00:00Z",
+                "location": "Ueno",
+                "status": "confirmed",
+                "position": 0
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-booking",
+            json!({
+                "operation": "save_booking",
+                "trip_id": trip_id,
+                "kind": "flight",
+                "title": "Outbound flight",
+                "provider": "Example Air",
+                "confirmation_ref": "ABC-123",
+                "currency": "JPY",
+                "starts_at": "2027-01-14T09:00:00Z",
+                "status": "confirmed"
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-task",
+            json!({
+                "operation": "save_task",
+                "trip_id": trip_id,
+                "title": "Buy JR pass",
+                "due_at": "2027-01-13T09:00:00Z"
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-event",
+            json!({
+                "operation": "append_event",
+                "trip_id": trip_id,
+                "kind": "booking_updated",
+                "summary": "Flight confirmed"
+            }),
+        ))),
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-get".to_owned(),
+            name: "trip_get".to_owned(),
+            arguments: json!({"trip_id": trip_id, "limit": 10}),
+        })),
+        Ok(text_response("Dossier ready.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    config.loop_config.max_tool_calls = 20;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Build the trip dossier.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Dossier ready."));
+    let listed = tool_result_value(&outcome, "call-list");
+    assert_eq!(listed["trips"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["trips"][0]["title"], "Tokyo spring trip");
+    let mut itinerary = tool_result_value(&outcome, "call-itinerary")["itinerary_item"].clone();
+    itinerary["notes"] = json!("ignored");
+    assert_eq!(itinerary["status"], "confirmed");
+    let booking = tool_result_value(&outcome, "call-booking")["booking"].clone();
+    assert_eq!(booking["currency"], "JPY");
+    assert_eq!(booking["confirmation_ref"], "ABC-123");
+    let task = tool_result_value(&outcome, "call-task")["task"].clone();
+    assert_eq!(task["status"], "open");
+    let event = tool_result_value(&outcome, "call-event")["event"].clone();
+    assert_eq!(event["payload"]["summary"], "Flight confirmed");
+    let dossier = tool_result_value(&outcome, "call-get");
+    assert_eq!(dossier["trip"]["trip_id"], trip_id.as_str());
+    assert_eq!(dossier["itinerary_items"].as_array().unwrap().len(), 1);
+    assert_eq!(dossier["bookings"].as_array().unwrap().len(), 1);
+    assert_eq!(dossier["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(dossier["events"].as_array().unwrap().len(), 1);
+
+    // L1 本地读写：有策略决定与执行结果审计，不签发审批或 grant。
+    drop(host);
+    let store_clock = Arc::clone(&clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent.clone(), 80).unwrap(),
+    )
+    .unwrap();
+    for action in ["trip.read", "trip.write"] {
+        let kinds = records
+            .iter()
+            .filter(|record| {
+                record
+                    .event
+                    .correlation
+                    .action_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == action)
+            })
+            .map(|record| record.event.body.kind())
+            .collect::<Vec<_>>();
+        assert!(
+            kinds.contains(&"policy_decision"),
+            "missing policy decision for {action}"
+        );
+        for forbidden in ["approval_outcome", "grant_issued", "grant_used"] {
+            assert!(
+                !kinds.contains(&forbidden),
+                "{action} must stay L1 without {forbidden}: {kinds:?}"
+            );
+        }
+    }
+
+    // 重启后数据仍在。
+    let store = conversation_store(&directory);
+    let service = TripService::new(&store, &store);
+    let trip_id = agent_core::trip::TripId::from(Uuid::parse_str(&trip_id).unwrap());
+    let persisted = service.get_trip(&agent, trip_id).await.unwrap();
+    assert_eq!(persisted.title, "Tokyo spring trip");
+    assert_eq!(
+        service
+            .list_itinerary_items(&agent, trip_id, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        service.list_events(&agent, trip_id, 10).await.unwrap()[0].kind,
+        agent_core::trip::TripEventKind::BookingUpdated
+    );
+}
+
+#[tokio::test]
+async fn trip_tools_reject_invalid_arguments_before_storage_or_authorization() {
+    let directory = TempDirectory::new("trip-invalid");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let unknown_trip = Uuid::from_u128(99).to_string();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(trip_call(
+            "call-bad-timezone",
+            json!({"operation": "create_trip", "title": "Tokyo", "timezone": "Mars/Olympus Mons"}),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-bad-currency",
+            json!({
+                "operation": "save_booking",
+                "trip_id": unknown_trip,
+                "kind": "flight",
+                "title": "Flight",
+                "currency": "usd"
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-bad-date",
+            json!({"operation": "save_task", "trip_id": unknown_trip, "title": "Pack", "due_at": "tomorrow"}),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-bad-summary",
+            json!({"operation": "append_event", "trip_id": unknown_trip, "kind": "note", "summary": ""}),
+        ))),
+        Ok(text_response("Rejected.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Do invalid.".to_owned()))
+        .await
+        .unwrap();
+    for call_id in [
+        "call-bad-timezone",
+        "call-bad-currency",
+        "call-bad-date",
+        "call-bad-summary",
+    ] {
+        assert_eq!(tool_error_code(&outcome, call_id), "invalid_arguments");
+    }
+    drop(host);
+    let store = conversation_store(&directory);
+    let service = TripService::new(&store, &store);
+    assert!(service.list_trips(&agent, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn trip_tools_without_policy_rules_are_denied_before_access_or_storage() {
+    let directory = TempDirectory::new("trip-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let (trip, task, _booking) = seed_active_trip(&directory, &agent).await;
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-list-denied".to_owned(),
+            name: "trip_list".to_owned(),
+            arguments: json!({}),
+        })),
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-get-denied".to_owned(),
+            name: "trip_get".to_owned(),
+            arguments: json!({"trip_id": trip.trip_id.to_string()}),
+        })),
+        Ok(tool_response(trip_call(
+            "call-update-denied",
+            json!({
+                "operation": "save_task",
+                "trip_id": trip.trip_id.to_string(),
+                "record_id": task.task_id.to_string(),
+                "status": "done"
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-create-denied",
+            json!({"operation": "create_trip", "title": "Blocked trip"}),
+        ))),
+        Ok(text_response("Denied.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    config.policy_document = Some(
+        POLICY
+            .replace(
+                "    {\"action_id\": \"trip.read\", \"max_data_scope\": \"agent_private\"},\n",
+                "",
+            )
+            .replace(
+                "    {\"action_id\": \"trip.write\", \"max_data_scope\": \"agent_private\"},\n",
+                "",
+            ),
+    );
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Try trip tools.".to_owned()))
+        .await
+        .unwrap();
+    for call_id in [
+        "call-list-denied",
+        "call-get-denied",
+        "call-update-denied",
+        "call-create-denied",
+    ] {
+        assert_eq!(tool_error_code(&outcome, call_id), "permission_denied");
+    }
+    drop(host);
+    let store = conversation_store(&directory);
+    let service = TripService::new(&store, &store);
+    let trips = service.list_trips(&agent, 10).await.unwrap();
+    assert_eq!(trips.len(), 1);
+    assert_eq!(trips[0].trip_id, trip.trip_id);
+    assert_eq!(
+        service.list_tasks(&agent, trip.trip_id, 10).await.unwrap()[0].status,
+        TripTaskStatus::Open
+    );
+}
+
+#[tokio::test]
+async fn trip_tools_and_trip_memory_reject_unknown_and_cross_agent_trips() {
+    let directory = TempDirectory::new("trip-cross-agent");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let other = did("did:web:other.example");
+    let other_trip = {
+        let store = conversation_store(&directory);
+        let service = TripService::new(&store, &store);
+        service
+            .create_trip(other.clone(), "Other agent trip", test_now())
+            .await
+            .unwrap()
+    };
+    let other_id = other_trip.trip_id.to_string();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-foreign-get".to_owned(),
+            name: "trip_get".to_owned(),
+            arguments: json!({"trip_id": other_id}),
+        })),
+        Ok(tool_response(trip_call(
+            "call-foreign-update",
+            json!({
+                "operation": "save_task",
+                "trip_id": other_id,
+                "title": "Foreign task"
+            }),
+        ))),
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-foreign-memory".to_owned(),
+            name: "memory_propose".to_owned(),
+            arguments: json!({
+                "content": "Foreign trip note",
+                "scope_kind": "trip",
+                "scope_id": other_id
+            }),
+        })),
+        Ok(text_response("Isolated.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Try foreign trip.".to_owned()),
+    )
+    .await
+    .unwrap();
+    for call_id in [
+        "call-foreign-get",
+        "call-foreign-update",
+        "call-foreign-memory",
+    ] {
+        assert_eq!(tool_error_code(&outcome, call_id), "trip_not_found");
+    }
+    let store = conversation_store(&directory);
+    let service = TripService::new(&store, &store);
+    assert!(service
+        .list_tasks(&other, other_trip.trip_id, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(service
+        .list_trip_memories(&other, other_trip.trip_id, MemoryStatus::Active, 10)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn active_trip_context_is_user_background_and_reflects_in_trip_changes() {
+    let directory = TempDirectory::new("trip-context");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let (trip, task, booking) = seed_active_trip(&directory, &agent).await;
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(trip_call(
+            "call-task-done",
+            json!({
+                "operation": "save_task",
+                "trip_id": trip.trip_id.to_string(),
+                "record_id": task.task_id.to_string(),
+                "status": "done"
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-booking-confirmed",
+            json!({
+                "operation": "save_booking",
+                "trip_id": trip.trip_id.to_string(),
+                "record_id": booking.booking_id.to_string(),
+                "status": "confirmed"
+            }),
+        ))),
+        Ok(text_response("Updated.")),
+        Ok(text_response("Next turn.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    config.loop_config.memory_context_enabled = true;
+    config.loop_config.trip_context_enabled = true;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    run_turn(&host, TurnInput::UserMessage("Finish my tasks.".to_owned()))
+        .await
+        .unwrap();
+    run_turn(&host, TurnInput::UserMessage("What is next?".to_owned()))
+        .await
+        .unwrap();
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    let initial_context = requests[0]
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == ModelRole::User && message.text.starts_with("<runtime-context>")
+        })
+        .expect("runtime context message");
+    assert!(initial_context.text.contains("<active-trip>"));
+    assert!(initial_context.text.contains("Tokyo trip"));
+    assert!(initial_context.text.contains("- [open] Buy JR pass"));
+    assert!(initial_context.text.contains("- [planned] flight"));
+    assert!(!requests[0].messages[0].text.contains("Tokyo trip"));
+    assert!(!requests[0].messages[0].text.contains("Buy JR pass"));
+
+    let next_context = requests[3]
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == ModelRole::User && message.text.starts_with("<runtime-context>")
+        })
+        .expect("runtime context message");
+    assert!(next_context.text.contains("<active-trip>"));
+    assert!(next_context.text.contains("- [done] Buy JR pass"));
+    assert!(!next_context.text.contains("- [open] Buy JR pass"));
+    assert!(next_context.text.contains("- [confirmed] flight"));
+    assert!(next_context.text.contains("ABC-123") == false);
+    assert!(next_context.text.len() <= 2600);
+}
+
+#[tokio::test]
+async fn active_trip_context_is_absent_when_no_trip_is_selected() {
+    let directory = TempDirectory::new("trip-context-none");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let provider = ScriptedProvider::scripted(vec![Ok(text_response("Hello."))]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.memory_context_enabled = true;
+    config.loop_config.trip_context_enabled = true;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    run_turn(&host, TurnInput::UserMessage("Hello".to_owned()))
+        .await
+        .unwrap();
+    let request = &provider.requests()[0];
+    let runtime = request
+        .messages
+        .iter()
+        .find(|message| message.text.starts_with("<runtime-context>"))
+        .expect("runtime context");
+    assert!(!runtime.text.contains("<active-trip>"));
+    assert!(runtime.text.contains("<current-time>"));
+}
+
+#[tokio::test]
+async fn memory_tools_target_trip_scope_while_global_profile_excludes_trip_memories() {
+    let directory = TempDirectory::new("trip-memory-scope");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let (trip, _task, _booking) = seed_active_trip(&directory, &agent).await;
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-propose-trip".to_owned(),
+            name: "memory_propose".to_owned(),
+            arguments: json!({
+                "kind": "preference",
+                "content": "Aisle seat on Tokyo flight",
+                "scope_kind": "trip",
+                "scope_id": trip.trip_id.to_string()
+            }),
+        })),
+        Ok(text_response("Proposed.")),
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-search-trip".to_owned(),
+            name: "memory_search".to_owned(),
+            arguments: json!({
+                "query": "aisle",
+                "scope_kind": "trip",
+                "scope_id": trip.trip_id.to_string()
+            }),
+        })),
+        Ok(text_response("Found.")),
+        Ok(text_response("Checked.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    config.loop_config.memory_context_enabled = true;
+    config.loop_config.trip_context_enabled = true;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    host.capture_memory(
+        MemoryKind::Preference,
+        "Prefers tea globally".to_owned(),
+        MemoryProvenance::UserAuthored,
+        Some("turn:global".to_owned()),
+    )
+    .await
+    .unwrap();
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Remember my seat preference for this trip.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let proposed = tool_result_value(&outcome, "call-propose-trip");
+    assert_eq!(proposed["status"], "candidate");
+    assert_eq!(proposed["scope_kind"], "trip");
+    assert_eq!(proposed["scope_id"], trip.trip_id.to_string());
+    let candidates = host.list_memory_candidates(10).await.unwrap();
+    assert_eq!(candidates.len(), 1);
+    let confirmed = host.confirm_memory(candidates[0].memory_id).await.unwrap();
+    assert_eq!(confirmed.status, MemoryStatus::Active);
+
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Search trip memories.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let found = tool_result_value(&outcome, "call-search-trip");
+    let matches = found["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["content"], "Aisle seat on Tokyo flight");
+    assert_eq!(matches[0]["scope_kind"], "trip");
+    assert_eq!(matches[0]["scope_id"], trip.trip_id.to_string());
+
+    run_turn(&host, TurnInput::UserMessage("Another turn.".to_owned()))
+        .await
+        .unwrap();
+    let requests = provider.requests();
+    let runtime = requests
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == ModelRole::User && message.text.starts_with("<runtime-context>")
+        })
+        .expect("runtime context");
+    let profile_start = runtime
+        .text
+        .find("<memory-profile>")
+        .expect("memory profile");
+    let profile_end = runtime
+        .text
+        .find("</memory-profile>")
+        .expect("memory profile end");
+    let profile = &runtime.text[profile_start..profile_end];
+    assert!(profile.contains("Prefers tea globally"));
+    assert!(!profile.contains("Aisle seat on Tokyo flight"));
+}
+
+#[tokio::test]
+async fn trip_tools_and_memory_report_missing_records_and_reject_archived_trips() {
+    let directory = TempDirectory::new("trip-archived");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let (trip, _task, _booking) = seed_active_trip(&directory, &agent).await;
+    let missing_record = Uuid::now_v7().to_string();
+    let trip_id = trip.trip_id.to_string();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(trip_call(
+            "call-missing-record",
+            json!({
+                "operation": "save_task",
+                "trip_id": trip_id,
+                "record_id": missing_record,
+                "status": "done"
+            }),
+        ))),
+        Ok(tool_response(trip_call(
+            "call-archive",
+            json!({"operation": "update_trip", "trip_id": trip_id, "status": "archived"}),
+        ))),
+        Ok(tool_response(ModelToolCall {
+            call_id: "call-archived-memory".to_owned(),
+            name: "memory_propose".to_owned(),
+            arguments: json!({
+                "content": "Archived trip note",
+                "scope_kind": "trip",
+                "scope_id": trip_id
+            }),
+        })),
+        Ok(tool_response(trip_call(
+            "call-archived-task",
+            json!({"operation": "save_task", "trip_id": trip_id, "title": "Blocked"}),
+        ))),
+        Ok(text_response("Checked.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    let host = open_host(config, provider, &clock);
+    let outcome = run_turn(&host, TurnInput::UserMessage("Check errors.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_error_code(&outcome, "call-missing-record"),
+        "trip_record_not_found"
+    );
+    assert_eq!(
+        tool_result_value(&outcome, "call-archive")["trip"]["status"],
+        "archived"
+    );
+    assert_eq!(
+        tool_error_code(&outcome, "call-archived-memory"),
+        "trip_archived"
+    );
+    assert_eq!(
+        tool_error_code(&outcome, "call-archived-task"),
+        "trip_archived"
+    );
+    assert!(host.list_memory_candidates(10).await.unwrap().is_empty());
+    let store = conversation_store(&directory);
+    let service = TripService::new(&store, &store);
+    assert_eq!(
+        service
+            .list_tasks(&agent, trip.trip_id, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
     );
 }

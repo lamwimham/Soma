@@ -25,6 +25,7 @@ use agent_core::model::{
 };
 use agent_core::security::{DataScope, PermissionModeHandle};
 use agent_core::skill::SkillMetadata;
+use agent_core::trip::TripStore;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 use tokio::sync::Notify;
@@ -74,6 +75,8 @@ pub struct AgentLoopConfig {
     pub permission_mode: PermissionModeHandle,
     /// 是否在模型中注入当前时间与已确认的稳定画像记忆；桌面宿主开启，默认关闭以保持测试确定性。
     pub memory_context_enabled: bool,
+    /// 是否在模型中注入按时间确定性选择的 `<active-trip>` 背景段；桌面宿主开启。
+    pub trip_context_enabled: bool,
 }
 
 impl Default for AgentLoopConfig {
@@ -100,6 +103,7 @@ impl Default for AgentLoopConfig {
             max_compactions_per_turn: 2,
             permission_mode: PermissionModeHandle::default(),
             memory_context_enabled: false,
+            trip_context_enabled: false,
         }
     }
 }
@@ -271,6 +275,7 @@ pub struct AgentLoop<'a> {
     journal: Option<&'a dyn DispatchJournal>,
     model_stream: Option<&'a dyn ModelStreamObserver>,
     hooks: Hooks<'a>,
+    trips: Option<&'a dyn TripStore>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -325,6 +330,7 @@ impl<'a> AgentLoop<'a> {
             journal,
             model_stream: None,
             hooks,
+            trips: None,
         }
     }
 
@@ -354,6 +360,12 @@ impl<'a> AgentLoop<'a> {
     /// 已开启的内置 hook 会合并进调用方的链，不会被覆盖。
     pub fn with_hooks(mut self, hooks: Hooks<'a>) -> Self {
         self.hooks = Self::builtin_hooks(hooks, self.memory, &self.config);
+        self
+    }
+
+    /// 注入行程存储端口：用于 `<active-trip>` 上下文和 trip 作用域记忆校验。
+    pub fn with_trips(mut self, trips: &'a dyn TripStore) -> Self {
+        self.trips = Some(trips);
         self
     }
 
@@ -1128,6 +1140,11 @@ impl<'a> AgentLoop<'a> {
         if self.config.memory_context_enabled {
             context = context.with_memory_context(self.memory, &facts.scope.agent_did, facts.now);
         }
+        if self.config.trip_context_enabled {
+            if let Some(trips) = self.trips {
+                context = context.with_trip_context(trips, facts.now);
+            }
+        }
         let plan = context
             .plan(facts.scope, execution.input_message_id, tools_disabled)
             .await
@@ -1590,6 +1607,7 @@ impl<'a> AgentLoop<'a> {
             }
             let context = ToolContext {
                 memory: self.memory,
+                trips: self.trips,
                 skills: self.skills,
                 agent_did: &facts.scope.agent_did,
                 scope: facts.scope,

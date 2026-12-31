@@ -587,3 +587,89 @@ async fn schema_v10_migrates_v9_and_preserves_existing_memory_and_trips_tables()
         .unwrap();
     assert_eq!(event_table, 1);
 }
+
+#[tokio::test]
+async fn scoped_memory_search_filters_global_and_trip_scopes_without_cross_agent_leaks() {
+    let db = Database::new();
+    let store = db.open();
+    let owner = did("did:example:agent");
+    let other = did("did:example:other");
+    let trips = TripService::new(&store, &store);
+    let memory = MemoryService::new(&store);
+    let trip = trips
+        .create_trip(owner.clone(), "Scope search trip", now())
+        .await
+        .unwrap();
+    let global = memory
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Window seat globally".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+    let trip_memory = trips
+        .capture_trip_memory(
+            owner.clone(),
+            trip.trip_id,
+            MemoryKind::Preference,
+            "Window seat on this trip".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+    let trip_scope_id = Uuid::from(trip.trip_id).to_string();
+    let trip_query = MemoryQuery::new("window".into(), 10)
+        .unwrap()
+        .with_scope(MemoryScopeKind::Trip, Some(trip_scope_id.clone()))
+        .at(now());
+    let trip_hits = store.search(&owner, &trip_query).await.unwrap();
+    assert_eq!(
+        trip_hits
+            .iter()
+            .map(|hit| hit.item.memory_id)
+            .collect::<Vec<_>>(),
+        vec![trip_memory.memory_id]
+    );
+    let global_hits = store
+        .search(
+            &owner,
+            &MemoryQuery::new("window".into(), 10)
+                .unwrap()
+                .with_scope(MemoryScopeKind::Global, None)
+                .at(now()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        global_hits
+            .iter()
+            .map(|hit| hit.item.memory_id)
+            .collect::<Vec<_>>(),
+        vec![global.memory_id]
+    );
+    let all_hits = store
+        .search(
+            &owner,
+            &MemoryQuery::new("window".into(), 10).unwrap().at(now()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(all_hits.len(), 2);
+    assert!(store
+        .search(
+            &other,
+            &MemoryQuery::new("window".into(), 10)
+                .unwrap()
+                .with_scope(MemoryScopeKind::Trip, Some(trip_scope_id))
+                .at(now())
+        )
+        .await
+        .unwrap()
+        .is_empty());
+}

@@ -111,9 +111,10 @@ Schema v9 is additive: `memory_items` is retained, existing records are backfill
 
 ## Deferred phases
 
-- **Phase 2:** structured Trip Dossier tables, domain/store/service, and trip-scoped memory
-  foundation are delivered (issue #275; see [trip dossier](trip-dossier.md)). Trip model tools,
-  active-trip context, and Trip Dossier UI remain open under the **Memory System** milestone.
+- **Phase 2:** structured Trip Dossier tables, domain/store/service, trip-scoped memory
+  foundation, model-facing trip tools, active-trip runtime context, and trip-scoped memory tool
+  targeting are delivered (#275/#276; see [trip dossier](trip-dossier.md)). The Trip Dossier UI
+  remains open under the **Memory System** milestone.
 - **Phase 3:** embeddings/hybrid ranking, consolidation and deduplication, automatic candidate
   extraction from compaction summaries, and freshness/conflict workflows.
 - **Phase 4:** multi-device outbox/CRDT synchronization, tombstones, and encrypted relay; the

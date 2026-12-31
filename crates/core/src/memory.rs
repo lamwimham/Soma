@@ -271,6 +271,10 @@ pub struct MemoryQuery {
     pub limit: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_of: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_kind: Option<MemoryScopeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -279,6 +283,8 @@ pub enum MemoryQueryError {
     EmptyText,
     #[error("memory query limit must be between 1 and {MAX_MEMORY_QUERY_LIMIT}")]
     InvalidLimit,
+    #[error("memory query scope is invalid")]
+    InvalidScope,
 }
 
 impl MemoryQuery {
@@ -287,6 +293,8 @@ impl MemoryQuery {
             text,
             limit,
             as_of: None,
+            scope_kind: None,
+            scope_id: None,
         };
         query.validate()?;
         Ok(query)
@@ -297,12 +305,26 @@ impl MemoryQuery {
         self
     }
 
+    pub fn with_scope(mut self, scope_kind: MemoryScopeKind, scope_id: Option<String>) -> Self {
+        self.scope_kind = Some(scope_kind);
+        self.scope_id = scope_id;
+        self
+    }
+
     pub fn validate(&self) -> Result<(), MemoryQueryError> {
         if self.text.trim().is_empty() {
             return Err(MemoryQueryError::EmptyText);
         }
         if !(1..=MAX_MEMORY_QUERY_LIMIT).contains(&self.limit) {
             return Err(MemoryQueryError::InvalidLimit);
+        }
+        match (&self.scope_kind, &self.scope_id) {
+            (None, None) | (Some(MemoryScopeKind::Global), None) => {}
+            (Some(MemoryScopeKind::Global), Some(_)) | (None, Some(_)) => {
+                return Err(MemoryQueryError::InvalidScope);
+            }
+            (Some(_), Some(id)) if !id.trim().is_empty() => {}
+            (Some(_), _) => return Err(MemoryQueryError::InvalidScope),
         }
         Ok(())
     }

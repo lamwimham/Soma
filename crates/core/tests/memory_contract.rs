@@ -154,3 +154,50 @@ fn query_carries_optional_as_of_without_changing_legacy_encoding() {
         json!({"text": "facts", "limit": 5, "as_of": "2026-12-12T08:00:00Z"})
     );
 }
+
+#[test]
+fn query_scope_filter_is_validated_and_omitted_when_unset() {
+    let query = MemoryQuery::new("window".to_owned(), 5).unwrap();
+    assert_eq!(
+        serde_json::to_value(&query).unwrap(),
+        json!({"text": "window", "limit": 5})
+    );
+    let scoped = query
+        .clone()
+        .with_scope(MemoryScopeKind::Trip, Some("trip-1".to_owned()));
+    assert!(scoped.validate().is_ok());
+    assert_eq!(
+        serde_json::to_value(&scoped).unwrap(),
+        json!({
+            "text": "window",
+            "limit": 5,
+            "scope_kind": "trip",
+            "scope_id": "trip-1"
+        })
+    );
+    assert_eq!(
+        MemoryQuery::new("window".to_owned(), 5)
+            .unwrap()
+            .with_scope(MemoryScopeKind::Trip, None)
+            .validate(),
+        Err(MemoryQueryError::InvalidScope)
+    );
+    assert_eq!(
+        MemoryQuery::new("window".to_owned(), 5)
+            .unwrap()
+            .with_scope(MemoryScopeKind::Global, Some("trip-1".to_owned()))
+            .validate(),
+        Err(MemoryQueryError::InvalidScope)
+    );
+    assert_eq!(
+        MemoryQuery {
+            text: "window".to_owned(),
+            limit: 5,
+            as_of: None,
+            scope_kind: None,
+            scope_id: Some("trip-1".to_owned()),
+        }
+        .validate(),
+        Err(MemoryQueryError::InvalidScope)
+    );
+}

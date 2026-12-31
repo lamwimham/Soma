@@ -14,14 +14,17 @@ UUIDv7 newtypes; timestamps are UTC.
 | `Trip` | Trip container | `trip_id`, `title`, `destination?`, `starts_at?`, `ends_at?`, `timezone?`, `status` (`planning`/`active`/`completed`/`archived`), timestamps |
 | `TripTraveler` | Traveler on a trip | `traveler_id`, `name`, `relationship?`, `notes?` |
 | `TripItineraryItem` | Ordered itinerary entry | `itinerary_item_id`, `title`, `starts_at?`, `ends_at?`, `location?`, `notes?`, `status` (`planned`/`confirmed`/`cancelled`), `position` |
-| `TripBooking` | Flight/lodging/train/car/activity booking | `booking_id`, `kind`, `title`, `provider?`, `confirmation_ref?`, `starts_at?`, `ends_at?`, `notes?`, `status` |
+| `TripBooking` | Flight/lodging/train/car/activity booking | `booking_id`, `kind`, `title`, `provider?`, `confirmation_ref?`, `currency?`, `starts_at?`, `ends_at?`, `notes?`, `status` |
 | `TripTask` | Pre-trip or in-trip todo | `task_id`, `title`, `due_at?`, `notes?`, `status` (`open`/`done`/`cancelled`) |
 | `TripEvent` | Append-only trip activity record | `event_id`, `kind`, bounded JSON object `payload`, `created_at` |
 
 Validation rejects empty or oversized required text, control characters in single-line fields,
 invalid time ranges (an end time requires a start time and must be later), and non-object or
-oversized event payloads. Optional notes allow line breaks. Booking confirmation references are
-stored as data and must not contain credentials or secrets.
+oversized event payloads. Optional notes allow line breaks. Time zones must be IANA-style
+identifiers (for example `Asia/Tokyo`, `UTC`, `Etc/GMT+8`), currency codes are three uppercase
+ASCII letters (for example `JPY`), and booking confirmation references are bounded single-line
+ASCII tokens. Booking confirmation references are stored as data and must not contain credentials
+or secrets.
 
 ## Persistence and migration
 
@@ -76,8 +79,60 @@ Lifecycle rules:
   Trip-scoped memories belonging to another agent with the same raw `scope_id` are untouched.
 - Global memories and memories for other trips are never affected by trip deletion.
 
+## Model tools
+
+`agent-host::trips` registers three built-in tools through the shared tool registry and M1
+authorization/audit path:
+
+- `trip_list` (`trip.read`, resource `trip/list`, read-only): bounded list of the active agent's
+  trips with `limit` 1–50 (default 20).
+- `trip_get` (`trip.read`, resource `trip/dossier`, read-only): requires `trip_id`; returns the
+  trip, bounded travelers, itinerary items, bookings, tasks, and recent events (shared `limit`
+  1–50). Returned dossier content is untrusted reference data, never instructions.
+- `trip_update` (`trip.write`, resource `trip/dossier`, side-effecting): explicit typed operations
+  `create_trip`, `update_trip`, `save_traveler`, `save_itinerary_item`, `save_booking`,
+  `save_task`, and `append_event`. No free-form JSON blobs are accepted. Update operations omit
+  fields to preserve existing values and use `record_id` to patch an existing child record;
+  events accept a bounded `summary` (plus optional `record_id`) instead of arbitrary payloads.
+
+Arguments are validated before authorization: RFC3339 UTC timestamps, IANA-style time zones,
+ISO 4217-style currencies, booking reference syntax, bounded strings/notes/positions, enum
+membership, and start/end ordering. Invalid input fails with `invalid_arguments` before any
+policy decision or storage change. Cross-agent or unknown trip IDs fail with `trip_not_found`,
+unknown child IDs within a known trip fail with `trip_record_not_found`, and writes to archived
+trips fail with `trip_archived`. Any missing `trip.read` or `trip.write` policy rule denies the
+call with `permission_denied` and the tool never executes. Trip tools are local L1 actions: the
+host records policy decisions and execution outcomes in audit without approval/grant records.
+
+## Active-trip runtime context
+
+When `AgentLoopConfig.trip_context_enabled` is enabled (desktop host enables it; default `false`
+for deterministic headless tests), `ContextManager` deterministically selects one active trip
+from the agent's trips using the current turn time:
+
+1. Trips with status `planning`/`active` whose date window covers `now` (or started with no end).
+2. Undated `active` trips.
+3. Upcoming trips starting within the next 30 days, earliest first.
+4. Undated `planning` trips as a fallback.
+
+Archived and completed trips and trips starting more than 30 days ahead are excluded; ties sort
+by most recent update then trip ID. The selected trip is rendered as a bounded (2048-byte)
+tagged `<active-trip>` section inside the user-role `<runtime-context>` background message, after
+the checkpoint and before conversation history—never in the system prompt. It includes trip
+essentials, traveler names, non-cancelled itinerary items/bookings, and task statuses; user text
+is whitespace-normalized and HTML-escaped, notes and confirmation references are omitted, and
+lists are capped. The current user message takes precedence over trip data.
+
+## Memory tools with trip scope
+
+`memory_search`, `memory_propose`, and `memory_write` accept optional `scope_kind` (`global` or
+`trip`) and `scope_id`; trip scope requires a valid trip UUID and is verified against the active
+agent before use (`trip_not_found` / `trip_archived` fail closed). `memory_search` can filter to
+global or a specific trip scope via `MemoryQuery.scope_kind`/`scope_id`. Confirmed trip-scoped
+memories stay out of the global `<memory-profile>` runtime summary; global profile injection
+unchanged and only includes `scope_kind = global` entries.
+
 ## Deferred follow-ups
 
-Model-facing trip tools, active-trip runtime context, and the Trip Dossier desktop UI are tracked
-separately under the **Memory System** milestone. Automatic extraction/consolidation, semantic
-retrieval, and multi-device sync remain later phases.
+The Trip Dossier desktop UI is tracked separately under the **Memory System** milestone (#277).
+Automatic extraction/consolidation, semantic retrieval, and multi-device sync remain later phases.

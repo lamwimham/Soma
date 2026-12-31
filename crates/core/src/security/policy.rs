@@ -125,6 +125,8 @@ impl ActionClass {
             | "conversation.save"
             | "memory.read"
             | "memory.write"
+            | "trip.read"
+            | "trip.write"
             | "skill.load"
             | "workspace.write"
             | "workspace.list"
