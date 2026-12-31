@@ -485,6 +485,7 @@ fn network_manifest(capabilities: Vec<PluginCapability>) -> PluginManifest {
         },
         capabilities,
         dependencies: Default::default(),
+        hooks: None,
     }
 }
 

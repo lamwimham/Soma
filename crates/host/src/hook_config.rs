@@ -7,9 +7,10 @@
 
 use std::collections::HashSet;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use agent_core::hook::HookPoint;
+use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +40,8 @@ pub const HOOK_CONFIG_UNREADABLE: &str = "hook_config_unreadable";
 pub const HOOK_CONFIG_INVALID: &str = "hook_config_invalid";
 pub const HOOK_CONFIG_TOO_LARGE: &str = "hook_config_too_large";
 pub const HOOK_UNTRUSTED: &str = "hook_untrusted";
+/// 插件 hooks 文件中的条目未被清单能力覆盖时使用的稳定跳过码。
+pub const HOOK_UNDECLARED: &str = "hook_undeclared";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum HookConfigError {
@@ -59,6 +62,7 @@ pub enum HookLayer {
     User,
     Project,
     Local,
+    Plugin,
 }
 
 /// Phase 2 支持的 hook 事件；与核心 `HookPoint` 一一对应。
@@ -265,6 +269,124 @@ pub fn load_user_hooks(data_directory: &Path, project_directory: Option<&Path>) 
     outcome
 }
 
+/// 读取插件清单声明的 hooks 文件并按清单能力过滤；未声明的条目不注册，进入 skipped。
+pub fn load_plugin_hooks(plugin_directory: &Path, manifest: &PluginManifest) -> HookLoadOutcome {
+    let mut outcome = HookLoadOutcome::default();
+    let Some(reference) = manifest.hooks.as_deref() else {
+        return outcome;
+    };
+    let path = match resolve_plugin_hooks_path(plugin_directory, reference) {
+        Ok(path) => path,
+        Err(PluginHookPath::Escapes) => {
+            outcome.diagnostics.push(invalid_diagnostic(
+                HookLayer::Plugin,
+                format!("plugin hook file {reference:?} must stay inside the plugin directory"),
+            ));
+            return outcome;
+        }
+        Err(PluginHookPath::Missing) => {
+            outcome.diagnostics.push(HookDiagnostic {
+                layer: HookLayer::Plugin,
+                code: HOOK_CONFIG_UNREADABLE,
+                message: format!("plugin hook file {reference:?} could not be read"),
+            });
+            return outcome;
+        }
+    };
+    let body = match read_bounded(&path, MAX_HOOK_CONFIG_FILE_BYTES) {
+        Ok(Some(body)) => body,
+        Ok(None) => return outcome,
+        Err(ReadError::TooLarge) => {
+            outcome.diagnostics.push(HookDiagnostic {
+                layer: HookLayer::Plugin,
+                code: HOOK_CONFIG_TOO_LARGE,
+                message: format!("plugin hook file exceeds {MAX_HOOK_CONFIG_FILE_BYTES} bytes"),
+            });
+            return outcome;
+        }
+        Err(ReadError::Unreadable) => {
+            outcome.diagnostics.push(HookDiagnostic {
+                layer: HookLayer::Plugin,
+                code: HOOK_CONFIG_UNREADABLE,
+                message: "plugin hook file could not be read".to_owned(),
+            });
+            return outcome;
+        }
+    };
+    let settings: RawSettingsFile = match serde_json::from_slice(&body) {
+        Ok(settings) => settings,
+        Err(_) => {
+            outcome.diagnostics.push(invalid_diagnostic(
+                HookLayer::Plugin,
+                "plugin hook file is not a valid JSON settings file".to_owned(),
+            ));
+            return outcome;
+        }
+    };
+    let Some(raw_hooks) = settings.hooks else {
+        return outcome;
+    };
+    let mut merged: [Vec<UserHookConfig>; 4] = std::array::from_fn(|_| Vec::new());
+    merge_entries(
+        HookLayer::Plugin,
+        &raw_hooks,
+        Some(&manifest.capabilities),
+        &mut merged,
+        &mut outcome.diagnostics,
+        &mut outcome.skipped,
+    );
+    for slot in merged {
+        outcome.hooks.extend(slot);
+    }
+    outcome
+}
+
+enum PluginHookPath {
+    Escapes,
+    Missing,
+}
+
+fn resolve_plugin_hooks_path(
+    plugin_directory: &Path,
+    reference: &str,
+) -> Result<PathBuf, PluginHookPath> {
+    let relative = Path::new(reference);
+    let lexical_inside = !reference.is_empty()
+        && !relative.is_absolute()
+        && relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+        && relative
+            .components()
+            .any(|component| matches!(component, Component::Normal(_)));
+    if !lexical_inside {
+        return Err(PluginHookPath::Escapes);
+    }
+    let root = std::fs::canonicalize(plugin_directory).map_err(|_| PluginHookPath::Missing)?;
+    let resolved = std::fs::canonicalize(plugin_directory.join(relative))
+        .map_err(|_| PluginHookPath::Missing)?;
+    if !resolved.starts_with(&root) {
+        return Err(PluginHookPath::Escapes);
+    }
+    Ok(resolved)
+}
+
+fn event_capability(event: HookEvent) -> PluginCapability {
+    match event {
+        HookEvent::UserPromptSubmit => PluginCapability::HookUserPromptSubmit,
+        HookEvent::PreToolUse => PluginCapability::HookPreToolUse,
+        HookEvent::PostToolUse => PluginCapability::HookPostToolUse,
+        HookEvent::Stop => PluginCapability::HookStop,
+    }
+}
+
+/// 处理器种类由清单能力覆盖：命令处理器需要进程启动能力。
+fn handler_capability(handler: &HookHandler) -> PluginCapability {
+    match handler {
+        HookHandler::Command { .. } => PluginCapability::ProcessSpawn,
+    }
+}
+
 /// 记录用户对项目设置文件当前内容的信任；内容一经改动，旧记录自动失效。
 pub fn confirm_project_trust(
     data_directory: &Path,
@@ -388,6 +510,18 @@ fn merge_layer(
     merged: &mut [Vec<UserHookConfig>; 4],
     diagnostics: &mut Vec<HookDiagnostic>,
 ) {
+    let mut skipped = Vec::new();
+    merge_entries(layer, raw_hooks, None, merged, diagnostics, &mut skipped);
+}
+
+fn merge_entries(
+    layer: HookLayer,
+    raw_hooks: &serde_json::Map<String, serde_json::Value>,
+    allowed: Option<&[PluginCapability]>,
+    merged: &mut [Vec<UserHookConfig>; 4],
+    diagnostics: &mut Vec<HookDiagnostic>,
+    skipped: &mut Vec<SkippedHook>,
+) {
     for (key, value) in raw_hooks {
         let Some(event) = HookEvent::parse(key) else {
             diagnostics.push(invalid_diagnostic(
@@ -419,6 +553,27 @@ fn merge_layer(
             let Some(config) = validate_entry(layer, event, raw, index, diagnostics) else {
                 continue;
             };
+            if let Some(capabilities) = allowed {
+                if !capabilities.contains(&event_capability(event))
+                    || !capabilities.contains(&handler_capability(&config.handler))
+                {
+                    diagnostics.push(HookDiagnostic {
+                        layer,
+                        code: HOOK_UNDECLARED,
+                        message: format!(
+                            "hook {}[{index}] is not covered by the manifest capabilities",
+                            event.as_str()
+                        ),
+                    });
+                    skipped.push(SkippedHook {
+                        event,
+                        layer,
+                        name: config.name.clone(),
+                        code: HOOK_UNDECLARED,
+                    });
+                    continue;
+                }
+            }
             if let Some(name) = &config.name {
                 if !layer_names.insert(name.clone()) {
                     diagnostics.push(invalid_diagnostic(
@@ -922,6 +1077,148 @@ mod tests {
         assert_eq!(outcome, HookLoadOutcome::default());
         let user_only = load_user_hooks(data.path(), None);
         assert_eq!(user_only, HookLoadOutcome::default());
+    }
+
+    fn plugin_manifest(capabilities: Vec<PluginCapability>, hooks: Option<&str>) -> PluginManifest {
+        PluginManifest {
+            schema_version: Default::default(),
+            id: "soma/hooks".to_owned(),
+            version: "0.1.0".to_owned(),
+            name: "Hooks".to_owned(),
+            description: None,
+            runtime: agent_plugin_sdk::manifest::PluginRuntime::Native {
+                abi_version: 1,
+                entry_path: "lib/hooks".to_owned(),
+            },
+            capabilities,
+            dependencies: Default::default(),
+            hooks: hooks.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn plugin_hooks_load_only_when_declared_and_covered() {
+        let plugin = TempDir::new("plugin-ok");
+        write_json(
+            &plugin.path().join("hooks.json"),
+            &json!({"hooks": {"PreToolUse": [entry(Some("plugin-guard"), "guard-bin")]}}),
+        );
+        let manifest = plugin_manifest(
+            vec![
+                PluginCapability::HookPreToolUse,
+                PluginCapability::ProcessSpawn,
+            ],
+            Some("hooks.json"),
+        );
+        let outcome = load_plugin_hooks(plugin.path(), &manifest);
+        assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
+        assert!(outcome.skipped.is_empty());
+        assert_eq!(outcome.hooks.len(), 1);
+        assert_eq!(outcome.hooks[0].layer, HookLayer::Plugin);
+        assert_eq!(outcome.hooks[0].event, HookEvent::PreToolUse);
+        assert_eq!(outcome.hooks[0].name.as_deref(), Some("plugin-guard"));
+
+        // 旧清单没有 hooks 字段时保持恒等（零 hook）。
+        let undeclared = load_plugin_hooks(plugin.path(), &plugin_manifest(Vec::new(), None));
+        assert_eq!(undeclared, HookLoadOutcome::default());
+    }
+
+    #[test]
+    fn plugin_hooks_need_event_and_handler_capabilities() {
+        let plugin = TempDir::new("plugin-caps");
+        write_json(
+            &plugin.path().join("hooks.json"),
+            &json!({"hooks": {
+                "PreToolUse": [entry(Some("declared"), "cmd")],
+                "PostToolUse": [entry(Some("undeclared-event"), "cmd")],
+                "Stop": [entry(Some("stop-declared"), "cmd")],
+            }}),
+        );
+        let declared = plugin_manifest(
+            vec![
+                PluginCapability::HookPreToolUse,
+                PluginCapability::HookStop,
+                PluginCapability::ProcessSpawn,
+            ],
+            Some("hooks.json"),
+        );
+        let outcome = load_plugin_hooks(plugin.path(), &declared);
+        let mut names: Vec<_> = outcome
+            .hooks
+            .iter()
+            .map(|hook| hook.name.as_deref().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["declared", "stop-declared"]);
+        assert!(outcome
+            .hooks
+            .iter()
+            .all(|hook| hook.layer == HookLayer::Plugin));
+        assert_eq!(outcome.skipped.len(), 1);
+        assert_eq!(outcome.skipped[0].event, HookEvent::PostToolUse);
+        assert_eq!(outcome.skipped[0].name.as_deref(), Some("undeclared-event"));
+        assert_eq!(outcome.skipped[0].code, HOOK_UNDECLARED);
+        assert_eq!(outcome.diagnostics.len(), 1);
+        assert_eq!(outcome.diagnostics[0].code, HOOK_UNDECLARED);
+        assert_eq!(outcome.diagnostics[0].layer, HookLayer::Plugin);
+
+        // 事件已声明但缺少 process_spawn 时命令处理器同样被拒绝。
+        let no_process = plugin_manifest(
+            vec![
+                PluginCapability::HookPreToolUse,
+                PluginCapability::HookPostToolUse,
+                PluginCapability::HookStop,
+            ],
+            Some("hooks.json"),
+        );
+        let outcome = load_plugin_hooks(plugin.path(), &no_process);
+        assert!(outcome.hooks.is_empty());
+        assert_eq!(outcome.skipped.len(), 3);
+        assert!(outcome
+            .skipped
+            .iter()
+            .all(|skip| skip.code == HOOK_UNDECLARED));
+
+        // 有 process_spawn 但未声明事件时同样拒绝。
+        let no_event = plugin_manifest(vec![PluginCapability::ProcessSpawn], Some("hooks.json"));
+        let outcome = load_plugin_hooks(plugin.path(), &no_event);
+        assert!(outcome.hooks.is_empty());
+        assert_eq!(outcome.skipped.len(), 3);
+    }
+
+    #[test]
+    fn plugin_hook_file_must_stay_inside_the_plugin_directory() {
+        let root = TempDir::new("plugin-paths");
+        let plugin_dir = root.path().join("plugin");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        write_json(
+            &root.path().join("outside.json"),
+            &json!({"hooks": {"Stop": [entry(None, "outside")]}}),
+        );
+        std::fs::write(plugin_dir.join("hooks.json"), "not json").unwrap();
+
+        for reference in ["../outside.json", "/etc/passwd", "sub/../hooks.json"] {
+            let outcome = load_plugin_hooks(
+                &plugin_dir,
+                &plugin_manifest(vec![PluginCapability::HookStop], Some(reference)),
+            );
+            assert!(outcome.hooks.is_empty(), "{reference}");
+            assert_eq!(outcome.diagnostics.len(), 1, "{reference}");
+            assert_eq!(
+                outcome.diagnostics[0].code, HOOK_CONFIG_INVALID,
+                "{reference}"
+            );
+        }
+        let missing = load_plugin_hooks(
+            &plugin_dir,
+            &plugin_manifest(vec![PluginCapability::HookStop], Some("missing.json")),
+        );
+        assert_eq!(missing.diagnostics[0].code, HOOK_CONFIG_UNREADABLE);
+        let invalid = load_plugin_hooks(
+            &plugin_dir,
+            &plugin_manifest(vec![PluginCapability::HookStop], Some("hooks.json")),
+        );
+        assert_eq!(invalid.diagnostics[0].code, HOOK_CONFIG_INVALID);
     }
 
     #[test]

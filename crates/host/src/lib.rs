@@ -194,6 +194,8 @@ pub struct HostConfig {
     pub model_credential: Option<ModelCredential>,
     /// 已配置的本地 Wasm 工具；每个工具声明策略动作、资源与制品。
     pub wasm_tools: Vec<WasmToolSetup>,
+    /// 可声明 hook 的插件来源；每个来源解析清单中的 hooks 文件并按清单能力过滤。
+    pub plugin_hooks: Vec<PluginHookSource>,
     /// 网络工具使用的宿主传输；含 destination 的 Wasm 工具需要它。
     pub http_transport: Option<Arc<dyn HttpTransport>>,
     /// 已配置的 MCP 服务器与连接依赖。
@@ -254,6 +256,13 @@ pub trait HttpTransport: Send + Sync {
     ) -> Result<Vec<u8>, ()>;
 }
 
+/// 可声明 hook 的插件来源：插件目录与已解析清单；hooks 文件路径相对插件目录解析。
+#[derive(Debug, Clone)]
+pub struct PluginHookSource {
+    pub directory: PathBuf,
+    pub manifest: PluginManifest,
+}
+
 /// 一个 Wasm 工具的注册参数；制品摘要与清单由宿主提供并参与策略评估。
 pub struct WasmToolSetup {
     pub definition: ModelToolDefinition,
@@ -286,6 +295,8 @@ pub struct DesktopHost {
     approver: Arc<dyn ActionApprover>,
     tools: Mutex<ToolRegistry>,
     workspace: workspace::WorkspaceResolver,
+    /// 每回合快照的插件 hook 来源；替换后下一回合生效。
+    plugin_hooks: RwLock<Vec<PluginHookSource>>,
     wasm_plugins: HashMap<String, WasmPluginPolicy>,
     mcp: Arc<McpManager>,
     /// 已注册 MCP 工具名到策略 destination 的映射；目录同步时整体替换。
@@ -305,6 +316,7 @@ impl DesktopHost {
         provider: Option<Arc<dyn ModelProvider>>,
         clock: Clock,
     ) -> Result<Self, HostError> {
+        let plugin_hook_sources = config.plugin_hooks.clone();
         let policy = Arc::new(LocalPolicy::load(config.policy_document.as_deref()));
         if policy.revision().is_none() {
             return Err(HostError::PolicyUnavailable);
@@ -600,6 +612,7 @@ impl DesktopHost {
             approver,
             tools: Mutex::new(tools),
             workspace: workspace_resolver,
+            plugin_hooks: RwLock::new(plugin_hook_sources),
             wasm_plugins,
             mcp,
             mcp_tools: Mutex::new(HashMap::new()),
@@ -724,7 +737,7 @@ impl DesktopHost {
         // 权限模式由宿主统一持有；每轮循环都读取共享句柄的实时值再注入模型上下文。
         let mut loop_config = self.config.loop_config.clone();
         loop_config.permission_mode = self.config.permission_mode.clone();
-        let hooks = self.prepare_user_hooks(scope, request_id).await?;
+        let hooks = self.prepare_hooks(scope, request_id).await?;
         let agent_loop = AgentLoop::with_dispatch(
             self.provider.as_ref(),
             &self.store,
@@ -756,16 +769,36 @@ impl DesktopHost {
             .await?)
     }
 
-    /// 每回合快照用户 hook 配置（设置变更立即生效），并注册信任门跳过的审计记录。
+    /// 替换插件 hook 来源；被禁用或移除的插件在下一回合不再注册其 hook。
+    pub fn replace_plugin_hooks(&self, plugins: Vec<PluginHookSource>) {
+        *self
+            .plugin_hooks
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = plugins;
+    }
+
+    /// 每回合快照用户与插件 hook 配置（设置与插件变更立即生效），并注册跳过条目的审计记录。
     #[cfg(unix)]
-    async fn prepare_user_hooks<'a>(
+    async fn prepare_hooks<'a>(
         &'a self,
         scope: &ConversationScope,
         request_id: Uuid,
     ) -> Result<Hooks<'a>, HostError> {
         let project_directory = self.workspace.resolve_root(scope).await.ok();
-        let outcome =
+        let mut outcome =
             hook_config::load_user_hooks(&self.config.data_directory, project_directory.as_deref());
+        let plugin_sources = self
+            .plugin_hooks
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        for source in &plugin_sources {
+            let plugin_outcome =
+                hook_config::load_plugin_hooks(&source.directory, &source.manifest);
+            outcome.hooks.extend(plugin_outcome.hooks);
+            outcome.diagnostics.extend(plugin_outcome.diagnostics);
+            outcome.skipped.extend(plugin_outcome.skipped);
+        }
         if !outcome.skipped.is_empty() {
             let action_id = ActionId::try_from(user_hooks::HOOK_RUN_ACTION.to_owned())
                 .map_err(|_| HostError::InvalidConfig)?;
@@ -808,7 +841,7 @@ impl DesktopHost {
 
     /// 非 Unix 平台暂无命令 hook 沙箱：保持零 hook 恒等。
     #[cfg(not(unix))]
-    async fn prepare_user_hooks<'a>(
+    async fn prepare_hooks<'a>(
         &'a self,
         _scope: &ConversationScope,
         _request_id: Uuid,

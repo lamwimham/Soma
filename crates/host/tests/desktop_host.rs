@@ -40,8 +40,8 @@ use agent_core::trip::{
 #[cfg(feature = "wasm-plugins")]
 use agent_host::HttpTransport;
 use agent_host::{
-    ActionApprover, DesktopHost, HostConfig, HostError, McpSetup, ModelCredential, ProjectDraft,
-    TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
+    ActionApprover, DesktopHost, HostConfig, HostError, McpSetup, ModelCredential,
+    PluginHookSource, ProjectDraft, TerminalError, TerminalStatus, WasmToolSetup, WorkspaceError,
 };
 use agent_infra::audit::SqliteAuditLog;
 use agent_infra::local::SqliteAgentStore;
@@ -429,6 +429,7 @@ fn host_config(
         approver: Arc::new(FakeApprover::new(clock)),
         model_credential: None,
         wasm_tools: Vec::new(),
+        plugin_hooks: Vec::new(),
         http_transport: None,
         mcp: Default::default(),
     }
@@ -1139,6 +1140,7 @@ fn wasm_manifest() -> PluginManifest {
         },
         capabilities: vec![PluginCapability::MemoryRead],
         dependencies: Default::default(),
+        hooks: None,
     }
 }
 
@@ -6507,4 +6509,231 @@ async fn user_post_tool_use_hook_receives_only_projected_payload() {
     assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PostToolUse);
     assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Ok);
     assert_eq!(outcomes[0].2, "ok");
+}
+
+fn plugin_source(
+    root: &TempDirectory,
+    label: &str,
+    capabilities: Vec<PluginCapability>,
+    hooks: Option<&str>,
+    hooks_body: Option<serde_json::Value>,
+) -> PluginHookSource {
+    let directory = root.path().join(label);
+    std::fs::create_dir_all(&directory).unwrap();
+    if let (Some(reference), Some(body)) = (hooks, hooks_body) {
+        std::fs::write(directory.join(reference), body.to_string()).unwrap();
+    }
+    PluginHookSource {
+        directory,
+        manifest: PluginManifest {
+            schema_version: Default::default(),
+            id: format!("soma/{label}"),
+            version: "0.1.0".to_owned(),
+            name: label.to_owned(),
+            description: None,
+            runtime: PluginRuntime::Native {
+                abi_version: 1,
+                entry_path: "lib/plugin".to_owned(),
+            },
+            capabilities,
+            dependencies: Default::default(),
+            hooks: hooks.map(str::to_owned),
+        },
+    }
+}
+
+#[tokio::test]
+async fn plugin_pre_tool_hook_denies_tool_and_records_plugin_source() {
+    let directory = TempDirectory::new("hook-plugin-deny");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    config.plugin_hooks = vec![plugin_source(
+        &directory,
+        "guard-plugin",
+        vec![
+            PluginCapability::HookPreToolUse,
+            PluginCapability::ProcessSpawn,
+        ],
+        Some("hooks.json"),
+        Some(json!({"hooks": {"PreToolUse": [command_hook(
+            "plugin-guard",
+            "/bin/sh",
+            vec!["-c", "printf 'blocked by plugin' >&2; exit 2"],
+            None,
+        )]}})),
+    )];
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_denied".to_owned()
+        }
+    );
+    let record = outcome
+        .hook_runs
+        .iter()
+        .find(|run| run.name == "plugin-guard")
+        .expect("plugin hook run record");
+    assert_eq!(record.point, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(record.source, agent_core::hook::HookSource::Plugin);
+    assert_eq!(record.outcome, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(record.decision_code.as_deref(), Some("hook_denied"));
+    assert!(outcome.reply.is_some(), "turn continues after the denial");
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(
+        outcomes,
+        vec![(
+            agent_core::hook::HookPoint::PreToolUse,
+            agent_core::hook::HookOutcome::Denied,
+            "hook_denied".to_owned(),
+            outcomes[0].3,
+        )]
+    );
+    assert_eq!(
+        hook_policy_decisions(&records),
+        vec![(
+            agent_core::security::PolicyDecision::RequireApproval,
+            agent_core::security::PolicyReason::ApprovalRequiredByPolicy,
+        )]
+    );
+}
+
+#[tokio::test]
+async fn plugin_hook_without_capability_is_skipped_without_spawning() {
+    let directory = TempDirectory::new("hook-plugin-undeclared");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let marker = directory.path().join("plugin-spawned");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    // 事件已声明但缺少 process_spawn：注册阶段拒绝，绝不启动进程。
+    config.plugin_hooks = vec![plugin_source(
+        &directory,
+        "undeclared-plugin",
+        vec![PluginCapability::HookPreToolUse],
+        Some("hooks.json"),
+        Some(json!({"hooks": {"PreToolUse": [command_hook(
+            "plugin-skipped",
+            "/bin/sh",
+            vec![
+                "-c",
+                "touch \"$0\"; printf '{\"decision\":\"deny\"}'",
+                marker.to_str().unwrap(),
+            ],
+            None,
+        )]}})),
+    )];
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome.tool_calls[0].outcome, ToolOutcome::Result { .. }),
+        "undeclared hook must not block the tool"
+    );
+    assert!(!marker.exists(), "undeclared hook must not spawn a process");
+    assert!(outcome
+        .hook_runs
+        .iter()
+        .all(|run| run.name != "plugin-skipped"));
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Skipped);
+    assert_eq!(outcomes[0].2, "hook_undeclared");
+    assert_eq!(outcomes[0].3, 0);
+    assert!(hook_policy_decisions(&records).is_empty());
+}
+
+#[tokio::test]
+async fn removed_plugin_hook_unregisters_on_reload() {
+    let directory = TempDirectory::new("hook-plugin-reload");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let marker = directory.path().join("plugin-ran");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    config.plugin_hooks = vec![plugin_source(
+        &directory,
+        "allow-plugin",
+        vec![
+            PluginCapability::HookPreToolUse,
+            PluginCapability::ProcessSpawn,
+        ],
+        Some("hooks.json"),
+        Some(json!({"hooks": {"PreToolUse": [command_hook(
+            "plugin-allow",
+            "/bin/sh",
+            vec![
+                "-c",
+                "printf x >> \"$0\"; printf '{\"decision\":\"allow\"}'",
+                marker.to_str().unwrap(),
+            ],
+            None,
+        )]}})),
+    )];
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("First.")),
+        Ok(tool_response(memory_search("call-2", "tea"))),
+        Ok(text_response("Second.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let first = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert!(
+        first.hook_runs.iter().any(|run| run.name == "plugin-allow"
+            && run.source == agent_core::hook::HookSource::Plugin
+            && run.outcome == agent_core::hook::HookOutcome::Ok),
+        "{:?}",
+        first.hook_runs
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "x");
+
+    host.replace_plugin_hooks(Vec::new());
+    let second = run_turn(&host, TurnInput::UserMessage("Search again.".to_owned()))
+        .await
+        .unwrap();
+    assert!(second
+        .hook_runs
+        .iter()
+        .all(|run| run.source != agent_core::hook::HookSource::Plugin));
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "x",
+        "removed plugin hook must not run again"
+    );
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(hook_outcomes(&records).len(), 1);
 }

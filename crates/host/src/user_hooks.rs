@@ -31,13 +31,15 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use crate::hook_config::{HookEvent, HookHandler, SkippedHook, UserHookConfig};
+use crate::hook_config::{HookEvent, HookHandler, HookLayer, SkippedHook, UserHookConfig};
 use crate::{authorize_action, ActionApprover, HostError};
 
 /// 用户 hook 的策略动作标识。
 pub(crate) const HOOK_RUN_ACTION: &str = "hook.run";
 /// 用户 hook 在链中的优先级：保证内置 hook（默认 0）先于用户 hook 执行。
 pub(crate) const USER_HOOK_PRIORITY: i32 = 100;
+/// 插件 hook 在链中的优先级：内置 → 用户 → 插件，与配置来源顺序一致。
+pub(crate) const PLUGIN_HOOK_PRIORITY: i32 = 200;
 /// 成功运行写入审计的稳定结果码。
 const HOOK_OK_CODE: &str = "ok";
 
@@ -153,6 +155,21 @@ impl<'a> UserHook<'a> {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// 运行记录与链序中的来源和优先级由配置层决定；插件层保留 `Plugin` 来源。
+    fn source(&self) -> HookSource {
+        match self.config.layer {
+            HookLayer::Plugin => HookSource::Plugin,
+            HookLayer::User | HookLayer::Project | HookLayer::Local => HookSource::User,
+        }
+    }
+
+    fn priority(&self) -> i32 {
+        match self.config.layer {
+            HookLayer::Plugin => PLUGIN_HOOK_PRIORITY,
+            HookLayer::User | HookLayer::Project | HookLayer::Local => USER_HOOK_PRIORITY,
+        }
     }
 
     /// 按工具名通配过滤；仅工具事件使用匹配器，其它事件忽略匹配器。
@@ -431,11 +448,11 @@ impl Interceptor<PromptSubmit> for PromptSubmitHook<'_> {
     }
 
     fn priority(&self) -> i32 {
-        USER_HOOK_PRIORITY
+        self.0.priority()
     }
 
     fn source(&self) -> HookSource {
-        HookSource::User
+        self.0.source()
     }
 
     async fn intercept(
@@ -460,11 +477,11 @@ impl Interceptor<ToolUseEvent> for PreToolHook<'_> {
     }
 
     fn priority(&self) -> i32 {
-        USER_HOOK_PRIORITY
+        self.0.priority()
     }
 
     fn source(&self) -> HookSource {
-        HookSource::User
+        self.0.source()
     }
 
     async fn intercept(
@@ -492,11 +509,11 @@ impl Observer<ToolResultEvent> for PostToolHook<'_> {
     }
 
     fn priority(&self) -> i32 {
-        USER_HOOK_PRIORITY
+        self.0.priority()
     }
 
     fn source(&self) -> HookSource {
-        HookSource::User
+        self.0.source()
     }
 
     async fn observe(
@@ -526,11 +543,11 @@ impl Observer<StopEvent> for StopHook<'_> {
     }
 
     fn priority(&self) -> i32 {
-        USER_HOOK_PRIORITY
+        self.0.priority()
     }
 
     fn source(&self) -> HookSource {
-        HookSource::User
+        self.0.source()
     }
 
     async fn observe(&self, cx: &HookContext<'_>, event: &StopEvent) -> Result<(), HookError> {
@@ -729,5 +746,44 @@ mod tests {
         assert_eq!(hooks.stop().len(), 1);
         assert_eq!(hooks.stop()[0].name(), "stop");
         assert!(USER_HOOK_PRIORITY > 0);
+    }
+
+    #[test]
+    fn plugin_layer_configs_keep_plugin_source_and_order_after_user_hooks() {
+        let policy = LocalPolicy::load(None);
+        let audit = DummyAudit;
+        let grants = DummyGrants;
+        let approver = DummyApprover;
+        let runtime = Arc::new(UserHookRuntime::new(
+            &policy,
+            &audit,
+            &grants,
+            &approver,
+            UserId::from(Uuid::from_u128(1)),
+            AgentDid::try_from("did:web:agent.example".to_owned()).unwrap(),
+            DeviceId::from(Uuid::from_u128(2)),
+            Uuid::from_u128(3),
+            None,
+            PermissionMode::FullAccess,
+        ));
+        let mut plugin = config(HookEvent::PreToolUse, Some("plugin-guard"), None);
+        plugin.layer = HookLayer::Plugin;
+        let hooks = register(
+            Hooks::new(),
+            runtime,
+            &[
+                config(HookEvent::PreToolUse, Some("user-guard"), None),
+                plugin,
+            ],
+        );
+        let pre_tool = hooks.pre_tool();
+        assert_eq!(pre_tool.len(), 2);
+        assert_eq!(
+            pre_tool.iter().map(|hook| hook.name()).collect::<Vec<_>>(),
+            ["user-guard", "plugin-guard"]
+        );
+        assert_eq!(pre_tool[1].source(), HookSource::Plugin);
+        assert_eq!(pre_tool[1].priority(), PLUGIN_HOOK_PRIORITY);
+        assert!(PLUGIN_HOOK_PRIORITY > USER_HOOK_PRIORITY);
     }
 }

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "soma/example-hooks",
+  "version": "0.1.0",
+  "name": "Example hook plugin",
+  "description": "Declares a hooks file inside the plugin directory",
+  "runtime": {
+    "type": "native",
+    "abi_version": 1,
+    "entry_path": "lib/example-hooks"
+  },
+  "capabilities": ["hook_pre_tool_use", "process_spawn"],
+  "dependencies": {},
+  "hooks": "hooks.json"
+}

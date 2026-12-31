@@ -1,10 +1,11 @@
 # Hook system
 
 Status: **Accepted** — the kernel, registry, built-in hooks, user hook configuration and command
-handler, and host registration with policy and audit (HOOK-01 through HOOK-09) are implemented.
-Phase 3 items (plugin hooks, `http` handler, blocking `Stop`, and the per-turn UI summary) remain
-tracked in [hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone
-**Hook System**.
+handler, host registration with policy and audit, the per-turn summary UI, and manifest-declared
+plugin hooks (HOOK-01 through HOOK-11) are implemented. Remaining Phase 3 items (the `http`
+handler and the blocking `Stop` decision) remain tracked in
+[hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone **Hook
+System**.
 
 ## Problem
 
@@ -188,7 +189,7 @@ Phase 1 ships one real consumer of `ContextAssemble`:
 | --- | --- |
 | `agent-core` | `HookPoint`, payload and decision types, `Hook` trait, pure `HookChain` runner, stable error codes |
 | `agent-app` | Calls `HookChain` at the points above; owns built-in hook implementations (audit observer, context/memory injection, budget, compaction observer) |
-| `agent-host` | Composition root: registers built-ins, loads and merges user configuration, wraps user hooks in policy/grant/audit |
+| `agent-host` | Composition root: registers built-ins, loads and merges user and plugin hook configuration, wraps hooks in policy/grant/audit |
 | `agent-infra` | Out-of-process handler adapter: spawn, stdin/stdout JSON, timeout, sandbox, output validation |
 | `src-tauri` | Surfaces `HookRun` records in turn events and the per-turn hook summary |
 
@@ -197,7 +198,8 @@ Phase 1 ships one real consumer of `ContextAssemble`:
 - **Declaration**: the user layer is `<data directory>/settings.json` (the desktop app-data
   directory), the project layer `<project>/.soma/settings.json`, and the local layer
   `<project>/.soma/settings.local.json`, merged in that order; plugin manifests may declare a
-  `hooks` file (phase 3). The loader and trust gate live in `crates/host/src/hook_config.rs`.
+  `hooks` file (see **Plugin hooks** below). The loader and trust gate live in
+  `crates/host/src/hook_config.rs`.
 - **Schema and merge**: `hooks.<Event>[]` where the phase-2 events are `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, and `Stop`; unknown event names or handler types are rejected with
   a diagnostic. Each entry has an optional `name` (unique per event after merge), optional
@@ -249,6 +251,21 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   edits take effect on the next turn without reopening the host. Trusted hooks register after
   built-ins (user priority 100, source `user`) through `AgentLoop::with_hooks`; the L2 approval
   and grant come from the same authorizer used for tools and models.
+- **Plugin hooks**: a plugin manifest may carry an optional `hooks` string naming a JSON file
+  relative to the plugin directory; the file uses the same `{"hooks": {...}}` schema and bounds
+  as the user settings layers. The reference must stay inside the plugin directory (relative
+  path, canonicalized containment check). Each entry must be covered by the manifest's
+  capabilities: the event needs its `hook_user_prompt_submit` / `hook_pre_tool_use` /
+  `hook_post_tool_use` / `hook_stop` capability, and the handler kind needs `process_spawn`
+  (`command`) or, when added, `network_outbound` (`http`). Entries not covered are refused at
+  registration: nothing spawns, a diagnostic is emitted, and the host records a `hook_outcome`
+  audit event with outcome `skipped`, code `hook_undeclared`, and duration 0. Plugins are
+  provided to the host as `PluginHookSource { directory, manifest }` values
+  (`HostConfig::plugin_hooks`); the host snapshots them per turn and registers them after user
+  hooks (priority 200, source `plugin`) through the same wrapper, `hook.run` authorization,
+  audit, and sandbox. `DesktopHost::replace_plugin_hooks` replaces the source list, so a
+  disabled or removed plugin stops contributing hooks on the next turn. Plugin admission and
+  manifest trust stay with the existing plugin trust model; there is no second trust gate.
 - **Limits**: default timeout 30 s, configurable per entry and capped at 120 s; stdout and stderr
   are each capped at 8 KiB (exceeding either is `hook_invalid_output`) and denial reasons are
   bounded to 512 bytes. Commands run in their own process group; a timeout (`hook_timeout`) or
@@ -284,10 +301,10 @@ reconciles on it. The conversation renders a collapsed-per-default `Hooks · N` 
 turn (plus a textual `N failed or denied` marker when any run was denied or failed) listing each
 run's outcome word, name, source, point, duration, and decision code. Denied and failed rows use
 outcome text and a distinct outline in addition to color. The summary is view state stored in
-turn metadata, not a new persistence table. User hook runs are also persisted as `hook_outcome`
-audit events (stable code, outcome, duration; no prompt or output text), so "which hook ran, how
-often, how long, what it decided" survives the turn without a dedicated hook table or schema
-migration.
+turn metadata, not a new persistence table. User and plugin hook runs are also persisted as
+`hook_outcome` audit events (stable code, outcome, duration; no prompt or output text), so
+"which hook ran, how often, how long, what it decided" survives the turn without a dedicated hook
+table or schema migration.
 
 ## Invariants and failure modes
 
@@ -307,7 +324,7 @@ migration.
 | 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; `MemoryContextHook` injects bounded search hits into one tagged user message only when enabled, leaves system prompt/tools/skills unchanged, and fails open (`hook_failed`) on store errors; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
 | 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing and audits the decision; allowed run audits outcome and duration; untrusted project hook skipped and audited, then runs after trust; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
 | 2 — UI | Turn payload fixture pins `hook_runs` field names (with and without `decision_code`); denied-turn error keeps collected runs; conversation fixture renders a collapsed `Hooks · N` summary, expands to rows with outcome/name/source/duration/decision code, shows the attention marker and text outcome words for denied/failed runs, and keeps the summary on a failed turn without assistant steps; existing rendering tests unchanged |
-| 3 — plugins | Manifest-declared hooks register through the same path; undeclared event or handler is denied; `http` handler requires outbound capability and grant |
+| 3 — plugins | `agent-plugin-sdk` fixtures pin the optional `hooks` reference and `hook_*` capability wire names, legacy manifests stay valid; plugin hooks load only when the file stays inside the plugin directory and every entry is covered by `hook_*` plus `process_spawn` capabilities; undeclared event or handler is skipped with `hook_undeclared` and spawns nothing; plugin hook runs deny/allow tools through the same `hook.run` policy, grant, and audit path with source `plugin`; replacing the plugin sources unregisters removed plugin hooks on the next turn; `http` handler requires outbound capability and grant (HOOK-12) |
 
 ## Rollout
 
