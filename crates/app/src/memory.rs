@@ -1,8 +1,8 @@
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryItemError, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
-    MemoryQueryError, MemoryScopeKind, MemoryStatus, MemoryStore, MemoryStoreError,
-    MAX_MEMORY_QUERY_LIMIT,
+    MemoryQueryError, MemoryScopeKind, MemorySensitivity, MemoryStatus, MemoryStore,
+    MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -59,9 +59,38 @@ impl<'a> MemoryService<'a> {
         source_ref: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<MemoryItem, MemoryServiceError> {
+        self.capture_scoped_with_sensitivity(
+            agent_did,
+            scope_kind,
+            scope_id,
+            kind,
+            content,
+            MemorySensitivity::Normal,
+            provenance,
+            source_ref,
+            now,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn capture_scoped_with_sensitivity(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        sensitivity: MemorySensitivity,
+        provenance: MemoryProvenance,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
         let mut item = MemoryItem::new(agent_did, kind, content, provenance, source_ref, now)?;
         item.scope_kind = scope_kind;
         item.scope_id = scope_id.map(|value| value.trim().to_owned());
+        item.sensitivity = sensitivity;
+        item.sanitize_secrets();
         item.validate()?;
         self.store.upsert(item.clone()).await?;
         Ok(item)
@@ -99,6 +128,31 @@ impl<'a> MemoryService<'a> {
         source_ref: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<MemoryItem, MemoryServiceError> {
+        self.propose_scoped_with_sensitivity(
+            agent_did,
+            scope_kind,
+            scope_id,
+            kind,
+            content,
+            MemorySensitivity::Normal,
+            source_ref,
+            now,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn propose_scoped_with_sensitivity(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        sensitivity: MemorySensitivity,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
         let mut item = MemoryItem::new(
             agent_did,
             kind,
@@ -109,8 +163,10 @@ impl<'a> MemoryService<'a> {
         )?;
         item.scope_kind = scope_kind;
         item.scope_id = scope_id.map(|value| value.trim().to_owned());
+        item.sensitivity = sensitivity;
         item.status = MemoryStatus::Candidate;
         item.confidence = PROPOSED_MEMORY_CONFIDENCE;
+        item.sanitize_secrets();
         item.validate()?;
         self.store.upsert(item.clone()).await?;
         Ok(item)
@@ -148,12 +204,38 @@ impl<'a> MemoryService<'a> {
         source_ref: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<MemoryItem, MemoryServiceError> {
-        self.capture_scoped(
+        self.write_scoped_with_sensitivity(
             agent_did,
             scope_kind,
             scope_id,
             kind,
             content,
+            MemorySensitivity::Normal,
+            source_ref,
+            now,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_scoped_with_sensitivity(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        sensitivity: MemorySensitivity,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        self.capture_scoped_with_sensitivity(
+            agent_did,
+            scope_kind,
+            scope_id,
+            kind,
+            content,
+            sensitivity,
             MemoryProvenance::AgentConfirmed,
             source_ref,
             now,
@@ -171,6 +253,7 @@ impl<'a> MemoryService<'a> {
         if item.status != MemoryStatus::Candidate {
             return Err(MemoryServiceError::InvalidTransition);
         }
+        item.sanitize_secrets();
         let mut superseded = None;
         if let Some(previous_id) = item.supersedes_id {
             if previous_id == item.memory_id {
@@ -184,6 +267,7 @@ impl<'a> MemoryService<'a> {
                 Err(error) => return Err(error.into()),
             };
             if previous.status != MemoryStatus::Superseded {
+                previous.sanitize_secrets();
                 previous.status = MemoryStatus::Superseded;
                 previous.updated_at = now;
                 previous.revision = previous.revision.saturating_add(1);
@@ -215,6 +299,7 @@ impl<'a> MemoryService<'a> {
         if item.status != MemoryStatus::Candidate {
             return Err(MemoryServiceError::InvalidTransition);
         }
+        item.sanitize_secrets();
         item.status = MemoryStatus::Archived;
         item.updated_at = now;
         item.revision = item.revision.saturating_add(1);
@@ -228,7 +313,16 @@ impl<'a> MemoryService<'a> {
         agent_did: &AgentDid,
         query: MemoryQuery,
     ) -> Result<Vec<MemoryMatch>, MemoryServiceError> {
-        Ok(self.store.search(agent_did, &query).await?)
+        Ok(self
+            .store
+            .search(agent_did, &query)
+            .await?
+            .into_iter()
+            .map(|mut matched| {
+                matched.item.sanitize_secrets();
+                matched
+            })
+            .collect())
     }
 
     pub async fn list_candidates(
@@ -240,7 +334,10 @@ impl<'a> MemoryService<'a> {
         Ok(self
             .store
             .list(agent_did, MemoryStatus::Candidate, limit)
-            .await?)
+            .await?
+            .into_iter()
+            .map(redact_item)
+            .collect())
     }
 
     pub async fn list_active(
@@ -252,7 +349,10 @@ impl<'a> MemoryService<'a> {
         Ok(self
             .store
             .list(agent_did, MemoryStatus::Active, limit)
-            .await?)
+            .await?
+            .into_iter()
+            .map(redact_item)
+            .collect())
     }
 
     pub async fn list_scope(
@@ -268,7 +368,10 @@ impl<'a> MemoryService<'a> {
         Ok(self
             .store
             .list_in_scope(agent_did, scope_kind, scope_id, status, limit)
-            .await?)
+            .await?
+            .into_iter()
+            .map(redact_item)
+            .collect())
     }
 
     pub async fn inspect(
@@ -276,7 +379,44 @@ impl<'a> MemoryService<'a> {
         agent_did: &AgentDid,
         memory_id: MemoryId,
     ) -> Result<MemoryItem, MemoryServiceError> {
-        Ok(self.store.get(agent_did, memory_id).await?)
+        Ok(redact_item(self.store.get(agent_did, memory_id).await?))
+    }
+
+    pub async fn export_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MemoryItem>, MemoryServiceError> {
+        validate_optional_scope(scope_kind, scope_id)?;
+        validate_list_limit(limit)?;
+        let items = match scope_kind {
+            None => {
+                self.store
+                    .list(agent_did, MemoryStatus::Active, limit)
+                    .await?
+            }
+            Some(kind) => {
+                self.store
+                    .list_in_scope(agent_did, kind, scope_id, MemoryStatus::Active, limit)
+                    .await?
+            }
+        };
+        Ok(items.into_iter().map(redact_item).collect())
+    }
+
+    pub async fn forget_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+    ) -> Result<usize, MemoryServiceError> {
+        validate_optional_scope(scope_kind, scope_id)?;
+        Ok(self
+            .store
+            .delete_scope(agent_did, scope_kind, scope_id)
+            .await?)
     }
 
     pub async fn delete(
@@ -285,6 +425,22 @@ impl<'a> MemoryService<'a> {
         memory_id: MemoryId,
     ) -> Result<(), MemoryServiceError> {
         Ok(self.store.delete(agent_did, memory_id).await?)
+    }
+}
+
+fn redact_item(mut item: MemoryItem) -> MemoryItem {
+    item.sanitize_secrets();
+    item
+}
+
+fn validate_optional_scope(
+    scope_kind: Option<MemoryScopeKind>,
+    scope_id: Option<&str>,
+) -> Result<(), MemoryServiceError> {
+    match (scope_kind, scope_id) {
+        (None, None) => Ok(()),
+        (Some(kind), id) => validate_scope(kind, id),
+        (None, Some(_)) => Err(MemoryItemError::InvalidScope.into()),
     }
 }
 

@@ -614,6 +614,17 @@ impl MemoryStore for TestMemory {
     ) -> Result<(), MemoryStoreError> {
         self.store.delete(agent_did, memory_id).await
     }
+
+    async fn delete_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+    ) -> Result<usize, MemoryStoreError> {
+        self.store
+            .delete_scope(agent_did, scope_kind, scope_id)
+            .await
+    }
 }
 
 struct CountingSkills {
@@ -4899,6 +4910,17 @@ impl MemoryStore for FailingSearchMemory {
         memory_id: agent_core::memory::MemoryId,
     ) -> Result<(), MemoryStoreError> {
         self.inner.delete(agent_did, memory_id).await
+    }
+
+    async fn delete_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+    ) -> Result<usize, MemoryStoreError> {
+        self.inner
+            .delete_scope(agent_did, scope_kind, scope_id)
+            .await
     }
 }
 

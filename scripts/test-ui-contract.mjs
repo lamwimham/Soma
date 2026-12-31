@@ -671,3 +671,36 @@ for (const marker of ['renderTripSelect', 'loadTrips', 'loadTripDossier', 'submi
 }
 assert.ok(css.includes('.trip-section') && css.includes('.trip-grid'), 'Trip Dossier UI needs styles');
 assert.ok(read('docs/trip-dossier.md').includes('Desktop UI') && read('docs/trip-dossier.md').includes('Manual acceptance'), 'trip dossier docs must document UI and manual acceptance flow');
+
+
+// Memory sensitivity, redaction, and data controls (#279).
+for (const key of [
+  'ui.memory.sensitivity',
+  'ui.memory.sensitivity.normal',
+  'ui.memory.sensitivity.sensitive',
+  'ui.memory.sensitivity.secret_ref',
+  'ui.memory.redacted',
+  'ui.memory.export',
+  'ui.memory.exported',
+  'ui.memory.forget_all',
+  'ui.memory.confirm_forget',
+  'ui.memory.forgotten',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+for (const command of ['memory_export', 'memory_forget']) {
+  assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
+  assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
+  assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
+}
+assert.ok(
+  html.includes('id="memoryExportBtn"') &&
+    html.includes('id="memoryForgetBtn"') &&
+    html.includes('id="memoryCaptureSensitivity"'),
+  'Memory pane must expose export, forget-all, and capture sensitivity controls',
+);
+for (const marker of ['exportMemory', 'memoryCaptureSensitivity', 'ui.memory.confirm_forget', 'ui.memory.redacted', 'memory.sensitivity']) {
+  assert.ok(app.includes(marker), `app.js must wire memory privacy marker ${marker}`);
+}
+assert.ok(read('docs/memory-contract.md').includes('Sensitivity') && read('docs/memory-contract.md').includes('Export and forget'), 'memory contract docs must cover sensitivity, redaction, and data controls');

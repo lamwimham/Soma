@@ -3,12 +3,13 @@ use agent_app::memory::MemoryServiceError;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryScopeKind,
-    MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
+    MemorySensitivity, MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
 use chrono::TimeDelta;
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 #[derive(Default)]
 struct FakeStore {
@@ -118,6 +119,24 @@ impl MemoryStore for FakeStore {
             .take(limit)
             .cloned()
             .collect())
+    }
+
+    async fn delete_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+    ) -> Result<usize, MemoryStoreError> {
+        self.calls.lock().unwrap().push(agent_did.clone());
+        let mut items = self.items.lock().unwrap();
+        let before = items.len();
+        items.retain(|item| {
+            let matches = &item.agent_did == agent_did
+                && scope_kind.is_none_or(|kind| item.scope_kind == kind)
+                && scope_kind.is_none_or(|_| item.scope_id.as_deref() == scope_id);
+            !matches
+        });
+        Ok(before - items.len())
     }
 
     async fn delete(
@@ -401,6 +420,150 @@ async fn scoped_capture_and_list_require_matching_scope_and_return_only_matching
                 now,
             )
             .await,
+        Err(MemoryServiceError::Item(
+            agent_core::memory::MemoryItemError::InvalidScope
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn redacts_secrets_and_exports_or_forgets_memory_by_scope() {
+    let store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(store.as_ref());
+    let owner = did("did:web:owner.example");
+    let other = did("did:web:other.example");
+    let now = Utc::now();
+    let sensitive = service
+        .capture_scoped_with_sensitivity(
+            owner.clone(),
+            MemoryScopeKind::Trip,
+            Some("trip-1".to_owned()),
+            MemoryKind::Note,
+            "api_key=sk-123456 password=hunter2 keep green tea".to_owned(),
+            MemorySensitivity::Sensitive,
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(sensitive.redacted);
+    assert_eq!(sensitive.sensitivity, MemorySensitivity::Sensitive);
+    assert!(!sensitive.content.contains("sk-123456"));
+    assert!(!sensitive.content.contains("hunter2"));
+    assert!(sensitive.content.contains("keep green tea"));
+
+    let global = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Fact,
+            "Global note".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let other_item = service
+        .capture(
+            other.clone(),
+            MemoryKind::Fact,
+            "Other agent note".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+
+    // 旧数据直接写入存储的明文在读取路径也会被脱敏。
+    let mut legacy = MemoryItem::new(
+        owner.clone(),
+        MemoryKind::Note,
+        "token=plain-secret legacy".to_owned(),
+        MemoryProvenance::Imported,
+        None,
+        now,
+    )
+    .unwrap();
+    legacy.memory_id = MemoryId::from(Uuid::from_u128(77));
+    let legacy_id = legacy.memory_id;
+    store.upsert(legacy).await.unwrap();
+    let inspected = service.inspect(&owner, legacy_id).await.unwrap();
+    assert!(!inspected.content.contains("plain-secret"));
+    assert!(inspected.redacted);
+
+    let exported = service.export_scope(&owner, None, None, 10).await.unwrap();
+    assert_eq!(exported.len(), 3);
+    assert!(exported
+        .iter()
+        .all(|item| !item.content.contains("hunter2") && !item.content.contains("sk-123456")));
+    let trip_export = service
+        .export_scope(&owner, Some(MemoryScopeKind::Trip), Some("trip-1"), 10)
+        .await
+        .unwrap();
+    assert_eq!(trip_export, vec![sensitive.clone()]);
+    assert!(matches!(
+        service
+            .export_scope(&owner, Some(MemoryScopeKind::Trip), None, 10)
+            .await,
+        Err(MemoryServiceError::Item(
+            agent_core::memory::MemoryItemError::InvalidScope
+        ))
+    ));
+
+    // secret_ref 只允许携带显式 source_ref 的不透明引用。
+    assert!(matches!(
+        service
+            .capture_scoped_with_sensitivity(
+                owner.clone(),
+                MemoryScopeKind::Global,
+                None,
+                MemoryKind::Note,
+                "Vault pointer".to_owned(),
+                MemorySensitivity::SecretRef,
+                MemoryProvenance::Imported,
+                None,
+                now,
+            )
+            .await,
+        Err(MemoryServiceError::Item(
+            agent_core::memory::MemoryItemError::SecretRefRequiresSource
+        ))
+    ));
+    let secret_ref = service
+        .capture_scoped_with_sensitivity(
+            owner.clone(),
+            MemoryScopeKind::Global,
+            None,
+            MemoryKind::Note,
+            "Vault pointer".to_owned(),
+            MemorySensitivity::SecretRef,
+            MemoryProvenance::Imported,
+            Some("vault:travel/passport".to_owned()),
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(secret_ref.sensitivity, MemorySensitivity::SecretRef);
+
+    let removed = service
+        .forget_scope(&owner, Some(MemoryScopeKind::Trip), Some("trip-1"))
+        .await
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert!(service.inspect(&owner, sensitive.memory_id).await.is_err());
+    assert!(service.inspect(&owner, global.memory_id).await.is_ok());
+    let removed = service.forget_scope(&owner, None, None).await.unwrap();
+    assert_eq!(removed, 3);
+    assert!(service
+        .export_scope(&owner, None, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(service.inspect(&other, other_item.memory_id).await.is_ok());
+    assert!(matches!(
+        service.forget_scope(&owner, None, Some("trip-1")).await,
         Err(MemoryServiceError::Item(
             agent_core::memory::MemoryItemError::InvalidScope
         ))

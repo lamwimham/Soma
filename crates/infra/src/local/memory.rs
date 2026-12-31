@@ -13,7 +13,8 @@ use super::SqliteAgentStore;
 
 #[async_trait]
 impl MemoryStore for SqliteAgentStore {
-    async fn upsert(&self, item: MemoryItem) -> Result<(), MemoryStoreError> {
+    async fn upsert(&self, mut item: MemoryItem) -> Result<(), MemoryStoreError> {
+        item.sanitize_secrets();
         item.validate()?;
         self.run(unavailable, move |connection| {
             let record = serde_json::to_string(&item).map_err(|_| unavailable())?;
@@ -225,6 +226,41 @@ impl MemoryStore for SqliteAgentStore {
         })
         .await
     }
+
+    async fn delete_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+    ) -> Result<usize, MemoryStoreError> {
+        let agent_did = agent_did.clone();
+        let scope_id = scope_id.map(str::to_owned);
+        self.run(unavailable, move |connection| {
+            let count = match (scope_kind, scope_id.as_deref()) {
+                (None, None) => connection.execute(
+                    "DELETE FROM memory_items WHERE agent_did = ?1",
+                    params![agent_did.as_str()],
+                ),
+                (Some(MemoryScopeKind::Global), None) => connection.execute(
+                    "DELETE FROM memory_items
+                     WHERE agent_did = ?1
+                       AND COALESCE(json_extract(record, '$.scope_kind'), 'global') = 'global'",
+                    params![agent_did.as_str()],
+                ),
+                (Some(kind), Some(id)) if !id.trim().is_empty() => connection.execute(
+                    "DELETE FROM memory_items
+                     WHERE agent_did = ?1
+                       AND COALESCE(json_extract(record, '$.scope_kind'), 'global') = ?2
+                       AND json_extract(record, '$.scope_id') = ?3",
+                    params![agent_did.as_str(), kind.as_str(), id.trim()],
+                ),
+                _ => return Err(MemoryStoreError::InvalidItem(MemoryItemError::InvalidScope)),
+            }
+            .map_err(|_| unavailable())?;
+            Ok(count)
+        })
+        .await
+    }
 }
 
 fn search_candidate_ids(
@@ -338,10 +374,11 @@ fn status_key(status: MemoryStatus) -> &'static str {
 }
 
 fn decode(agent_did: &AgentDid, id: &str, record: &str) -> Result<MemoryItem, MemoryStoreError> {
-    let item: MemoryItem = serde_json::from_str(record).map_err(|_| unavailable())?;
+    let mut item: MemoryItem = serde_json::from_str(record).map_err(|_| unavailable())?;
     if &item.agent_did != agent_did || Uuid::parse_str(id).ok() != Some(item.memory_id.into()) {
         return Err(unavailable());
     }
+    item.sanitize_secrets();
     item.validate().map_err(|_| unavailable())?;
     Ok(item)
 }

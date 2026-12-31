@@ -109,6 +109,16 @@ impl MemoryScopeKind {
             Self::Session => "session",
         }
     }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "global" => Self::Global,
+            "project" => Self::Project,
+            "trip" => Self::Trip,
+            "session" => Self::Session,
+            _ => return None,
+        })
+    }
 }
 
 /// 默认只检索 active；candidate 在用户确认前不会进入模型上下文或普通检索。
@@ -130,6 +140,34 @@ impl MemoryStatus {
             Self::Superseded => "superseded",
             Self::Archived => "archived",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySensitivity {
+    #[default]
+    Normal,
+    Sensitive,
+    SecretRef,
+}
+
+impl MemorySensitivity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Sensitive => "sensitive",
+            Self::SecretRef => "secret_ref",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "normal" => Self::Normal,
+            "sensitive" => Self::Sensitive,
+            "secret_ref" => Self::SecretRef,
+            _ => return None,
+        })
     }
 }
 
@@ -164,6 +202,10 @@ pub struct MemoryItem {
     pub origin_device_id: Option<String>,
     #[serde(default)]
     pub revision: u64,
+    #[serde(default)]
+    pub sensitivity: MemorySensitivity,
+    #[serde(default)]
+    pub redacted: bool,
 }
 
 fn default_confidence() -> f64 {
@@ -186,6 +228,8 @@ pub enum MemoryItemError {
     SelfSupersession,
     #[error("memory origin device cannot be empty")]
     EmptyOriginDevice,
+    #[error("secret reference memory requires a source reference")]
+    SecretRefRequiresSource,
 }
 
 impl MemoryItem {
@@ -216,6 +260,8 @@ impl MemoryItem {
             pinned: false,
             origin_device_id: None,
             revision: 0,
+            sensitivity: MemorySensitivity::Normal,
+            redacted: false,
         };
         item.validate()?;
         Ok(item)
@@ -256,13 +302,100 @@ impl MemoryItem {
         {
             return Err(MemoryItemError::EmptyOriginDevice);
         }
+        if self.sensitivity == MemorySensitivity::SecretRef && self.source_ref.is_none() {
+            return Err(MemoryItemError::SecretRefRequiresSource);
+        }
         Ok(())
+    }
+
+    /// 就地脱敏正文；仅在检测到疑似密钥时改动内容并标记 redacted。
+    pub fn sanitize_secrets(&mut self) {
+        let (content, redacted) = redact_memory_content(&self.content);
+        if redacted {
+            self.content = content;
+            self.redacted = true;
+        }
     }
 
     /// 在检索时判断有效窗口；没有 valid_to 视为长期有效。
     pub fn is_valid_at(&self, now: DateTime<Utc>) -> bool {
         self.valid_from.is_none_or(|from| from <= now) && self.valid_to.is_none_or(|to| now < to)
     }
+}
+
+/// 对明显的凭据/密钥做确定性最小化脱敏；返回是否发生修改。
+pub fn redact_memory_content(content: &str) -> (String, bool) {
+    let tokens = content.split_whitespace().collect::<Vec<_>>();
+    let mut output = Vec::with_capacity(tokens.len());
+    let mut redacted = false;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = tokens[index];
+        let lower = token.to_ascii_lowercase();
+        if looks_like_secret_token(token) {
+            output.push("[REDACTED]".to_owned());
+            redacted = true;
+            index += 1;
+            continue;
+        }
+        if lower == "bearer" && index + 1 < tokens.len() {
+            output.push(token.to_owned());
+            output.push("[REDACTED]".to_owned());
+            redacted = true;
+            index += 2;
+            continue;
+        }
+        if let Some((key, value)) = split_secret_assignment(token) {
+            if !value.is_empty() && is_sensitive_key(key) {
+                output.push(format!("{key}=[REDACTED]"));
+                redacted = true;
+                index += 1;
+                continue;
+            }
+        }
+        output.push(token.to_owned());
+        index += 1;
+    }
+    if redacted {
+        (output.join(" "), true)
+    } else {
+        (content.to_owned(), false)
+    }
+}
+
+fn looks_like_secret_token(token: &str) -> bool {
+    let trimmed = token.trim_matches(|character: char| {
+        matches!(
+            character,
+            ',' | ';' | ')' | ']' | '"' | '\'' | '.' | ':' | '(' | '['
+        )
+    });
+    ["sk-", "sk_live_", "sk_test_", "ghp_", "github_pat_", "AKIA"]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+}
+
+fn split_secret_assignment(token: &str) -> Option<(&str, &str)> {
+    if let Some((key, value)) = token.split_once('=') {
+        return Some((key, value));
+    }
+    token.split_once(':').filter(|(key, _)| !key.contains("//"))
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,4 +516,11 @@ pub trait MemoryStore: Send + Sync {
         agent_did: &AgentDid,
         memory_id: MemoryId,
     ) -> Result<(), MemoryStoreError>;
+    /// 删除当前 Agent 的记忆；None/None 删除全部，Some(scope) 仅删除匹配作用域。
+    async fn delete_scope(
+        &self,
+        agent_did: &AgentDid,
+        scope_kind: Option<MemoryScopeKind>,
+        scope_id: Option<&str>,
+    ) -> Result<usize, MemoryStoreError>;
 }

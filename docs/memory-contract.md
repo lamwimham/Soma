@@ -70,6 +70,24 @@ memory UUID.
 `MemoryStore::list(agent_did, status, limit)` returns entries in the same stable order for the
 candidate review surface and runtime profile selection.
 
+## Sensitivity, redaction, and data controls
+
+Each entry has a `sensitivity` (`normal`, `sensitive`, or `secret_ref`) and a `redacted` flag.
+`secret_ref` requires an explicit `source_ref` pointing to an opaque secret reference; raw
+credentials are never valid memory content. All write paths (`memory_capture`, model proposals,
+explicit writes, direct store upserts) run deterministic redaction for common secret tokens and
+`password=`/`token=`/`api_key=`/`Bearer` patterns before validation and persistence; matching
+output paths (service reads, model tool results, runtime profile context, and legacy stored rows)
+also redact defensively and set `redacted` when a value is masked. Tool results and UI candidate
+cards surface sensitivity and redaction cues, while inspect views show both fields.
+
+IPC data controls are agent-scoped and user-initiated: `memory_export` returns active retained
+entries (optionally filtered by `global` or a scoped `scope_id`, at most 100), and `memory_forget`
+deletes matching entries or all entries for the active agent. The Memory pane provides an
+**Export** download and a two-click **Forget all** confirmation; candidate items show sensitivity
+labels. Export and forget never cross `agent_did` boundaries and never bypass local storage
+ownership.
+
 ## Runtime context injection
 
 `ContextManager::with_memory_context` adds one user-role `<runtime-context>` message after any

@@ -19,7 +19,8 @@ use agent_core::hook::HookRunRecord;
 use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionBatchId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryStoreError,
+    MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryScopeKind,
+    MemorySensitivity, MemoryStoreError,
 };
 use agent_core::model::{ModelProviderError, ModelStreamObserver};
 use agent_core::project::{Project, ProjectStatus, ProjectStoreError};
@@ -161,6 +162,16 @@ const UI_KEYS: &[&str] = &[
     "ui.memory.subtitle",
     "ui.memory.initial",
     "ui.memory_empty",
+    "ui.memory.sensitivity",
+    "ui.memory.sensitivity.normal",
+    "ui.memory.sensitivity.sensitive",
+    "ui.memory.sensitivity.secret_ref",
+    "ui.memory.redacted",
+    "ui.memory.export",
+    "ui.memory.exported",
+    "ui.memory.forget_all",
+    "ui.memory.confirm_forget",
+    "ui.memory.forgotten",
     "ui.memory.need_query",
     "ui.memory.need_content",
     "ui.memory.candidates_title",
@@ -789,6 +800,8 @@ pub struct MemoryView {
     pub valid_from: Option<String>,
     pub valid_to: Option<String>,
     pub supersedes_id: Option<String>,
+    pub sensitivity: String,
+    pub redacted: bool,
     pub updated_at: String,
 }
 
@@ -2273,12 +2286,19 @@ pub async fn memory_search(
 pub async fn memory_capture(
     state: State<'_, AppState>,
     content: String,
+    sensitivity: Option<String>,
 ) -> Result<MemoryView, UiError> {
+    let sensitivity = match sensitivity.as_deref() {
+        None | Some("normal") => MemorySensitivity::Normal,
+        Some("sensitive") => MemorySensitivity::Sensitive,
+        Some(_) => return Err(invalid_input(&state)),
+    };
     let item = state
         .host()
-        .capture_memory(
+        .capture_memory_with_sensitivity(
             MemoryKind::Fact,
             content.trim().to_owned(),
+            sensitivity,
             MemoryProvenance::UserAuthored,
             Some("desktop".to_owned()),
         )
@@ -2400,6 +2420,35 @@ pub async fn trip_update(
     state
         .host()
         .apply_trip_update(input)
+        .await
+        .map_err(|error| ui_error(&state, &error))
+}
+
+#[tauri::command]
+pub async fn memory_export(
+    state: State<'_, AppState>,
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
+) -> Result<Vec<MemoryView>, UiError> {
+    let (scope_kind, scope_id) = parse_memory_scope(&state, scope_kind, scope_id)?;
+    let items = state
+        .host()
+        .export_memory(scope_kind, scope_id, 100)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(items.into_iter().map(memory_view).collect())
+}
+
+#[tauri::command]
+pub async fn memory_forget(
+    state: State<'_, AppState>,
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
+) -> Result<usize, UiError> {
+    let (scope_kind, scope_id) = parse_memory_scope(&state, scope_kind, scope_id)?;
+    state
+        .host()
+        .forget_memory(scope_kind, scope_id)
         .await
         .map_err(|error| ui_error(&state, &error))
 }
@@ -2674,6 +2723,29 @@ fn parse_trip_id(state: &AppState, value: &str) -> Result<TripId, UiError> {
         .map_err(|_| invalid_input(state))
 }
 
+fn parse_memory_scope(
+    state: &AppState,
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
+) -> Result<(Option<MemoryScopeKind>, Option<String>), UiError> {
+    match (scope_kind, scope_id) {
+        (None, None) => Ok((None, None)),
+        (None, Some(_)) => Err(invalid_input(state)),
+        (Some(kind), scope_id) => {
+            let kind = MemoryScopeKind::parse(kind.trim()).ok_or_else(|| invalid_input(state))?;
+            let scope_id = scope_id
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            match (kind, scope_id) {
+                (MemoryScopeKind::Global, None) => Ok((Some(kind), None)),
+                (MemoryScopeKind::Global, Some(_)) => Err(invalid_input(state)),
+                (_, Some(id)) => Ok((Some(kind), Some(id))),
+                (_, None) => Err(invalid_input(state)),
+            }
+        }
+    }
+}
+
 fn parse_memory_id(state: &AppState, value: &str) -> Result<MemoryId, UiError> {
     Uuid::parse_str(value)
         .map(MemoryId::from)
@@ -2867,6 +2939,8 @@ fn memory_view(item: MemoryItem) -> MemoryView {
         valid_from: item.valid_from.map(|value| value.to_rfc3339()),
         valid_to: item.valid_to.map(|value| value.to_rfc3339()),
         supersedes_id: item.supersedes_id.map(|id| Uuid::from(id).to_string()),
+        sensitivity: item.sensitivity.as_str().to_owned(),
+        redacted: item.redacted,
         updated_at: item.updated_at.to_rfc3339(),
     }
 }
