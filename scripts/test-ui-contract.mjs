@@ -353,6 +353,9 @@ for (const key of [
   'ui.conversation.tool.memory_search',
   'ui.conversation.tool.memory_propose',
   'ui.conversation.tool.memory_write',
+  'ui.conversation.tool.trip_list',
+  'ui.conversation.tool.trip_get',
+  'ui.conversation.tool.trip_update',
   'ui.conversation.tool.load_skill',
   'ui.conversation.tool.workspace_read',
   'ui.conversation.tool.workspace_list',
@@ -548,7 +551,7 @@ for (const command of ['memory_candidates', 'memory_confirm', 'memory_dismiss'])
 assert.ok(html.includes('id="memoryCandidates"') && html.includes('id="memoryCandidateList"'), 'Memory pane must render pending candidates');
 assert.ok(app.includes('renderMemoryCandidates') && app.includes('loadMemoryCandidates'), 'Memory pane must load and render candidates');
 assert.ok(css.includes('.memory-candidates'), 'Memory candidates need styling');
-for (const action of ['memory.read', 'memory.write']) {
+for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
   assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }

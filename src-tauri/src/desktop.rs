@@ -571,6 +571,7 @@ fn build_runtime(
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
         memory_context_enabled: true,
+        trip_context_enabled: true,
         ..Default::default()
     };
     let config = HostConfig {

@@ -25,13 +25,21 @@
 - The loop passes the declared action identity and resource in the tool-call authorization facts;
   the host builds the action from those facts instead of matching tool names. Tools without a
   declared identity fail closed.
-- Built-in `memory_search`, `memory_propose`, `memory_write`, and `load_skill` are registered
-  through the same API as external executors, so the loop has one dispatch path.
-  `memory_search` is read-only and returns active, valid entries with status, scope, confidence,
-  pinned, and validity fields. `memory_propose` and `memory_write` are side-effecting tools:
+- Built-in `memory_search`, `memory_propose`, `memory_write`, `load_skill`, and the host-registered
+  `trip_list`/`trip_get`/`trip_update` tools use the same API as external executors, so the loop
+  has one dispatch path. `memory_search` is read-only and returns active, valid entries with
+  status, scope, confidence, pinned, and validity fields; optional `scope_kind` (`global`/`trip`)
+  and `scope_id` narrow results. `memory_propose` and `memory_write` are side-effecting tools:
   propose creates a pending candidate that must be confirmed in the Memory pane, while write
-  saves an active entry for explicit user remember requests. Both require a `memory.write` policy
-  rule and are recorded through the dispatch journal. See [local memory contract](memory-contract.md). `ToolContext` carries the target
+  saves an active entry for explicit user remember requests; both accept the same optional trip
+  scope, validated against the active agent's trip store. Both require a `memory.write` policy
+  rule and are recorded through the dispatch journal. `trip_list` and `trip_get` are read-only
+  tools with action `trip.read` and resources `trip/list` / `trip/dossier`; `trip_update` is
+  side-effecting with action `trip.write` and resource `trip/dossier`, accepting only explicit
+  typed operations (`create_trip`, `update_trip`, child saves, `append_event`) with bounded
+  RFC3339/timezone/currency/reference validation. All trip calls are audited through the M1
+  gateway; missing policy rules deny before execution. See
+  [local memory contract](memory-contract.md) and [trip dossier](trip-dossier.md). `ToolContext` carries the target
   `ConversationScope`; when `HostConfig.workspace_root` is set, the desktop host registers
   `write_file` with action `workspace.write` and macOS `run_script` with action
   `workspace.script`. `write_file` accepts script extensions only under the workspace `scripts/`
@@ -132,14 +140,17 @@ See [script execution](script-execution.md).
 
 When `AgentLoopConfig.memory_context_enabled` is true, `ContextManager` appends a tagged
 user-role `<runtime-context>` message containing the current UTC time and a bounded
-`<memory-profile>` summary of confirmed active profile/preference/constraint/relationship/fact
-entries. The desktop host enables this flag; the default stays off for deterministic headless
-callers. The block is untrusted reference data, never part of the system prompt, and excludes
-candidates and expired or superseded entries. Under the same flag the loop also registers the
-built-in `memory-context` hook, which appends query-relevant `MemoryStore::search` hits as a
-separate `<hook-context source="memory">` user message (bounded, fail-open, placed after
-`<runtime-context>`). See [local memory contract](memory-contract.md) and
-[hook system](hook-system.md).
+`<memory-profile>` summary of confirmed active global profile/preference/constraint/relationship/
+fact entries. When `AgentLoopConfig.trip_context_enabled` is true and a trip store is attached,
+the same runtime message includes a bounded `<active-trip>` section for the deterministically
+selected ongoing/upcoming trip. The desktop host enables both flags; defaults stay off for
+deterministic headless callers. The blocks are untrusted reference data, never part of the system
+prompt, and exclude candidates, expired/superseded entries, non-global profile entries, and
+archived/far-future trips. Under the same `memory_context_enabled` flag the loop also registers
+the built-in `memory-context` hook, which appends query-relevant **global** `MemoryStore::search`
+hits as a separate `<hook-context source="memory">` user message (bounded, fail-open, placed
+after `<runtime-context>`). See [local memory contract](memory-contract.md),
+[trip dossier](trip-dossier.md), and [hook system](hook-system.md).
 
 ## Remaining #37 work
 

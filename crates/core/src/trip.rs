@@ -42,6 +42,12 @@ macro_rules! trip_id {
                 value.0
             }
         }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(formatter)
+            }
+        }
     };
 }
 
@@ -208,6 +214,12 @@ pub enum TripValidationError {
     ControlCharacters(&'static str),
     #[error("trip time range is invalid")]
     InvalidTimeRange,
+    #[error("trip timezone is not a valid IANA-style identifier")]
+    InvalidTimezone,
+    #[error("trip currency must be a three-letter uppercase code")]
+    InvalidCurrency,
+    #[error("booking confirmation reference is invalid")]
+    InvalidReference,
     #[error("trip event payload must be a bounded JSON object")]
     InvalidEventPayload,
 }
@@ -256,7 +268,9 @@ impl Trip {
             MAX_TRIP_TITLE_BYTES,
             false,
         )?;
-        validate_optional("trip timezone", &self.timezone, MAX_TRIP_SHORT_BYTES, false)?;
+        if let Some(timezone) = &self.timezone {
+            validate_trip_timezone(timezone)?;
+        }
         if let Some(ends_at) = self.ends_at {
             let Some(starts_at) = self.starts_at else {
                 return Err(TripValidationError::InvalidTimeRange);
@@ -386,6 +400,8 @@ pub struct TripBooking {
     pub title: String,
     pub provider: Option<String>,
     pub confirmation_ref: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
     pub starts_at: Option<DateTime<Utc>>,
     pub ends_at: Option<DateTime<Utc>>,
     pub notes: Option<String>,
@@ -410,6 +426,7 @@ impl TripBooking {
             title: title.into().trim().to_owned(),
             provider: None,
             confirmation_ref: None,
+            currency: None,
             starts_at: None,
             ends_at: None,
             notes: None,
@@ -429,12 +446,12 @@ impl TripBooking {
             MAX_TRIP_TITLE_BYTES,
             false,
         )?;
-        validate_optional(
-            "booking confirmation reference",
-            &self.confirmation_ref,
-            MAX_TRIP_SHORT_BYTES,
-            false,
-        )?;
+        if let Some(reference) = &self.confirmation_ref {
+            validate_trip_booking_reference(reference)?;
+        }
+        if let Some(currency) = &self.currency {
+            validate_trip_currency(currency)?;
+        }
         validate_optional("booking notes", &self.notes, MAX_TRIP_NOTES_BYTES, true)?;
         if let Some(ends_at) = self.ends_at {
             let Some(starts_at) = self.starts_at else {
@@ -530,6 +547,60 @@ impl TripEvent {
         }
         Ok(())
     }
+}
+
+/// 校验 IANA 风格时区标识（如 Asia/Tokyo、UTC、Etc/GMT+8），不进行网络或时区库查询。
+pub fn validate_trip_timezone(value: &str) -> Result<(), TripValidationError> {
+    if value != value.trim()
+        || value.is_empty()
+        || value.len() > MAX_TRIP_SHORT_BYTES
+        || value.chars().count() > MAX_TRIP_SHORT_BYTES
+    {
+        return Err(TripValidationError::InvalidTimezone);
+    }
+    let segments = value.split('/').collect::<Vec<_>>();
+    if segments.is_empty() || segments.len() > 3 {
+        return Err(TripValidationError::InvalidTimezone);
+    }
+    let valid = segments.iter().all(|segment| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+'))
+    }) && segments[0]
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic());
+    if valid {
+        Ok(())
+    } else {
+        Err(TripValidationError::InvalidTimezone)
+    }
+}
+
+/// 校验 ISO 4217 风格的字母货币代码（例如 USD、CNY）。
+pub fn validate_trip_currency(value: &str) -> Result<(), TripValidationError> {
+    if value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        Ok(())
+    } else {
+        Err(TripValidationError::InvalidCurrency)
+    }
+}
+
+/// 校验预订确认号：单行、长度受限，仅允许常见可打印 ASCII 字符。
+pub fn validate_trip_booking_reference(value: &str) -> Result<(), TripValidationError> {
+    if value != value.trim()
+        || value.is_empty()
+        || value.len() > MAX_TRIP_SHORT_BYTES
+        || value.chars().any(|character| {
+            character.is_control()
+                || !(character.is_ascii_alphanumeric()
+                    || matches!(character, ' ' | '-' | '_' | '.' | '/' | '+'))
+        })
+    {
+        return Err(TripValidationError::InvalidReference);
+    }
+    Ok(())
 }
 
 fn validate_required(

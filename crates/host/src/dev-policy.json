@@ -1,9 +1,11 @@
 {
   "schema_version": 1,
-  "revision": 9,
+  "revision": 10,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
+    {"action_id": "trip.read", "max_data_scope": "agent_private"},
+    {"action_id": "trip.write", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.list", "max_data_scope": "agent_private"},

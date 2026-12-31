@@ -5,7 +5,9 @@
 //! 不触碰 system prompt、工具列表或技能摘要。检索失败与预算拒绝都保持原计划（fail-open）。
 
 use agent_core::hook::{HookContext, HookDenial, Interceptor, HOOK_FAILED};
-use agent_core::memory::{MemoryMatch, MemoryQuery, MemoryStore, MAX_MEMORY_QUERY_LIMIT};
+use agent_core::memory::{
+    MemoryMatch, MemoryQuery, MemoryScopeKind, MemoryStore, MAX_MEMORY_QUERY_LIMIT,
+};
 use agent_core::model::{ModelMessage, ModelRole};
 use async_trait::async_trait;
 
@@ -50,6 +52,7 @@ impl Interceptor<ContextPlan> for MemoryContextHook<'_> {
         };
         let query = MemoryQuery::new(query_text, self.limit)
             .map_err(|_| HookDenial::new(HOOK_FAILED, "memory context query is invalid"))?
+            .with_scope(MemoryScopeKind::Global, None)
             .at(cx.now);
         let matches = self
             .memory
@@ -335,6 +338,8 @@ mod tests {
         assert_eq!(queries.len(), 1);
         assert_eq!(queries[0].limit, 2);
         assert_eq!(queries[0].as_of, Some(now()));
+        assert_eq!(queries[0].scope_kind, Some(MemoryScopeKind::Global));
+        assert_eq!(queries[0].scope_id, None);
         assert!(queries[0].text.starts_with("Tell me about window seats"));
         assert!(queries[0].text.len() <= MEMORY_QUERY_MAX_BYTES);
 

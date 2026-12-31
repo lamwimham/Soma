@@ -399,7 +399,9 @@ async fn confirmed_memory_reopens_searches_in_stable_order_and_deletes_in_scope(
                 &MemoryQuery {
                     text: "tea".into(),
                     limit: 0,
-                    as_of: None
+                    as_of: None,
+                    scope_kind: None,
+                    scope_id: None,
                 }
             )
             .await,

@@ -310,6 +310,9 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool.memory_search",
     "ui.conversation.tool.memory_propose",
     "ui.conversation.tool.memory_write",
+    "ui.conversation.tool.trip_list",
+    "ui.conversation.tool.trip_get",
+    "ui.conversation.tool.trip_update",
     "ui.conversation.tool.load_skill",
     "ui.conversation.tool.workspace_read",
     "ui.conversation.tool.workspace_list",
@@ -2920,6 +2923,15 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
             }
             "memory_propose" => translator.translate("tool.memory_proposed", &[]),
             "memory_write" => translator.translate("tool.memory_written", &[]),
+            "trip_list" => {
+                let count = value
+                    .get("trips")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.trips_listed", &[("count", &count.to_string())])
+            }
+            "trip_get" => translator.translate("tool.trip_loaded", &[]),
+            "trip_update" => translator.translate("tool.trip_updated", &[]),
             "load_skill" => {
                 let id = value
                     .get("id")

@@ -1,6 +1,7 @@
 use agent_core::identity::AgentDid;
 use agent_core::trip::{
-    Trip, TripBooking, TripBookingKind, TripEvent, TripEventKind, TripItineraryItem, TripTask,
+    validate_trip_booking_reference, validate_trip_currency, validate_trip_timezone, Trip,
+    TripBooking, TripBookingKind, TripEvent, TripEventKind, TripItineraryItem, TripTask,
     TripTraveler, TripValidationError, MAX_TRIP_EVENT_PAYLOAD_BYTES, MAX_TRIP_TITLE_BYTES,
 };
 use chrono::{TimeDelta, TimeZone, Utc};
@@ -138,5 +139,78 @@ fn rejects_invalid_trip_fields_ranges_and_event_payloads() {
         )
         .unwrap_err(),
         TripValidationError::InvalidEventPayload
+    );
+}
+
+#[test]
+fn validates_timezone_currency_and_booking_reference_formats() {
+    for valid in [
+        "UTC",
+        "Asia/Tokyo",
+        "America/Argentina/Buenos_Aires",
+        "Etc/GMT+8",
+    ] {
+        validate_trip_timezone(valid).unwrap();
+    }
+    for invalid in [
+        "",
+        " Asia/Tokyo",
+        "Asia/Tokyo ",
+        "Mars/Olympus Mons",
+        "Asia//Tokyo",
+        "A/B/C/D",
+        "UTC/../x",
+    ] {
+        assert!(validate_trip_timezone(invalid).is_err(), "{invalid}");
+    }
+    for valid in ["USD", "CNY", "JPY"] {
+        validate_trip_currency(valid).unwrap();
+    }
+    for invalid in ["", "usd", "US", "USDD", "U1D", " USD"] {
+        assert_eq!(
+            validate_trip_currency(invalid),
+            Err(TripValidationError::InvalidCurrency),
+            "{invalid}"
+        );
+    }
+    for valid in ["ABC123", "ABC-123", "NH 106", "BOOK/2026+1"] {
+        validate_trip_booking_reference(valid).unwrap();
+    }
+    for invalid in [
+        "",
+        " ABC123",
+        "ABC123 ",
+        "ABC<String>",
+        "ABC\n123",
+        &"X".repeat(201),
+    ] {
+        assert_eq!(
+            validate_trip_booking_reference(invalid),
+            Err(TripValidationError::InvalidReference),
+            "{invalid}"
+        );
+    }
+    let agent = did("did:web:agent.example");
+    let mut trip = Trip::new(agent.clone(), "Timezone check", now()).unwrap();
+    trip.timezone = Some("Mars/Olympus Mons".to_owned());
+    assert_eq!(trip.validate(), Err(TripValidationError::InvalidTimezone));
+    let mut booking = TripBooking::new(
+        agent,
+        trip.trip_id,
+        TripBookingKind::Flight,
+        "Flight",
+        now(),
+    )
+    .unwrap();
+    booking.currency = Some("usd".to_owned());
+    assert_eq!(
+        booking.validate(),
+        Err(TripValidationError::InvalidCurrency)
+    );
+    booking.currency = Some("USD".to_owned());
+    booking.confirmation_ref = Some("bad\nref".to_owned());
+    assert_eq!(
+        booking.validate(),
+        Err(TripValidationError::InvalidReference)
     );
 }

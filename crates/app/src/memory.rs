@@ -76,6 +76,29 @@ impl<'a> MemoryService<'a> {
         source_ref: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<MemoryItem, MemoryServiceError> {
+        self.propose_scoped(
+            agent_did,
+            MemoryScopeKind::Global,
+            None,
+            kind,
+            content,
+            source_ref,
+            now,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn propose_scoped(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
         let mut item = MemoryItem::new(
             agent_did,
             kind,
@@ -84,6 +107,8 @@ impl<'a> MemoryService<'a> {
             source_ref,
             now,
         )?;
+        item.scope_kind = scope_kind;
+        item.scope_id = scope_id.map(|value| value.trim().to_owned());
         item.status = MemoryStatus::Candidate;
         item.confidence = PROPOSED_MEMORY_CONFIDENCE;
         item.validate()?;
@@ -100,8 +125,33 @@ impl<'a> MemoryService<'a> {
         source_ref: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<MemoryItem, MemoryServiceError> {
-        self.capture(
+        self.write_scoped(
             agent_did,
+            MemoryScopeKind::Global,
+            None,
+            kind,
+            content,
+            source_ref,
+            now,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn write_scoped(
+        &self,
+        agent_did: AgentDid,
+        scope_kind: MemoryScopeKind,
+        scope_id: Option<String>,
+        kind: MemoryKind,
+        content: String,
+        source_ref: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        self.capture_scoped(
+            agent_did,
+            scope_kind,
+            scope_id,
             kind,
             content,
             MemoryProvenance::AgentConfirmed,

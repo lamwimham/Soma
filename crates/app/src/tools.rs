@@ -7,13 +7,17 @@ use std::sync::Arc;
 
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::{AgentDid, TaskId};
-use agent_core::memory::{MemoryItem, MemoryKind, MemoryMatch, MemoryQuery, MemoryStore};
+use agent_core::memory::{
+    MemoryItem, MemoryKind, MemoryMatch, MemoryQuery, MemoryScopeKind, MemoryStore,
+};
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
+use agent_core::trip::{TripId, TripStatus, TripStore, TripStoreError};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::agent::AgentLoopConfig;
 use crate::memory::MemoryService;
@@ -58,6 +62,12 @@ pub const SKILL_AMBIGUOUS: &str = "skill_ambiguous";
 pub const SKILL_CHANGED: &str = "skill_changed";
 pub const SKILL_TOO_LARGE: &str = "skill_too_large";
 pub const SKILL_INVALID: &str = "skill_invalid";
+/// 行程工具与 trip 作用域记忆引用的行程不存在或不属于当前 Agent。
+pub const TRIP_NOT_FOUND: &str = "trip_not_found";
+/// 行程子记录（行程项/预订/任务/旅客/事件）ID 在目标行程内不存在。
+pub const TRIP_RECORD_NOT_FOUND: &str = "trip_record_not_found";
+/// 已归档行程是只读的，拒绝子记录、事件与记忆写入。
+pub const TRIP_ARCHIVED: &str = "trip_archived";
 
 pub(crate) const MEMORY_QUERY_MAX_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;
@@ -91,30 +101,37 @@ pub enum ToolEffect {
     SideEffecting,
 }
 
+/// 记忆工具的作用域目标：默认全局；trip 作用域必须携带行程 UUID。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryScopeTarget {
+    pub kind: MemoryScopeKind,
+    pub id: Option<String>,
+}
+
 /// 工具可执行的输入；外部执行器沿用同一枚举，后续网关按变体准备动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     MemorySearch {
         query: String,
         limit: usize,
+        scope: Option<MemoryScopeTarget>,
     },
     MemoryPropose {
         kind: MemoryKind,
         content: String,
+        scope: MemoryScopeTarget,
     },
     MemoryWrite {
         kind: MemoryKind,
         content: String,
+        scope: MemoryScopeTarget,
     },
     LoadSkill {
         id: SkillId,
         scope: Option<SkillScope>,
     },
     /// 外部执行器校验后的调用；参数保持 JSON，由执行器按自己的 schema 解释。
-    External {
-        name: String,
-        arguments: Value,
-    },
+    External { name: String, arguments: Value },
 }
 
 /// 已知工具名的注册执行器。校验与执行分离，循环在两个阶段之间完成授权。
@@ -356,7 +373,7 @@ fn validate_schema(schema: &Value) -> Result<(), ToolRegistryError> {
 pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition {
     ModelToolDefinition {
         name: MEMORY_SEARCH.to_owned(),
-        description: "Search retained, agent-scoped memory. Read-only.".to_owned(),
+        description: "Search retained, agent-scoped memory. Read-only. Optionally restrict results to the global scope or a specific trip by passing scope_kind and scope_id.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -368,6 +385,8 @@ pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition
                     "minimum": 1,
                     "maximum": config.max_memory_results,
                 },
+                "scope_kind": {"type": "string", "enum": ["global", "trip"]},
+                "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Trip ID when scope_kind is trip."},
             },
         }),
     }
@@ -418,6 +437,8 @@ fn memory_entry_schema() -> Value {
                 "minLength": 1,
                 "maxLength": MAX_MEMORY_CONTENT_BYTES,
             },
+            "scope_kind": {"type": "string", "enum": ["global", "trip"]},
+            "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Trip ID when scope_kind is trip."},
         },
     })
 }
@@ -446,7 +467,7 @@ pub(crate) fn parse_arguments(
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
     match tool {
         BuiltinTool::MemorySearch => {
-            reject_unknown_keys(object, &["query", "limit"])?;
+            reject_unknown_keys(object, &["query", "limit", "scope_kind", "scope_id"])?;
             let query = object
                 .get("query")
                 .and_then(Value::as_str)
@@ -465,18 +486,28 @@ pub(crate) fn parse_arguments(
                     limit
                 }
             };
+            let scope = parse_optional_memory_scope(object)?;
             Ok(Invocation::MemorySearch {
                 query: query.to_owned(),
                 limit,
+                scope,
             })
         }
         BuiltinTool::MemoryPropose => {
-            let (kind, content) = parse_memory_entry_arguments(arguments)?;
-            Ok(Invocation::MemoryPropose { kind, content })
+            let (kind, content, scope) = parse_memory_entry_arguments(arguments)?;
+            Ok(Invocation::MemoryPropose {
+                kind,
+                content,
+                scope,
+            })
         }
         BuiltinTool::MemoryWrite => {
-            let (kind, content) = parse_memory_entry_arguments(arguments)?;
-            Ok(Invocation::MemoryWrite { kind, content })
+            let (kind, content, scope) = parse_memory_entry_arguments(arguments)?;
+            Ok(Invocation::MemoryWrite {
+                kind,
+                content,
+                scope,
+            })
         }
         BuiltinTool::LoadSkill => {
             reject_unknown_keys(object, &["id", "scope"])?;
@@ -502,9 +533,11 @@ pub(crate) fn parse_arguments(
     }
 }
 
-fn parse_memory_entry_arguments(arguments: &Value) -> Result<(MemoryKind, String), &'static str> {
+fn parse_memory_entry_arguments(
+    arguments: &Value,
+) -> Result<(MemoryKind, String, MemoryScopeTarget), &'static str> {
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
-    reject_unknown_keys(object, &["kind", "content"])?;
+    reject_unknown_keys(object, &["kind", "content", "scope_kind", "scope_id"])?;
     let content = object
         .get("content")
         .and_then(Value::as_str)
@@ -518,7 +551,51 @@ fn parse_memory_entry_arguments(arguments: &Value) -> Result<(MemoryKind, String
         Some(Value::String(value)) => MemoryKind::parse(value).ok_or(INVALID_ARGUMENTS)?,
         Some(_) => return Err(INVALID_ARGUMENTS),
     };
-    Ok((kind, content.to_owned()))
+    let scope = parse_optional_memory_scope(object)?.unwrap_or(MemoryScopeTarget {
+        kind: MemoryScopeKind::Global,
+        id: None,
+    });
+    Ok((kind, content.to_owned(), scope))
+}
+
+fn parse_optional_memory_scope(
+    object: &Map<String, Value>,
+) -> Result<Option<MemoryScopeTarget>, &'static str> {
+    let Some(kind_value) = object.get("scope_kind") else {
+        if object.contains_key("scope_id") {
+            return Err(INVALID_ARGUMENTS);
+        }
+        return Ok(None);
+    };
+    let kind = match kind_value.as_str().ok_or(INVALID_ARGUMENTS)? {
+        "global" => MemoryScopeKind::Global,
+        "trip" => MemoryScopeKind::Trip,
+        _ => return Err(INVALID_ARGUMENTS),
+    };
+    let id = match object.get("scope_id") {
+        None => None,
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if value.is_empty() || value.len() > 64 {
+                return Err(INVALID_ARGUMENTS);
+            }
+            Some(value.to_owned())
+        }
+        Some(_) => return Err(INVALID_ARGUMENTS),
+    };
+    match (kind, id) {
+        (MemoryScopeKind::Global, None) => Ok(Some(MemoryScopeTarget {
+            kind: MemoryScopeKind::Global,
+            id: None,
+        })),
+        (MemoryScopeKind::Trip, Some(id)) if Uuid::parse_str(&id).is_ok() => {
+            Ok(Some(MemoryScopeTarget {
+                kind: MemoryScopeKind::Trip,
+                id: Some(id),
+            }))
+        }
+        _ => Err(INVALID_ARGUMENTS),
+    }
 }
 
 fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<(), &'static str> {
@@ -532,6 +609,7 @@ fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<
 /// 处理器可用的只读依赖；不包含授权或凭证，授权在调用前由循环完成。
 pub struct ToolContext<'a> {
     pub memory: &'a dyn MemoryStore,
+    pub trips: Option<&'a dyn TripStore>,
     pub skills: &'a dyn SkillSource,
     pub agent_did: &'a AgentDid,
     pub scope: &'a ConversationScope,
@@ -546,11 +624,31 @@ pub(crate) async fn execute(
     skill: Option<&SkillMetadata>,
 ) -> ToolOutcome {
     match invocation {
-        Invocation::MemorySearch { query, limit } => {
-            let query = match MemoryQuery::new(query.clone(), *limit) {
+        Invocation::MemorySearch {
+            query,
+            limit,
+            scope,
+        } => {
+            if let Some(scope) = scope {
+                if scope.kind == MemoryScopeKind::Trip {
+                    if let Err(code) = validate_memory_trip(
+                        context,
+                        scope.id.as_deref().unwrap_or_default(),
+                        false,
+                    )
+                    .await
+                    {
+                        return error(code);
+                    }
+                }
+            }
+            let mut query = match MemoryQuery::new(query.clone(), *limit) {
                 Ok(query) => query.at(context.now),
                 Err(_) => return error(TOOL_FAILED),
             };
+            if let Some(scope) = scope {
+                query = query.with_scope(scope.kind, scope.id.clone());
+            }
             match context.memory.search(context.agent_did, &query).await {
                 Ok(matches) => ToolOutcome::Result {
                     value: memory_search_value(&matches),
@@ -558,10 +656,24 @@ pub(crate) async fn execute(
                 Err(_) => error(TOOL_FAILED),
             }
         }
-        Invocation::MemoryPropose { kind, content } => {
+        Invocation::MemoryPropose {
+            kind,
+            content,
+            scope,
+        } => {
+            if scope.kind == MemoryScopeKind::Trip {
+                if let Err(code) =
+                    validate_memory_trip(context, scope.id.as_deref().unwrap_or_default(), true)
+                        .await
+                {
+                    return error(code);
+                }
+            }
             match MemoryService::new(context.memory)
-                .propose(
+                .propose_scoped(
                     context.agent_did.clone(),
+                    scope.kind,
+                    scope.id.clone(),
                     *kind,
                     content.clone(),
                     Some("tool:memory_propose".to_owned()),
@@ -575,10 +687,24 @@ pub(crate) async fn execute(
                 Err(_) => error(TOOL_FAILED),
             }
         }
-        Invocation::MemoryWrite { kind, content } => {
+        Invocation::MemoryWrite {
+            kind,
+            content,
+            scope,
+        } => {
+            if scope.kind == MemoryScopeKind::Trip {
+                if let Err(code) =
+                    validate_memory_trip(context, scope.id.as_deref().unwrap_or_default(), true)
+                        .await
+                {
+                    return error(code);
+                }
+            }
             match MemoryService::new(context.memory)
-                .write(
+                .write_scoped(
                     context.agent_did.clone(),
+                    scope.kind,
+                    scope.id.clone(),
                     *kind,
                     content.clone(),
                     Some("tool:memory_write".to_owned()),
@@ -604,6 +730,28 @@ pub(crate) async fn execute(
                 Err(load_error) => error(skill_error_code(&load_error)),
             }
         }
+    }
+}
+
+async fn validate_memory_trip(
+    context: &ToolContext<'_>,
+    trip_id: &str,
+    require_mutable: bool,
+) -> Result<(), &'static str> {
+    let Some(trips) = context.trips else {
+        return Err(TOOL_FAILED);
+    };
+    let Ok(trip_uuid) = Uuid::parse_str(trip_id) else {
+        return Err(INVALID_ARGUMENTS);
+    };
+    match trips
+        .get_trip(context.agent_did, TripId::from(trip_uuid))
+        .await
+    {
+        Ok(trip) if require_mutable && trip.status == TripStatus::Archived => Err(TRIP_ARCHIVED),
+        Ok(_) => Ok(()),
+        Err(TripStoreError::NotFound) => Err(TRIP_NOT_FOUND),
+        Err(_) => Err(TOOL_FAILED),
     }
 }
 
@@ -666,6 +814,8 @@ pub(crate) fn memory_entry_value(item: &MemoryItem) -> Value {
         "content": item.content,
         "status": item.status,
         "provenance": item.provenance,
+        "scope_kind": item.scope_kind,
+        "scope_id": item.scope_id,
         "updated_at": item.updated_at,
     })
 }
@@ -700,6 +850,7 @@ mod tests {
             Ok(Invocation::MemorySearch {
                 query: "tea".to_owned(),
                 limit: config.max_memory_results,
+                scope: None,
             })
         );
         assert_eq!(
@@ -707,6 +858,7 @@ mod tests {
             Ok(Invocation::MemorySearch {
                 query: "tea".to_owned(),
                 limit: 2,
+                scope: None,
             })
         );
         for invalid in [
@@ -730,6 +882,89 @@ mod tests {
     }
 
     #[test]
+    fn memory_tools_accept_global_or_trip_scope_with_trip_uuid() {
+        let config = config();
+        let trip_id = "0190a5f0-0000-7000-8000-000000000001";
+        assert_eq!(
+            parse_arguments(
+                BuiltinTool::MemorySearch,
+                &json!({"query": "tea", "scope_kind": "trip", "scope_id": trip_id}),
+                &config
+            ),
+            Ok(Invocation::MemorySearch {
+                query: "tea".to_owned(),
+                limit: config.max_memory_results,
+                scope: Some(MemoryScopeTarget {
+                    kind: MemoryScopeKind::Trip,
+                    id: Some(trip_id.to_owned()),
+                }),
+            })
+        );
+        assert_eq!(
+            parse_arguments(
+                BuiltinTool::MemoryPropose,
+                &json!({
+                    "kind": "preference",
+                    "content": "Window seat",
+                    "scope_kind": "trip",
+                    "scope_id": trip_id
+                }),
+                &config
+            ),
+            Ok(Invocation::MemoryPropose {
+                kind: MemoryKind::Preference,
+                content: "Window seat".to_owned(),
+                scope: MemoryScopeTarget {
+                    kind: MemoryScopeKind::Trip,
+                    id: Some(trip_id.to_owned()),
+                },
+            })
+        );
+        assert_eq!(
+            parse_arguments(
+                BuiltinTool::MemoryWrite,
+                &json!({"content": "Prefers trains", "scope_kind": "global"}),
+                &config
+            ),
+            Ok(Invocation::MemoryWrite {
+                kind: MemoryKind::Fact,
+                content: "Prefers trains".to_owned(),
+                scope: MemoryScopeTarget {
+                    kind: MemoryScopeKind::Global,
+                    id: None,
+                },
+            })
+        );
+        for invalid in [
+            json!({"content": "x", "scope_kind": "trip"}),
+            json!({"content": "x", "scope_kind": "trip", "scope_id": "not-a-uuid"}),
+            json!({"content": "x", "scope_kind": "global", "scope_id": trip_id}),
+            json!({"content": "x", "scope_id": trip_id}),
+            json!({"content": "x", "scope_kind": "project", "scope_id": "p1"}),
+            json!({"content": "x", "scope_kind": "session", "scope_id": "s1"}),
+            json!({"content": "x", "scope_kind": "trip", "scope_id": 7}),
+        ] {
+            assert_eq!(
+                parse_arguments(BuiltinTool::MemoryPropose, &invalid, &config),
+                Err(INVALID_ARGUMENTS),
+                "{invalid}"
+            );
+        }
+        for invalid in [
+            json!({"query": "tea", "scope_kind": "trip"}),
+            json!({"query": "tea", "scope_kind": "trip", "scope_id": "bad"}),
+            json!({"query": "tea", "scope_id": trip_id}),
+            json!({"query": "tea", "scope_kind": "global", "scope_id": trip_id}),
+        ] {
+            assert_eq!(
+                parse_arguments(BuiltinTool::MemorySearch, &invalid, &config),
+                Err(INVALID_ARGUMENTS),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn validates_memory_write_and_propose_arguments() {
         let config = config();
         assert_eq!(
@@ -741,6 +976,10 @@ mod tests {
             Ok(Invocation::MemoryPropose {
                 kind: MemoryKind::Fact,
                 content: "Prefers trains".to_owned(),
+                scope: MemoryScopeTarget {
+                    kind: MemoryScopeKind::Global,
+                    id: None,
+                },
             })
         );
         assert_eq!(
@@ -752,6 +991,10 @@ mod tests {
             Ok(Invocation::MemoryWrite {
                 kind: MemoryKind::Preference,
                 content: "Prefers aisle seats".to_owned(),
+                scope: MemoryScopeTarget {
+                    kind: MemoryScopeKind::Global,
+                    id: None,
+                },
             })
         );
         for invalid in [

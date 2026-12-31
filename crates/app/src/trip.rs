@@ -41,7 +41,27 @@ impl<'a> TripService<'a> {
         title: impl Into<String>,
         now: DateTime<Utc>,
     ) -> Result<Trip, TripServiceError> {
-        let trip = Trip::new(agent_did, title, now)?;
+        self.create_trip_with_details(agent_did, title, None, None, None, None, now)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_trip_with_details(
+        &self,
+        agent_did: AgentDid,
+        title: impl Into<String>,
+        destination: Option<String>,
+        starts_at: Option<DateTime<Utc>>,
+        ends_at: Option<DateTime<Utc>>,
+        timezone: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Trip, TripServiceError> {
+        let mut trip = Trip::new(agent_did, title, now)?;
+        trip.destination = destination.map(|value| value.trim().to_owned());
+        trip.starts_at = starts_at;
+        trip.ends_at = ends_at;
+        trip.timezone = timezone.map(|value| value.trim().to_owned());
+        trip.validate()?;
         self.trips.create_trip(trip.clone()).await?;
         Ok(trip)
     }
