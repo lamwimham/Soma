@@ -84,8 +84,10 @@ cards surface sensitivity and redaction cues, while inspect views show both fiel
 IPC data controls are agent-scoped and user-initiated: `memory_export` returns active retained
 entries (optionally filtered by `global` or a scoped `scope_id`, at most 100), and `memory_forget`
 deletes matching entries or all entries for the active agent. The Memory pane provides an
-**Export** download and a two-click **Forget all** confirmation; candidate items show sensitivity
-labels. Export and forget never cross `agent_did` boundaries and never bypass local storage
+**Export** download and a two-click **Forget all/Forget scope** confirmation; a scope filter
+(All/Global/Project/Trip) applies to search, export, forget, and pending candidate display;
+candidate items show sensitivity labels and inspect shows sensitivity, redaction, last-used, and
+use-count metadata. Export and forget never cross `agent_did` boundaries and never bypass local storage
 ownership.
 
 ## Retrieval, usage feedback, and hybrid ranking

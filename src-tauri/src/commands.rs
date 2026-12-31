@@ -162,6 +162,14 @@ const UI_KEYS: &[&str] = &[
     "ui.memory.subtitle",
     "ui.memory.initial",
     "ui.memory_empty",
+    "ui.memory.scope_filter",
+    "ui.memory.scope.all",
+    "ui.memory.scope.global",
+    "ui.memory.scope.project",
+    "ui.memory.scope.trip",
+    "ui.memory.forget_scope",
+    "ui.memory.last_used",
+    "ui.memory.use_count",
     "ui.memory.sensitivity",
     "ui.memory.sensitivity.normal",
     "ui.memory.sensitivity.sensitive",
@@ -803,6 +811,8 @@ pub struct MemoryView {
     pub supersedes_id: Option<String>,
     pub sensitivity: String,
     pub redacted: bool,
+    pub last_used_at: Option<String>,
+    pub use_count: u64,
     pub updated_at: String,
 }
 
@@ -2266,12 +2276,18 @@ pub async fn memory_search(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
 ) -> Result<Vec<MemoryView>, UiError> {
     let limit = limit.unwrap_or(5).clamp(1, 100);
-    let query = MemoryQuery::new(query.trim().to_owned(), limit).map_err(|_| UiError {
+    let mut query = MemoryQuery::new(query.trim().to_owned(), limit).map_err(|_| UiError {
         code: "invalid_input".to_owned(),
         message: state.translator.translate("error.invalid_input", &[]),
     })?;
+    let (scope_kind, scope_id) = parse_memory_scope(&state, scope_kind, scope_id)?;
+    if let Some(scope_kind) = scope_kind {
+        query = query.with_scope(scope_kind, scope_id);
+    }
     let matches = state
         .host()
         .search_memory(query)
@@ -2942,6 +2958,8 @@ fn memory_view(item: MemoryItem) -> MemoryView {
         supersedes_id: item.supersedes_id.map(|id| Uuid::from(id).to_string()),
         sensitivity: item.sensitivity.as_str().to_owned(),
         redacted: item.redacted,
+        last_used_at: item.last_used_at.map(|value| value.to_rfc3339()),
+        use_count: item.use_count,
         updated_at: item.updated_at.to_rfc3339(),
     }
 }
