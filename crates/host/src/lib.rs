@@ -20,7 +20,7 @@ mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
 pub use terminal::{TerminalError, TerminalOpened, TerminalSnapshot, TerminalStatus};
-pub use trips::TripDossier;
+pub use trips::{trip_contract, trip_error_ipc, TripContract, TripDossier};
 pub use workspace::{WorkspaceEntry, WorkspaceError, WorkspaceFile};
 
 use std::collections::HashMap;
@@ -39,7 +39,9 @@ use agent_app::skill::{
     LoadedSkill, SkillCatalog, SkillDiscoveryError, SkillLoadError, SkillResolveError, SkillRoot,
     SkillSource,
 };
-use agent_app::trip::TripService;
+use agent_app::trip::{
+    TripOperation, TripOperationResult, TripService, TripServiceError, MAX_TRIP_QUERY_LIMIT,
+};
 use agent_app::{
     Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS, TIMEOUT,
     TOOL_FAILED, UNKNOWN_TOOL,
@@ -114,8 +116,8 @@ pub enum HostError {
     Loop(#[from] agent_app::agent::AgentLoopError),
     #[error(transparent)]
     Memory(#[from] MemoryServiceError),
-    #[error("trip operation failed: {0}")]
-    TripTool(&'static str),
+    #[error(transparent)]
+    Trip(#[from] TripServiceError),
     #[error(transparent)]
     SkillDiscovery(#[from] SkillDiscoveryError),
     #[error(transparent)]
@@ -2137,8 +2139,7 @@ impl DesktopHost {
         }
         let trips = TripService::new(&self.store, &self.store)
             .list_trips(&self.config.agent_did, MAX_TRIP_LIST_LIMIT)
-            .await
-            .map_err(|error| HostError::TripTool(trips::trip_service_error_code(error)))?;
+            .await?;
         for trip in trips {
             options.push(MemoryScopeOption {
                 scope_kind: Some(MemoryScopeKind::Trip),
@@ -2208,12 +2209,9 @@ impl DesktopHost {
     }
 
     pub async fn list_trips(&self, limit: usize) -> Result<Vec<Trip>, HostError> {
-        let limit = limit.clamp(1, MAX_TRIP_LIST_LIMIT);
+        let limit = limit.clamp(1, MAX_TRIP_QUERY_LIMIT);
         let service = TripService::new(&self.store, &self.store);
-        service
-            .list_trips(&self.config.agent_did, limit)
-            .await
-            .map_err(|error| HostError::TripTool(trips::trip_service_error_code(error)))
+        Ok(service.list_trips(&self.config.agent_did, limit).await?)
     }
 
     pub async fn trip_dossier(
@@ -2221,24 +2219,20 @@ impl DesktopHost {
         trip_id: TripId,
         limit: usize,
     ) -> Result<TripDossier, HostError> {
-        let limit = limit.clamp(1, MAX_TRIP_LIST_LIMIT);
-        trips::load_dossier(&self.store, &self.config.agent_did, trip_id, limit)
-            .await
-            .map_err(|error| HostError::TripTool(trips::trip_service_error_code(error)))
+        let limit = limit.clamp(1, MAX_TRIP_QUERY_LIMIT);
+        Ok(trips::load_dossier(&self.store, &self.config.agent_did, trip_id, limit).await?)
     }
 
-    /// 桌面 UI 的行程写入入口，与模型工具共享同一套白名单校验与 TripService 用例。
-    pub async fn apply_trip_update(
+    /// 桌面 IPC 的 typed 行程写入入口，与模型工具共享同一 `TripService::apply_operation` 用例。
+    pub async fn apply_trip_operation(
         &self,
-        arguments: serde_json::Value,
-    ) -> Result<serde_json::Value, HostError> {
+        operation: TripOperation,
+    ) -> Result<TripOperationResult, HostError> {
         let now = self.now()?;
-        match trips::run_update(&self.store, &self.config.agent_did, now, &arguments).await {
-            ToolOutcome::Result { value } => Ok(value),
-            ToolOutcome::Error { code } => {
-                Err(HostError::TripTool(trips::stable_error_code(&code)))
-            }
-        }
+        let service = TripService::new(&self.store, &self.store);
+        Ok(service
+            .apply_operation(self.config.agent_did.clone(), now, operation)
+            .await?)
     }
 
     fn now(&self) -> Result<DateTime<Utc>, HostError> {

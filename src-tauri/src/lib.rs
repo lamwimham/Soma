@@ -59,6 +59,7 @@ pub fn run() {
             commands::memory_dismiss,
             commands::memory_export,
             commands::memory_forget,
+            commands::trip_contract,
             commands::trips_list,
             commands::trip_dossier,
             commands::trip_update,

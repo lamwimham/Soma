@@ -85,6 +85,7 @@ const state = {
     trips: [],
     selectedTripId: null,
     tripDossier: null,
+    tripContract: null,
     tripSuggestions: [],
     tripLoading: false,
     tripEditingItineraryId: null,
@@ -3002,7 +3003,7 @@ const state = {
       showTripStatus('');
       showTripError('');
       renderTripSelect();
-      loadTrips();
+      loadTripContractAndTrips();
     } else if (section === 'memory') {
       renderMemoryList();
       renderMemoryCandidates();
@@ -3458,6 +3459,36 @@ const state = {
     return input;
   }
 
+  async function ensureTripContract() {
+    if (state.tripContract) return state.tripContract;
+    state.tripContract = await invoke('trip_contract');
+    return state.tripContract;
+  }
+
+  async function loadTripContractAndTrips() {
+    try {
+      await ensureTripContract();
+      await loadTrips();
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    }
+  }
+
+  function tripOperation(name) {
+    const operations = state.tripContract && Array.isArray(state.tripContract.operations)
+      ? state.tripContract.operations
+      : [];
+    if (!operations.includes(name)) {
+      throw new Error(text('error.invalid_input'));
+    }
+    return name;
+  }
+
+  function tripContractList(key) {
+    const values = state.tripContract && state.tripContract[key];
+    return Array.isArray(values) ? values : [];
+  }
+
   function tripSelectControl(options, value, labelPrefix) {
     const select = create('select');
     options.forEach((option) => {
@@ -3505,7 +3536,8 @@ const state = {
     if (state.tripLoading) return;
     state.tripLoading = true;
     try {
-      const trips = await invoke('trips_list', { limit: 50 });
+      const contract = await ensureTripContract();
+      const trips = await invoke('trips_list', { limit: contract.max_limit });
       state.trips = Array.isArray(trips) ? trips : [];
       if (!state.trips.some((trip) => trip.trip_id === state.selectedTripId)) {
         const preferred =
@@ -3529,8 +3561,9 @@ const state = {
   }
 
   async function loadTripDossier(tripId) {
+    const contract = await ensureTripContract();
     const [dossier, candidates] = await Promise.all([
-      invoke('trip_dossier', { tripId, limit: 50 }),
+      invoke('trip_dossier', { tripId, limit: contract.max_limit }),
       invoke('memory_candidates', { limit: 50 }).catch(() => []),
     ]);
     if (state.selectedTripId !== tripId) return;
@@ -3566,7 +3599,7 @@ const state = {
       showTripError(text('error.invalid_input'));
       return;
     }
-    const input = { operation: 'create_trip', title };
+    const input = { operation: tripOperation('create_trip'), title };
     const destination = $('tripCreateDestination').value.trim();
     if (destination) input.destination = destination;
     const timezone = $('tripCreateTimezone').value.trim();
@@ -3652,7 +3685,7 @@ const state = {
     const starts = tripDateInput(trip.starts_at);
     const ends = tripDateInput(trip.ends_at);
     const status = tripSelectControl(
-      ['planning', 'active', 'completed', 'archived'],
+      tripContractList('trip_statuses'),
       trip.status,
       'ui.trips.status',
     );
@@ -3678,7 +3711,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'update_trip',
+        operation: tripOperation('update_trip'),
         trip_id: trip.trip_id,
         title: trimmed,
         status: status.value,
@@ -3730,7 +3763,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'save_traveler',
+        operation: tripOperation('save_traveler'),
         trip_id: dossier.trip.trip_id,
         name: trimmed,
       };
@@ -3788,14 +3821,14 @@ const state = {
     const starts = tripDateInput(editing ? editing.starts_at : null);
     const ends = tripDateInput(editing ? editing.ends_at : null);
     const status = tripSelectControl(
-      ['planned', 'confirmed', 'cancelled'],
+      tripContractList('itinerary_statuses'),
       editing ? editing.status : 'planned',
       'ui.trips.item_status',
     );
     const position = tripTextInput(editing ? String(editing.position) : '0');
     position.type = 'number';
     position.min = '0';
-    position.max = '100000';
+    position.max = String(state.tripContract ? state.tripContract.max_position : 100000);
     const grid = create('div', 'trip-grid');
     grid.append(
       tripField('ui.trips.item_title', title),
@@ -3827,7 +3860,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'save_itinerary_item',
+        operation: tripOperation('save_itinerary_item'),
         trip_id: dossier.trip.trip_id,
         title: trimmed,
         status: status.value,
@@ -3890,7 +3923,7 @@ const state = {
     const form = create('form', 'trip-inline-form');
     form.autocomplete = 'off';
     const kind = tripSelectControl(
-      ['flight', 'lodging', 'train', 'car', 'activity', 'other'],
+      tripContractList('booking_kinds'),
       editing ? editing.kind : 'flight',
       'ui.trips.booking_kind',
     );
@@ -3902,7 +3935,7 @@ const state = {
     const starts = tripDateInput(editing ? editing.starts_at : null);
     const ends = tripDateInput(editing ? editing.ends_at : null);
     const status = tripSelectControl(
-      ['planned', 'confirmed', 'cancelled'],
+      tripContractList('booking_statuses'),
       editing ? editing.status : 'planned',
       'ui.trips.booking_status',
     );
@@ -3939,7 +3972,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'save_booking',
+        operation: tripOperation('save_booking'),
         trip_id: dossier.trip.trip_id,
         kind: kind.value,
         title: trimmed,
@@ -3985,7 +4018,7 @@ const state = {
         toggle.addEventListener('click', () => {
           submitTripUpdate(
             {
-              operation: 'save_task',
+              operation: tripOperation('save_task'),
               trip_id: dossier.trip.trip_id,
               record_id: task.task_id,
               status: task.status === 'done' ? 'open' : 'done',
@@ -4016,7 +4049,7 @@ const state = {
         showTripError(text('error.invalid_input'));
         return;
       }
-      const input = { operation: 'save_task', trip_id: dossier.trip.trip_id, title: trimmed };
+      const input = { operation: tripOperation('save_task'), trip_id: dossier.trip.trip_id, title: trimmed };
       const dueAt = tripDateIso(due);
       if (dueAt) input.due_at = dueAt;
       submitTripUpdate(input, 'ui.trips.saved');

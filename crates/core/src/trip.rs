@@ -13,6 +13,7 @@ pub const MAX_TRIP_SHORT_BYTES: usize = 200;
 pub const MAX_TRIP_NOTES_BYTES: usize = 2000;
 pub const MAX_TRIP_EVENT_PAYLOAD_BYTES: usize = 8192;
 pub const MAX_TRIP_EVENT_SUMMARY_BYTES: usize = 1000;
+pub const MAX_TRIP_POSITION: u32 = 100_000;
 
 macro_rules! trip_id {
     ($name:ident) => {
@@ -69,6 +70,13 @@ pub enum TripStatus {
 }
 
 impl TripStatus {
+    pub const ALL: [Self; 4] = [
+        Self::Planning,
+        Self::Active,
+        Self::Completed,
+        Self::Archived,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Planning => "planning",
@@ -98,6 +106,8 @@ pub enum TripItineraryItemStatus {
 }
 
 impl TripItineraryItemStatus {
+    pub const ALL: [Self; 3] = [Self::Planned, Self::Confirmed, Self::Cancelled];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Planned => "planned",
@@ -119,6 +129,15 @@ pub enum TripBookingKind {
 }
 
 impl TripBookingKind {
+    pub const ALL: [Self; 6] = [
+        Self::Flight,
+        Self::Lodging,
+        Self::Train,
+        Self::Car,
+        Self::Activity,
+        Self::Other,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Flight => "flight",
@@ -152,6 +171,8 @@ pub enum TripBookingStatus {
 }
 
 impl TripBookingStatus {
+    pub const ALL: [Self; 3] = [Self::Planned, Self::Confirmed, Self::Cancelled];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Planned => "planned",
@@ -170,6 +191,8 @@ pub enum TripTaskStatus {
 }
 
 impl TripTaskStatus {
+    pub const ALL: [Self; 3] = [Self::Open, Self::Done, Self::Cancelled];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",
@@ -192,6 +215,16 @@ pub enum TripEventKind {
 }
 
 impl TripEventKind {
+    pub const ALL: [Self; 7] = [
+        Self::TripCreated,
+        Self::TripUpdated,
+        Self::TravelerUpdated,
+        Self::ItineraryUpdated,
+        Self::BookingUpdated,
+        Self::TaskUpdated,
+        Self::Note,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::TripCreated => "trip_created",

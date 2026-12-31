@@ -102,6 +102,14 @@ authorization/audit path:
   fields to preserve existing values and use `record_id` to patch an existing child record;
   events accept a bounded `summary` (plus optional `record_id`) instead of arbitrary payloads.
 
+`TripOperation` is a typed, serde-tagged request shared by model tools, Tauri IPC, and
+`TripService::apply_operation`; optional fields default and child `record_id` aliases accept the
+existing wire shape. `trip_contract()` exposes one metadata source for operation names, enum
+values, default/max list limits, and maximum position; the model tool schema, Tauri
+`trip_contract` command, host clamps, and UI selectors consume it instead of per-layer literals.
+`HostError::Trip(TripServiceError)` carries the typed error, mapped once by `trip_error_ipc` to
+stable IPC codes and catalog keys.
+
 Arguments are validated before authorization using the shared core validation helpers for text
 bounds/control characters, time ranges, IANA-style time zones, ISO 4217-style currencies, and
 booking references; the parser owns JSON shape, RFC3339 timestamps, positions, and enum
@@ -144,14 +152,15 @@ unchanged and only includes `scope_kind = global` entries.
 
 Control Center includes a **Trips** section backed by three Tauri commands:
 
-- `trips_list` (`limit?`) lists the active agent's trips (most recently updated first).
-- `trip_dossier` (`tripId`, `limit?`) returns the trip plus bounded travelers, itinerary items,
-  bookings, tasks, and recent events.
-- `trip_update` (`input`) accepts the same typed `operation` objects and whitelist validation as the
-  model `trip_update` tool, calling `TripService::apply_operation` without policy bypass: invalid
-  input, unknown
-  trips/records, and archived trips map to stable `invalid_input`, `trip_not_found`,
-  `trip_record_not_found`, and `trip_archived` IPC errors.
+- `trip_contract` (no arguments) returns the shared operation/enum/limit metadata for UI controls.
+- `trips_list` (`limit?`, default 20, max 50) lists the active agent's trips (most recently updated first).
+- `trip_dossier` (`tripId`, `limit?`, default 20, max 50) returns the trip plus bounded travelers,
+  itinerary items, bookings, tasks, and recent events.
+- `trip_update` (`input: TripOperation`) deserializes the typed request, calls
+  `TripService::apply_operation` without policy bypass, and returns the typed result serialized as
+  its stable response object: invalid input, unknown trips/records, and archived trips map through
+  `trip_error_ipc` to `invalid_input`, `trip_not_found`, `trip_record_not_found`, and
+  `trip_archived` IPC errors.
 
 The Trips pane has a trip selector, a create-trip form, editable trip details (title,
 destination, dates, timezone, status), traveler add form, itinerary and booking add/edit forms,
