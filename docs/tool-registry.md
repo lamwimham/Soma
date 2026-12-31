@@ -167,7 +167,7 @@ See [script execution](script-execution.md).
 
 ## Runtime memory context
 
-When `AgentLoopConfig.memory_context_enabled` is true, `ContextManager` appends a tagged
+When `AgentLoopConfig.memory_profile_enabled` is true, `ContextManager` appends a tagged
 user-role `<runtime-context>` message containing the current UTC time and a bounded
 `<memory-profile>` summary of confirmed active global profile/preference/constraint/relationship/
 fact entries. When `AgentLoopConfig.trip_context_enabled` is true and a trip store is attached,
@@ -175,10 +175,10 @@ the same runtime message includes a bounded `<active-trip>` section for the dete
 selected ongoing/upcoming trip. The desktop host enables both flags; defaults stay off for
 deterministic headless callers. The blocks are untrusted reference data, never part of the system
 prompt, and exclude candidates, expired/superseded entries, non-global profile entries, and
-archived/far-future trips. Under the same `memory_context_enabled` flag the loop also registers
-the built-in `memory-context` hook, which appends query-relevant **global** `MemoryStore::search`
-hits as a separate `<hook-context source="memory">` user message (bounded, fail-open, placed
-after `<runtime-context>`). See [local memory contract](memory-contract.md),
+archived/far-future trips. When `AgentLoopConfig.memory_recall_enabled` is true, the loop registers the built-in
+`memory-context` hook independently from profile injection; it appends query-relevant **global**
+retrieval hits through `MemoryRetrievalService` as a separate `<hook-context source="memory">`
+user message (bounded, fail-open, placed after `<runtime-context>`). See [local memory contract](memory-contract.md),
 [trip dossier](trip-dossier.md), and [hook system](hook-system.md).
 
 ## Remaining #37 work

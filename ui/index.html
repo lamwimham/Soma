@@ -212,10 +212,22 @@
               </form>
               <form class="memory-form" id="memoryCaptureForm" autocomplete="off">
                 <input id="memoryCaptureInput" type="text" placeholder="Save a memory item" data-i18n-placeholder="ui.memory_capture_placeholder" aria-label="Save a memory item" data-i18n-aria-label="ui.memory_capture_placeholder">
+                <select id="memoryCaptureKind" aria-label="Kind" data-i18n-aria-label="ui.memory.kind">
+                  <option value="fact" data-i18n="ui.memory.kind.fact">Fact</option>
+                  <option value="preference" data-i18n="ui.memory.kind.preference">Preference</option>
+                  <option value="knowledge" data-i18n="ui.memory.kind.knowledge">Knowledge</option>
+                  <option value="profile" data-i18n="ui.memory.kind.profile">Profile</option>
+                  <option value="constraint" data-i18n="ui.memory.kind.constraint">Constraint</option>
+                  <option value="relationship" data-i18n="ui.memory.kind.relationship">Relationship</option>
+                  <option value="past_trip_insight" data-i18n="ui.memory.kind.past_trip_insight">Past trip insight</option>
+                  <option value="note" data-i18n="ui.memory.kind.note">Note</option>
+                </select>
                 <select id="memoryCaptureSensitivity" aria-label="Sensitivity" data-i18n-aria-label="ui.memory.sensitivity">
                   <option value="normal" data-i18n="ui.memory.sensitivity.normal">Normal</option>
                   <option value="sensitive" data-i18n="ui.memory.sensitivity.sensitive">Sensitive</option>
+                  <option value="secret_ref" data-i18n="ui.memory.sensitivity.secret_ref">Secret reference</option>
                 </select>
+                <input id="memoryCaptureSourceRef" type="text" placeholder="Opaque secret reference (required for secret refs)" data-i18n-placeholder="ui.memory.source_ref_placeholder" aria-label="Secret reference" data-i18n-aria-label="ui.memory.source_ref">
                 <button class="memory-submit" type="submit" data-i18n="action.save">Save</button>
               </form>
               <p class="memory-status" id="memoryStatus" role="status" hidden></p>

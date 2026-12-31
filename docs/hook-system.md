@@ -188,15 +188,17 @@ Phase 1 ships one real consumer of `ContextAssemble`:
 
 - **`MemoryContextHook`** (`crates/app/src/memory_hook.rs`, name `memory-context`, source
   `Builtin`). Registered by `AgentLoop::with_dispatch` and merged by `with_hooks` only when
-  `AgentLoopConfig::memory_context_enabled` is true, so default construction stays identity. It
+  `AgentLoopConfig::memory_recall_enabled` is true, so default construction stays identity. It
   takes the query from the latest non-background user message in the draft (trimmed and bounded
-  to the same 512-byte query bound `memory_search` uses), calls `MemoryStore::search` for the
-  current `agent_did` with `limit = AgentLoopConfig::max_memory_results`, and appends at most
+  to the same 512-byte query bound `memory_search` uses), calls `MemoryRetrievalService` for the
+  current `agent_did` with `limit = AgentLoopConfig::max_memory_results` (including the optional
+  configured embedder), and appends at most
   that many hits through `insert_untrusted_context` with `source = "memory"`: one
   `- [kind] content` line per hit, whitespace-normalised content bounded to 400 bytes per item
   and 2048 bytes for the block. No hits or an empty query leave the plan unchanged (`Ok` with
   zero effect); a store error fails open with `hook_failed` and the original plan.
-- It coexists with `ContextManager::with_memory_context` under the same flag:
+- It coexists with `ContextManager::with_memory_context` (independently enabled by
+  `AgentLoopConfig::memory_profile_enabled`):
   `<runtime-context>` carries the static confirmed profile and current time, while
   `<hook-context source="memory">` carries query-relevant search hits. Both are tagged untrusted
   user background placed after the system message and before conversation messages; neither

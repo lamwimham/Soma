@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
-use agent_app::memory::MemoryServiceError;
+use agent_app::memory::{MemoryDraft, MemoryServiceError};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_core::conversation::{
     assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage, ConversationScope,
@@ -169,6 +169,17 @@ const UI_KEYS: &[&str] = &[
     "ui.memory.scope.global",
     "ui.memory.scope.project",
     "ui.memory.scope.trip",
+    "ui.memory.kind",
+    "ui.memory.kind.fact",
+    "ui.memory.kind.preference",
+    "ui.memory.kind.knowledge",
+    "ui.memory.kind.profile",
+    "ui.memory.kind.constraint",
+    "ui.memory.kind.relationship",
+    "ui.memory.kind.past_trip_insight",
+    "ui.memory.kind.note",
+    "ui.memory.source_ref",
+    "ui.memory.source_ref_placeholder",
     "ui.memory.forget_scope",
     "ui.memory.last_used",
     "ui.memory.use_count",
@@ -817,6 +828,13 @@ pub struct MemoryView {
     pub last_used_at: Option<String>,
     pub use_count: u64,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MemoryScopeOptionView {
+    pub scope_kind: Option<String>,
+    pub scope_id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2353,25 +2371,66 @@ pub async fn memory_search(
 }
 
 #[tauri::command]
+pub async fn memory_scope_options(
+    state: State<'_, AppState>,
+) -> Result<Vec<MemoryScopeOptionView>, UiError> {
+    let options = state
+        .host()
+        .memory_scope_options()
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(options
+        .into_iter()
+        .map(|option| MemoryScopeOptionView {
+            scope_kind: option.scope_kind.map(|kind| kind.as_str().to_owned()),
+            scope_id: option.scope_id,
+            name: option.name,
+        })
+        .collect())
+}
+
+#[tauri::command]
 pub async fn memory_capture(
     state: State<'_, AppState>,
     content: String,
+    kind: Option<String>,
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
     sensitivity: Option<String>,
+    source_ref: Option<String>,
 ) -> Result<MemoryView, UiError> {
-    let sensitivity = match sensitivity.as_deref() {
-        None | Some("normal") => MemorySensitivity::Normal,
-        Some("sensitive") => MemorySensitivity::Sensitive,
-        Some(_) => return Err(invalid_input(&state)),
+    let kind = match kind.as_deref() {
+        None => MemoryKind::Fact,
+        Some(value) => MemoryKind::parse(value.trim()).ok_or_else(|| invalid_input(&state))?,
     };
+    let sensitivity = match sensitivity.as_deref() {
+        None => MemorySensitivity::Normal,
+        Some(value) => {
+            MemorySensitivity::parse(value.trim()).ok_or_else(|| invalid_input(&state))?
+        }
+    };
+    let (scope_kind, scope_id) = parse_memory_scope(&state, scope_kind, scope_id)?;
+    let scope_kind = scope_kind.unwrap_or(MemoryScopeKind::Global);
+    let source_ref = source_ref
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let now = state
+        .host()
+        .current_time()
+        .map_err(|error| ui_error(&state, &error))?;
+    let draft = MemoryDraft::new(
+        state.host().agent_did().clone(),
+        kind,
+        content.trim().to_owned(),
+        MemoryProvenance::UserAuthored,
+        now,
+    )
+    .with_scope(scope_kind, scope_id)
+    .with_sensitivity(sensitivity)
+    .with_source_ref(source_ref);
     let item = state
         .host()
-        .capture_memory_with_sensitivity(
-            MemoryKind::Fact,
-            content.trim().to_owned(),
-            sensitivity,
-            MemoryProvenance::UserAuthored,
-            Some("desktop".to_owned()),
-        )
+        .capture_memory(draft)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(memory_view(item))
@@ -2802,7 +2861,9 @@ fn parse_memory_scope(
         (None, None) => Ok((None, None)),
         (None, Some(_)) => Err(invalid_input(state)),
         (Some(kind), scope_id) => {
-            let kind = MemoryScopeKind::parse(kind.trim()).ok_or_else(|| invalid_input(state))?;
+            let kind = MemoryScopeKind::parse(kind.trim())
+                .filter(|kind| kind.is_addressable())
+                .ok_or_else(|| invalid_input(state))?;
             let scope_id = scope_id
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty());
@@ -3462,6 +3523,9 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             "memory_invalid_transition",
             "error.memory_invalid_transition",
         ),
+        HostError::Memory(MemoryServiceError::Item(_) | MemoryServiceError::Query(_)) => {
+            ("invalid_input", "error.invalid_input")
+        }
         HostError::TripTool(code) => match *code {
             "invalid_arguments" => ("invalid_input", "error.invalid_input"),
             "trip_not_found" => ("trip_not_found", "error.trip_not_found"),
@@ -3481,7 +3545,6 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
 mod tests {
     use super::*;
     use agent_app::catalog::{CatalogError, Translator};
-    use agent_app::memory::MemoryServiceError;
 
     fn result(value: serde_json::Value) -> ToolOutcome {
         ToolOutcome::Result { value }

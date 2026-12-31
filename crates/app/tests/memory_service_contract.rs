@@ -1,5 +1,5 @@
-use agent_app::memory::MemoryService;
 use agent_app::memory::MemoryServiceError;
+use agent_app::memory::{MemoryDraft, MemoryRetrievalService, MemoryService};
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
     MemoryEmbedder, MemoryEmbeddingError, MemoryId, MemoryItem, MemoryKind, MemoryMatch,
@@ -208,12 +208,14 @@ async fn service_scopes_capture_search_inspect_and_delete_to_agent_did() {
     let other = did("did:web:other.example");
     let item = service
         .capture(
-            owner.clone(),
-            MemoryKind::Fact,
-            "Lives in Shanghai".to_owned(),
-            MemoryProvenance::UserAuthored,
-            Some("conversation:1".to_owned()),
-            Utc::now(),
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Fact,
+                "Lives in Shanghai".to_owned(),
+                MemoryProvenance::UserAuthored,
+                Utc::now(),
+            )
+            .with_source_ref(Some("conversation:1".to_owned())),
         )
         .await
         .unwrap();
@@ -246,11 +248,14 @@ async fn proposes_confirms_supersedes_and_dismisses_with_agent_scope() {
 
     let candidate = service
         .propose(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers window seats".to_owned(),
-            Some("conversation:1".to_owned()),
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers window seats".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now,
+            )
+            .with_source_ref(Some("conversation:1".to_owned())),
         )
         .await
         .unwrap();
@@ -281,11 +286,14 @@ async fn proposes_confirms_supersedes_and_dismisses_with_agent_scope() {
 
     let mut replacement = service
         .propose(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers aisle seats".to_owned(),
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers aisle seats".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -306,11 +314,14 @@ async fn proposes_confirms_supersedes_and_dismisses_with_agent_scope() {
 
     let dismissed = service
         .propose(
-            owner.clone(),
-            MemoryKind::Note,
-            "Temporary thought".to_owned(),
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Note,
+                "Temporary thought".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -344,41 +355,46 @@ async fn scoped_capture_and_list_require_matching_scope_and_return_only_matching
     let other = did("did:web:other.example");
     let now = Utc::now();
     let trip_memory = service
-        .capture_scoped(
-            owner.clone(),
-            MemoryScopeKind::Trip,
-            Some("trip-1".to_owned()),
-            MemoryKind::Constraint,
-            "Needs vegetarian meals".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+        .capture(
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Constraint,
+                "Needs vegetarian meals".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_scope(MemoryScopeKind::Trip, Some("trip-1".to_owned()))
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let proposed = service
-        .propose_scoped(
-            owner.clone(),
-            MemoryScopeKind::Trip,
-            Some("trip-1".to_owned()),
-            MemoryKind::Note,
-            "Trip candidate".to_owned(),
-            None,
-            now,
+        .propose(
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Note,
+                "Trip candidate".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now,
+            )
+            .with_scope(MemoryScopeKind::Trip, Some("trip-1".to_owned()))
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     assert_eq!(proposed.status, MemoryStatus::Candidate);
     assert_eq!(proposed.scope_kind, MemoryScopeKind::Trip);
     let written = service
-        .write_scoped(
-            owner.clone(),
-            MemoryScopeKind::Trip,
-            Some("trip-1".to_owned()),
-            MemoryKind::Note,
-            "Trip active note".to_owned(),
-            None,
-            now,
+        .write(
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Note,
+                "Trip active note".to_owned(),
+                MemoryProvenance::AgentConfirmed,
+                now,
+            )
+            .with_scope(MemoryScopeKind::Trip, Some("trip-1".to_owned()))
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -388,12 +404,14 @@ async fn scoped_capture_and_list_require_matching_scope_and_return_only_matching
     store.delete(&owner, proposed.memory_id).await.unwrap();
     let global = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers tea".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -450,15 +468,16 @@ async fn scoped_capture_and_list_require_matching_scope_and_return_only_matching
     ));
     assert!(matches!(
         service
-            .capture_scoped(
-                owner.clone(),
-                MemoryScopeKind::Global,
-                Some("trip-1".to_owned()),
-                MemoryKind::Note,
-                "Invalid scope".to_owned(),
-                MemoryProvenance::UserAuthored,
-                None,
-                now,
+            .capture(
+                MemoryDraft::new(
+                    owner.clone(),
+                    MemoryKind::Note,
+                    "Invalid scope".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    now
+                )
+                .with_scope(MemoryScopeKind::Global, Some("trip-1".to_owned()))
+                .with_source_ref(None)
             )
             .await,
         Err(MemoryServiceError::Item(
@@ -475,16 +494,17 @@ async fn redacts_secrets_and_exports_or_forgets_memory_by_scope() {
     let other = did("did:web:other.example");
     let now = Utc::now();
     let sensitive = service
-        .capture_scoped_with_sensitivity(
-            owner.clone(),
-            MemoryScopeKind::Trip,
-            Some("trip-1".to_owned()),
-            MemoryKind::Note,
-            "api_key=sk-123456 password=hunter2 keep green tea".to_owned(),
-            MemorySensitivity::Sensitive,
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+        .capture(
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Note,
+                "api_key=sk-123456 password=hunter2 keep green tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_scope(MemoryScopeKind::Trip, Some("trip-1".to_owned()))
+            .with_sensitivity(MemorySensitivity::Sensitive)
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -496,23 +516,27 @@ async fn redacts_secrets_and_exports_or_forgets_memory_by_scope() {
 
     let global = service
         .capture(
-            owner.clone(),
-            MemoryKind::Fact,
-            "Global note".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Fact,
+                "Global note".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let other_item = service
         .capture(
-            other.clone(),
-            MemoryKind::Fact,
-            "Other agent note".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                other.clone(),
+                MemoryKind::Fact,
+                "Other agent note".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -556,16 +580,17 @@ async fn redacts_secrets_and_exports_or_forgets_memory_by_scope() {
     // secret_ref 只允许携带显式 source_ref 的不透明引用。
     assert!(matches!(
         service
-            .capture_scoped_with_sensitivity(
-                owner.clone(),
-                MemoryScopeKind::Global,
-                None,
-                MemoryKind::Note,
-                "Vault pointer".to_owned(),
-                MemorySensitivity::SecretRef,
-                MemoryProvenance::Imported,
-                None,
-                now,
+            .capture(
+                MemoryDraft::new(
+                    owner.clone(),
+                    MemoryKind::Note,
+                    "Vault pointer".to_owned(),
+                    MemoryProvenance::Imported,
+                    now
+                )
+                .with_scope(MemoryScopeKind::Global, None)
+                .with_sensitivity(MemorySensitivity::SecretRef)
+                .with_source_ref(None)
             )
             .await,
         Err(MemoryServiceError::Item(
@@ -573,16 +598,17 @@ async fn redacts_secrets_and_exports_or_forgets_memory_by_scope() {
         ))
     ));
     let secret_ref = service
-        .capture_scoped_with_sensitivity(
-            owner.clone(),
-            MemoryScopeKind::Global,
-            None,
-            MemoryKind::Note,
-            "Vault pointer".to_owned(),
-            MemorySensitivity::SecretRef,
-            MemoryProvenance::Imported,
-            Some("vault:travel/passport".to_owned()),
-            now,
+        .capture(
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Note,
+                "Vault pointer".to_owned(),
+                MemoryProvenance::Imported,
+                now,
+            )
+            .with_scope(MemoryScopeKind::Global, None)
+            .with_sensitivity(MemorySensitivity::SecretRef)
+            .with_source_ref(Some("vault:travel/passport".to_owned())),
         )
         .await
         .unwrap();
@@ -655,44 +681,53 @@ async fn hybrid_retrieval_falls_back_and_memory_get_records_usage_without_rewrit
     let now = Utc::now();
     let flight = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers flights with aisle seats".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers flights with aisle seats".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let tea = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers green tea".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers green tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let candidate = service
         .propose(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers flights maybe".to_owned(),
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers flights maybe".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let mut expired = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers flights last year".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers flights last year".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -700,18 +735,20 @@ async fn hybrid_retrieval_falls_back_and_memory_get_records_usage_without_rewrit
     store.upsert(expired).await.unwrap();
 
     let query = MemoryQuery::new("plane".to_owned(), 5).unwrap().at(now);
-    assert!(service
-        .search_with_embedder(&owner, query.clone(), None)
+    assert!(MemoryRetrievalService::with_embedder(store.as_ref(), None)
+        .search(&owner, query.clone())
         .await
         .unwrap()
         .is_empty());
-    assert!(service
-        .search_with_embedder(&owner, query.clone(), Some(&BrokenEmbedder))
-        .await
-        .unwrap()
-        .is_empty());
-    let hybrid = service
-        .search_with_embedder(&owner, query.clone(), Some(&MockEmbedder))
+    assert!(
+        MemoryRetrievalService::with_embedder(store.as_ref(), Some(&BrokenEmbedder))
+            .search(&owner, query.clone())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let hybrid = MemoryRetrievalService::with_embedder(store.as_ref(), Some(&MockEmbedder))
+        .search(&owner, query.clone())
         .await
         .unwrap();
     assert_eq!(hybrid[0].item.memory_id, flight.memory_id);
@@ -849,12 +886,14 @@ async fn extracts_bounded_idempotent_candidates_and_proposes_supersession() {
     let service = MemoryService::new(other_store.as_ref());
     let existing = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers window seats on flights".to_owned(),
-            MemoryProvenance::UserAuthored,
-            Some("user:1".to_owned()),
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers window seats on flights".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(Some("user:1".to_owned())),
         )
         .await
         .unwrap();
@@ -920,12 +959,14 @@ async fn consolidation_archives_expired_duplicates_and_decays_stale_confidence_i
     let now = Utc::now();
     let mut kept = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers tea".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -934,23 +975,27 @@ async fn consolidation_archives_expired_duplicates_and_decays_stale_confidence_i
     store.upsert(kept.clone()).await.unwrap();
     let duplicate = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers tea!".to_owned(),
-            MemoryProvenance::AgentConfirmed,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers tea!".to_owned(),
+                MemoryProvenance::AgentConfirmed,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let mut expired = service
         .capture(
-            owner.clone(),
-            MemoryKind::Constraint,
-            "Old visa rule".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Constraint,
+                "Old visa rule".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -958,12 +1003,14 @@ async fn consolidation_archives_expired_duplicates_and_decays_stale_confidence_i
     store.upsert(expired.clone()).await.unwrap();
     let mut stale = service
         .capture(
-            owner.clone(),
-            MemoryKind::Fact,
-            "Stale fact".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now,
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Fact,
+                "Stale fact".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now,
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();

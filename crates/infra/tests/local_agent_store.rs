@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use agent_app::memory::MemoryService;
+use agent_app::memory::{MemoryDraft, MemoryService};
 use agent_core::conversation::{
     assistant_blocks, Admission, AssistantBlock, ConversationScope, ConversationStore,
     ConversationStoreError as StoreError, Execution, ExecutionState, ExecutionStop, MessageBody,
@@ -324,12 +324,14 @@ async fn confirmed_memory_reopens_searches_in_stable_order_and_deletes_in_scope(
     let memory = MemoryService::new(&store);
     let retained = memory
         .capture(
-            scope.agent_did.clone(),
-            MemoryKind::Preference,
-            "Green TEA 绿茶 %_".into(),
-            MemoryProvenance::AgentConfirmed,
-            Some(format!("message:{}", source.input_message_id)),
-            now(),
+            MemoryDraft::new(
+                scope.agent_did.clone(),
+                MemoryKind::Preference,
+                "Green TEA 绿茶 %_".into(),
+                MemoryProvenance::AgentConfirmed,
+                now(),
+            )
+            .with_source_ref(Some(format!("message:{}", source.input_message_id))),
         )
         .await
         .unwrap();
@@ -701,11 +703,14 @@ async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_
     let memory = MemoryService::new(&store);
     let candidate = memory
         .propose(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Prefers aisle seats near the window".to_owned(),
-            Some("conversation:1".to_owned()),
-            now(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers aisle seats near the window".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now(),
+            )
+            .with_source_ref(Some("conversation:1".to_owned())),
         )
         .await
         .unwrap();
@@ -760,12 +765,14 @@ async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_
 
     let mut expiring = memory
         .capture(
-            agent.clone(),
-            MemoryKind::Constraint,
-            "Trip flight departs Friday".into(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Constraint,
+                "Trip flight departs Friday".into(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -789,11 +796,14 @@ async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_
 
     let mut replacement = memory
         .propose(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Prefers exit row seats".into(),
-            None,
-            now(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers exit row seats".into(),
+                MemoryProvenance::AgentInferred,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();

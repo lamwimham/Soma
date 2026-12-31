@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use agent_app::memory::MemoryService;
+use agent_app::memory::{MemoryDraft, MemoryService};
 use agent_app::trip::{TripOperation, TripOperationResult, TripService, TripServiceError};
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
@@ -338,12 +338,14 @@ async fn trip_memory_survives_archive_is_deleted_with_trip_and_stays_agent_scope
         .unwrap();
     let global = memory
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers tea".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -428,15 +430,19 @@ async fn trip_memory_survives_archive_is_deleted_with_trip_and_stays_agent_scope
     same_id_other_agent.agent_did = other.clone();
     store.create_trip(same_id_other_agent).await.unwrap();
     let other_memory = memory
-        .capture_scoped(
-            other.clone(),
-            MemoryScopeKind::Trip,
-            Some(Uuid::from(trip.trip_id).to_string()),
-            MemoryKind::Note,
-            "Other agent trip note".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+        .capture(
+            MemoryDraft::new(
+                other.clone(),
+                MemoryKind::Note,
+                "Other agent trip note".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_scope(
+                MemoryScopeKind::Trip,
+                Some(Uuid::from(trip.trip_id).to_string()),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -537,12 +543,14 @@ async fn schema_v10_migrates_v9_and_preserves_existing_memory_and_trips_tables()
         let memory = MemoryService::new(&store);
         let item = memory
             .capture(
-                agent.clone(),
-                MemoryKind::Preference,
-                "Green tea".to_owned(),
-                MemoryProvenance::UserAuthored,
-                None,
-                now(),
+                MemoryDraft::new(
+                    agent.clone(),
+                    MemoryKind::Preference,
+                    "Green tea".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    now(),
+                )
+                .with_source_ref(None),
             )
             .await
             .unwrap();
@@ -602,12 +610,14 @@ async fn scoped_memory_search_filters_global_and_trip_scopes_without_cross_agent
         .unwrap();
     let global = memory
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Window seat globally".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Window seat globally".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();

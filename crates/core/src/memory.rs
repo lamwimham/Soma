@@ -100,7 +100,21 @@ pub enum MemoryScopeKind {
     Session,
 }
 
+/// 工具、IPC 与 UI 暴露的作用域；Session 保留为内部/local-only 域，不通过公共入口寻址。
+pub const ADDRESSABLE_MEMORY_SCOPES: [MemoryScopeKind; 3] = [
+    MemoryScopeKind::Global,
+    MemoryScopeKind::Project,
+    MemoryScopeKind::Trip,
+];
+
 impl MemoryScopeKind {
+    pub fn is_addressable(self) -> bool {
+        matches!(
+            self,
+            MemoryScopeKind::Global | MemoryScopeKind::Project | MemoryScopeKind::Trip
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Global => "global",
