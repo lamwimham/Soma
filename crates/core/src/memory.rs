@@ -575,3 +575,360 @@ pub trait MemoryStore: Send + Sync {
         scope_id: Option<&str>,
     ) -> Result<usize, MemoryStoreError>;
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySyncError {
+    #[error("sync device is revoked")]
+    DeviceRevoked,
+    #[error("sync transport is unavailable")]
+    TransportUnavailable,
+    #[error("sync payload is invalid")]
+    InvalidPayload,
+    #[error("sync storage is unavailable")]
+    StorageUnavailable,
+}
+
+/// 选择性同步规则：只同步用户/确认的记忆，排除敏感引用和会话私有作用域。
+pub fn memory_sync_eligible(item: &MemoryItem) -> bool {
+    matches!(
+        item.provenance,
+        MemoryProvenance::UserAuthored | MemoryProvenance::AgentConfirmed
+    ) && matches!(
+        item.scope_kind,
+        MemoryScopeKind::Global | MemoryScopeKind::Project | MemoryScopeKind::Trip
+    ) && item.sensitivity != MemorySensitivity::SecretRef
+        && matches!(
+            item.status,
+            MemoryStatus::Active | MemoryStatus::Archived | MemoryStatus::Superseded
+        )
+}
+
+/// 同步文档：正常条目携带完整 item；删除以不含正文的 tombstone 收敛。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemorySyncDocument {
+    pub memory_id: MemoryId,
+    pub agent_did: AgentDid,
+    pub revision: u64,
+    pub origin_device_id: String,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub item: Option<MemoryItem>,
+}
+
+impl MemorySyncDocument {
+    pub fn from_item(mut item: MemoryItem, device_id: &str) -> Self {
+        item.origin_device_id = Some(device_id.to_owned());
+        Self {
+            memory_id: item.memory_id,
+            agent_did: item.agent_did.clone(),
+            revision: item.revision,
+            origin_device_id: device_id.to_owned(),
+            updated_at: item.updated_at,
+            deleted_at: None,
+            item: Some(item),
+        }
+    }
+
+    pub fn tombstone(
+        agent_did: AgentDid,
+        memory_id: MemoryId,
+        revision: u64,
+        device_id: &str,
+        deleted_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            memory_id,
+            agent_did,
+            revision,
+            origin_device_id: device_id.to_owned(),
+            updated_at: deleted_at,
+            deleted_at: Some(deleted_at),
+            item: None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), MemoryItemError> {
+        if self.origin_device_id.trim().is_empty() {
+            return Err(MemoryItemError::EmptyOriginDevice);
+        }
+        match (&self.deleted_at, &self.item) {
+            (Some(_), None) => Ok(()),
+            (None, Some(item)) => {
+                if item.memory_id != self.memory_id
+                    || item.agent_did != self.agent_did
+                    || item.revision != self.revision
+                    || item.updated_at != self.updated_at
+                {
+                    return Err(MemoryItemError::InvalidScope);
+                }
+                item.validate()
+            }
+            _ => Err(MemoryItemError::InvalidScope),
+        }
+    }
+
+    /// 全序 LWW：时间戳优先，删除在同时间戳优先，再以 revision/设备/ID 打破平局。
+    pub fn wins_over(&self, other: &Self) -> bool {
+        self.order_key() > other.order_key()
+    }
+
+    fn order_key(&self) -> (DateTime<Utc>, bool, u64, &str, Uuid) {
+        (
+            self.updated_at,
+            self.deleted_at.is_some(),
+            self.revision,
+            self.origin_device_id.as_str(),
+            self.memory_id.into(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySyncEnvelope {
+    pub envelope_id: Uuid,
+    pub agent_did: AgentDid,
+    pub origin_device_id: String,
+    pub ciphertext: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemorySyncBatch {
+    pub cursor: u64,
+    pub envelopes: Vec<MemorySyncEnvelope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemorySyncState {
+    pub last_change_seq: i64,
+    pub last_pull_cursor: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MemorySyncChange {
+    pub seq: i64,
+    pub memory_id: MemoryId,
+    pub revision: u64,
+    pub origin_device_id: Option<String>,
+    pub changed_at: DateTime<Utc>,
+    pub deleted: bool,
+    pub item: Option<MemoryItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemorySyncOutboxEntry {
+    pub envelope_id: Uuid,
+    pub document_id: String,
+    pub ciphertext: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemorySyncReport {
+    pub enqueued: usize,
+    pub pushed: usize,
+    pub pulled: usize,
+    pub applied: usize,
+    pub skipped: usize,
+}
+
+/// E2EE 与设备密钥由 M4 (#50) 提供；此处仅依赖信封级加解密端口。
+pub trait MemorySyncCipher: Send + Sync {
+    fn encrypt(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, MemorySyncError>;
+    fn decrypt(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, MemorySyncError>;
+}
+
+/// 中继只接收和返回密文信封；设备撤销由中继/授权层拒绝。
+#[async_trait]
+pub trait MemorySyncTransport: Send + Sync {
+    async fn push(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        envelopes: &[MemorySyncEnvelope],
+    ) -> Result<(), MemorySyncError>;
+    async fn pull(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        after_cursor: u64,
+    ) -> Result<MemorySyncBatch, MemorySyncError>;
+}
+
+#[async_trait]
+pub trait MemorySyncStore: Send + Sync {
+    async fn sync_state(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+    ) -> Result<MemorySyncState, MemoryStoreError>;
+    async fn pending_sync_changes(
+        &self,
+        agent_did: &AgentDid,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<MemorySyncChange>, MemoryStoreError>;
+    async fn enqueue_sync_outbox(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        entries: Vec<MemorySyncOutboxEntry>,
+        next_change_seq: i64,
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError>;
+    async fn pending_sync_outbox(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        limit: usize,
+    ) -> Result<Vec<MemorySyncOutboxEntry>, MemoryStoreError>;
+    async fn ack_sync_outbox(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        envelope_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError>;
+    async fn current_sync_document(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+    ) -> Result<Option<MemorySyncDocument>, MemoryStoreError>;
+    async fn apply_remote_sync_document(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        document: MemorySyncDocument,
+        cursor: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError>;
+    async fn advance_sync_cursor(
+        &self,
+        agent_did: &AgentDid,
+        device_id: &str,
+        cursor: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+
+    fn did() -> AgentDid {
+        "did:example:agent".to_owned().try_into().unwrap()
+    }
+
+    fn item(now: DateTime<Utc>) -> MemoryItem {
+        MemoryItem::new(
+            did(),
+            MemoryKind::Preference,
+            "Window seat".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn sync_document_order_is_total_and_tombstones_win_ties() {
+        let now = DateTime::from_timestamp(1_768_435_200, 0).unwrap();
+        let item = item(now);
+        let update = MemorySyncDocument::from_item(item.clone(), "device-a");
+        let tombstone = MemorySyncDocument::tombstone(
+            item.agent_did.clone(),
+            item.memory_id,
+            0,
+            "device-a",
+            now,
+        );
+        assert!(tombstone.wins_over(&update));
+        assert!(!update.wins_over(&tombstone));
+
+        let later = MemorySyncDocument::from_item(
+            {
+                let mut next = item.clone();
+                next.updated_at = now + TimeDelta::seconds(1);
+                next
+            },
+            "device-a",
+        );
+        assert!(later.wins_over(&tombstone));
+
+        let higher_revision = MemorySyncDocument::tombstone(
+            item.agent_did.clone(),
+            item.memory_id,
+            1,
+            "device-a",
+            now,
+        );
+        assert!(higher_revision.wins_over(&tombstone));
+        let other_device = MemorySyncDocument::tombstone(
+            item.agent_did.clone(),
+            item.memory_id,
+            1,
+            "device-b",
+            now,
+        );
+        assert!(other_device.wins_over(&higher_revision));
+        assert!(!higher_revision.wins_over(&other_device));
+    }
+
+    #[test]
+    fn selective_sync_eligibility_excludes_candidates_sessions_and_secret_refs() {
+        let now = DateTime::from_timestamp(1_768_435_200, 0).unwrap();
+        let active = item(now);
+        assert!(memory_sync_eligible(&active));
+
+        let mut candidate = active.clone();
+        candidate.status = MemoryStatus::Candidate;
+        candidate.provenance = MemoryProvenance::AgentInferred;
+        assert!(!memory_sync_eligible(&candidate));
+
+        let mut session = active.clone();
+        session.scope_kind = MemoryScopeKind::Session;
+        session.scope_id = Some("conversation".to_owned());
+        assert!(!memory_sync_eligible(&session));
+
+        let mut secret = active.clone();
+        secret.sensitivity = MemorySensitivity::SecretRef;
+        assert!(!memory_sync_eligible(&secret));
+
+        let mut imported = active.clone();
+        imported.provenance = MemoryProvenance::Imported;
+        assert!(!memory_sync_eligible(&imported));
+
+        let mut archived = active;
+        archived.status = MemoryStatus::Archived;
+        archived.provenance = MemoryProvenance::AgentConfirmed;
+        assert!(memory_sync_eligible(&archived));
+    }
+
+    #[test]
+    fn sync_document_validation_rejects_mismatched_and_malformed_documents() {
+        let now = DateTime::from_timestamp(1_768_435_200, 0).unwrap();
+        let mut document = MemorySyncDocument::from_item(item(now), "device-a");
+        assert!(document.validate().is_ok());
+        document.revision = 9;
+        assert!(document.validate().is_err());
+        let mut both = document.clone();
+        both.deleted_at = Some(now);
+        assert!(both.validate().is_err());
+        let mut blank = document;
+        blank.item = None;
+        assert!(blank.validate().is_err());
+    }
+}
