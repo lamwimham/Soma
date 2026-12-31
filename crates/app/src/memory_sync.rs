@@ -53,6 +53,7 @@ impl<'a> MemorySyncService<'a> {
         now: DateTime<Utc>,
     ) -> Result<usize, MemorySyncError> {
         self.validate_device()?;
+        storage(self.store.enable_sync(agent_did, now).await)?;
         let state = storage(self.store.sync_state(agent_did, &self.device_id).await)?;
         let changes = storage(
             self.store
@@ -148,6 +149,7 @@ impl<'a> MemorySyncService<'a> {
         now: DateTime<Utc>,
     ) -> Result<MemorySyncReport, MemorySyncError> {
         self.validate_device()?;
+        storage(self.store.enable_sync(agent_did, now).await)?;
         let state = storage(self.store.sync_state(agent_did, &self.device_id).await)?;
         let batch = self
             .transport
@@ -202,18 +204,14 @@ impl<'a> MemorySyncService<'a> {
             }
             storage(
                 self.store
-                    .apply_remote_sync_document(
-                        agent_did,
-                        &self.device_id,
-                        document,
-                        batch.cursor,
-                        now,
-                    )
+                    .apply_remote_sync_document(agent_did, document, now)
                     .await,
             )?;
             report.applied += 1;
         }
-        if report.applied == 0 && batch.cursor > state.last_pull_cursor {
+        // 仅当整批信封成功处理（包含跳过重复文档）后才推进远端游标；
+        // 中途失败时保持旧游标，重试会幂等重放已应用文档并继续剩余信封。
+        if batch.cursor > state.last_pull_cursor {
             storage(
                 self.store
                     .advance_sync_cursor(agent_did, &self.device_id, batch.cursor, now)

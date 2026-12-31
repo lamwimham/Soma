@@ -24,8 +24,8 @@ optional `source_ref`, and UTC timestamps. Phase 1 adds:
 - **Supersession:** `supersedes_id` points to an older entry that becomes `superseded` when the
   replacement candidate is confirmed. Self-supersession is rejected.
 - **User control and sync readiness:** `pinned`, `origin_device_id`, and a monotonically
-  increasing `revision` are persisted. Schema v13 adds the outbox, change log, tombstone, and
-  conflict-resolution foundation described under [Multi-device sync](#multi-device-sync).
+  increasing `revision` are persisted. Schema v14 adds the gated outbox, change log, tombstone,
+  and conflict-resolution foundation described under [Multi-device sync](#multi-device-sync).
 
 Old JSON rows without the new fields deserialize with defaults (`global`, `active`, confidence
 `1.0`, no expiry, unpinned, revision `0`), so databases created before schema v9 remain readable
@@ -134,18 +134,23 @@ Memory is shared across devices under one `agent_did`; each device is a local SQ
 the relay only stores opaque ciphertext envelopes. The memory-side protocol lives in
 `agent_core::memory` ports and `agent_app::memory_sync::MemorySyncService`:
 
-- **Selective sync:** only `user_authored` and `agent_confirmed` entries in `global`, `project`,
-  or `trip` scope, status `active`/`archived`/`superseded`, and sensitivity `normal`/`sensitive`
-  are eligible. Candidates, session-scoped entries, `secret_ref` entries, imported/tool/inferred
-  provenance, and local `last_used_at`/`use_count` updates never enter the change log or outbox.
-  When an eligible entry leaves the sync set (for example sensitivity becomes `secret_ref`), a
-  tombstone change withdraws the remote copy while the local entry remains.
-- **Outbox and cursor:** SQLite schema v13 adds `memory_sync_changes`, a durable per-device
-  `memory_sync_outbox` keyed by `(agent_did, device_id)`, `memory_sync_state` cursors, and
-  `memory_sync_tombstones`. Triggers enqueue eligible local changes transactionally; the v13
-  migration backfills existing eligible entries idempotently. Pending outbox rows are only
-  marked acknowledged after transport push succeeds, so failed pushes retry on the next
-  bounded sync pass (`SYNC_BATCH_LIMIT` = 100).
+- **Selective sync:** only `user_authored` and `agent_confirmed` entries in `global` scope,
+  status `active`/`archived`/`superseded`, and sensitivity `normal`/`sensitive` are eligible.
+  Candidates, `project`/`trip`/`session`-scoped entries, `secret_ref` entries,
+  imported/tool/inferred provenance, and local `last_used_at`/`use_count` updates never enter
+  the change log or outbox. Project and trip containers do not have a sync model yet, so their
+  scoped memories stay local until containers sync. When an eligible entry leaves the sync set
+  (for example sensitivity becomes `secret_ref`), a tombstone change withdraws the remote copy
+  while the local entry remains.
+- **Gated outbox and activation:** SQLite schema v14 keeps the v13 `memory_sync_changes`,
+  `memory_sync_outbox`, `memory_sync_state`, and `memory_sync_tombstones` tables, adds
+  `memory_sync_enabled`, and derives `memory_items.sync_eligible` as a virtual generated column.
+  Triggers check that column and the per-agent enabled row, so ordinary writes do not accumulate
+  unreachable sync logs before the M4 runtime is wired. `MemorySyncStore::enable_sync` (called
+  by `MemorySyncService`) enables the agent once and backfills current eligible entries; the v14
+  migration drops the old ungated triggers and clears unreachable v13 logs/state. Pending outbox
+  rows are only marked acknowledged after transport push succeeds, so failed pushes retry on the
+  next bounded sync pass (`SYNC_BATCH_LIMIT` = 100).
 - **Conflict resolution:** each `MemorySyncDocument` carries `memory_id`, `agent_did`,
   `revision`, `origin_device_id`, `updated_at`, an optional `deleted_at`, and either the full
   item or no item for a tombstone. Replicas keep the deterministic total-order winner
@@ -157,9 +162,10 @@ the relay only stores opaque ciphertext envelopes. The memory-side protocol live
   ports. `MemorySyncEnvelope` carries only `agent_did`, `origin_device_id`, and ciphertext;
   `MemorySyncDocument.validate()` and service checks reject mismatched IDs, ineligible entries,
   and malformed payloads. `DeviceRevoked` fails closed for push/pull; a missing device key fails
-  before any item is stored or cursor advanced. Applied remote documents advance the local
-  change sequence and pull cursor in the same transaction so they never echo back into the
-  outbox.
+  before any item is stored or cursor advanced. Applying a remote document removes only the
+  local trigger rows created by that transaction (echo rows), never advancing the local
+  `last_change_seq` watermark; the pull cursor advances once only after the entire pulled batch
+  is processed, so partial failures retry from the previous cursor.
 - **Agent isolation:** change logs, outbox rows, cursors, tombstones, and conflict lookups are
   keyed by `agent_did`; cross-agent envelopes are skipped or rejected and cannot mutate another
   agent's replica.
@@ -207,8 +213,9 @@ scoped by `agent_did`; cross-agent search, inspect, confirmation, and deletion r
 
 Memory and conversation storage share the [local database lifecycle](architecture.md#local-conversation-and-execution-storage).
 Schema migrations are additive: v9 retains `memory_items` and backfills `memory_fts`, v12 adds
-`memory_embeddings`, and v13 adds the memory sync tables/triggers and backfills existing eligible
-entries; each migration runs atomically with schema version advancement.
+`memory_embeddings`, v13 adds the memory sync tables/triggers, and v14 adds the generated
+eligibility column, enabled switch, and gated triggers; each migration runs atomically with
+schema version advancement.
 
 ## Episodic recall
 
@@ -226,7 +233,8 @@ unchanged; recalled history is untrusted data.
 - **Phase 3:** embeddings/hybrid ranking, consolidation and deduplication, automatic candidate
   extraction from compaction summaries, and freshness/conflict workflows.
 - **Phase 4:** memory-side sync outbox, tombstones, selective sync, and deterministic conflict
-  resolution are delivered in schema v13 (#282); production device pairing, E2EE key exchange,
-  relay transport, and background scheduling depend on M4 device pairing and encrypted sync
+  resolution are delivered in schema v14 (#282/#317); production device pairing, E2EE key
+  exchange, relay transport, and background scheduling depend on M4 device pairing and
+  encrypted sync
   foundation (#50). The shared memory model remains keyed by `agent_did` with no PC/mobile store
   split.

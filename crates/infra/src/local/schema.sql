@@ -105,6 +105,13 @@ CREATE TABLE memory_items (
     record TEXT NOT NULL CHECK (json_type(record) = 'object'),
     updated_seconds INTEGER NOT NULL,
     updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    sync_eligible INTEGER GENERATED ALWAYS AS (
+        CASE WHEN COALESCE(json_extract(record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
+             AND COALESCE(json_extract(record, '$.scope_kind'), 'global') = 'global'
+             AND COALESCE(json_extract(record, '$.sensitivity'), 'normal') <> 'secret_ref'
+             AND COALESCE(json_extract(record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
+        THEN 1 ELSE 0 END
+    ) VIRTUAL,
     PRIMARY KEY (agent_did, memory_id)
 ) STRICT;
 CREATE INDEX memory_by_recency
@@ -330,9 +337,8 @@ CREATE TABLE memory_embeddings (
     PRIMARY KEY (agent_did, memory_id, model),
     FOREIGN KEY (agent_did, memory_id) REFERENCES memory_items (agent_did, memory_id) ON DELETE CASCADE
 ) STRICT;
--- v13: 记忆同步变更日志、删除墓碑、密文 outbox 与设备游标状态。
-
-CREATE TABLE IF NOT EXISTS memory_sync_changes (
+-- v13/v14: 记忆同步变更日志、删除墓碑、密文 outbox、设备游标与显式启用开关。
+CREATE TABLE memory_sync_changes (
     seq INTEGER PRIMARY KEY,
     agent_did TEXT NOT NULL,
     memory_id TEXT NOT NULL,
@@ -342,10 +348,10 @@ CREATE TABLE IF NOT EXISTS memory_sync_changes (
     deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
     record TEXT NOT NULL CHECK (json_type(record) = 'object')
 ) STRICT;
-CREATE INDEX IF NOT EXISTS memory_sync_changes_by_agent
+CREATE INDEX memory_sync_changes_by_agent
     ON memory_sync_changes (agent_did, seq);
 
-CREATE TABLE IF NOT EXISTS memory_sync_tombstones (
+CREATE TABLE memory_sync_tombstones (
     agent_did TEXT NOT NULL,
     memory_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
@@ -355,7 +361,7 @@ CREATE TABLE IF NOT EXISTS memory_sync_tombstones (
     PRIMARY KEY (agent_did, memory_id)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS memory_sync_outbox (
+CREATE TABLE memory_sync_outbox (
     seq INTEGER PRIMARY KEY,
     agent_did TEXT NOT NULL,
     device_id TEXT NOT NULL,
@@ -367,10 +373,10 @@ CREATE TABLE IF NOT EXISTS memory_sync_outbox (
     acked_at TEXT,
     CHECK ((state = 'acked') = (acked_at IS NOT NULL))
 ) STRICT;
-CREATE INDEX IF NOT EXISTS memory_sync_outbox_pending
+CREATE INDEX memory_sync_outbox_pending
     ON memory_sync_outbox (agent_did, device_id, state, seq);
 
-CREATE TABLE IF NOT EXISTS memory_sync_state (
+CREATE TABLE memory_sync_state (
     agent_did TEXT NOT NULL,
     device_id TEXT NOT NULL,
     last_change_seq INTEGER NOT NULL DEFAULT 0,
@@ -379,12 +385,14 @@ CREATE TABLE IF NOT EXISTS memory_sync_state (
     PRIMARY KEY (agent_did, device_id)
 ) STRICT;
 
--- 仅符合选择性同步规则的条目进入变更日志；记录本身已脱敏。
-CREATE TRIGGER IF NOT EXISTS memory_sync_changes_insert AFTER INSERT ON memory_items
-WHEN COALESCE(json_extract(new.record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
- AND COALESCE(json_extract(new.record, '$.scope_kind'), 'global') IN ('global', 'project', 'trip')
- AND COALESCE(json_extract(new.record, '$.sensitivity'), 'normal') <> 'secret_ref'
- AND COALESCE(json_extract(new.record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
+CREATE TABLE memory_sync_enabled (
+    agent_did TEXT PRIMARY KEY,
+    enabled_at TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER memory_sync_changes_insert AFTER INSERT ON memory_items
+WHEN new.sync_eligible = 1
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = new.agent_did)
 BEGIN
     INSERT INTO memory_sync_changes
         (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
@@ -399,11 +407,9 @@ BEGIN
     );
 END;
 
-CREATE TRIGGER IF NOT EXISTS memory_sync_changes_update AFTER UPDATE ON memory_items
-WHEN COALESCE(json_extract(new.record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
- AND COALESCE(json_extract(new.record, '$.scope_kind'), 'global') IN ('global', 'project', 'trip')
- AND COALESCE(json_extract(new.record, '$.sensitivity'), 'normal') <> 'secret_ref'
- AND COALESCE(json_extract(new.record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
+CREATE TRIGGER memory_sync_changes_update AFTER UPDATE ON memory_items
+WHEN new.sync_eligible = 1
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = new.agent_did)
  -- 使用统计（last_used_at/use_count）是本地行为，不产生同步流量。
  AND json_remove(new.record, '$.last_used_at', '$.use_count')
      <> json_remove(old.record, '$.last_used_at', '$.use_count')
@@ -422,17 +428,10 @@ BEGIN
 END;
 
 -- 条目从可同步范围移出（如敏感级别提升）时产生删除变更，避免远端保留旧副本。
-CREATE TRIGGER IF NOT EXISTS memory_sync_changes_withdraw AFTER UPDATE ON memory_items
-WHEN COALESCE(json_extract(old.record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
- AND COALESCE(json_extract(old.record, '$.scope_kind'), 'global') IN ('global', 'project', 'trip')
- AND COALESCE(json_extract(old.record, '$.sensitivity'), 'normal') <> 'secret_ref'
- AND COALESCE(json_extract(old.record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
- AND NOT (
-     COALESCE(json_extract(new.record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
-     AND COALESCE(json_extract(new.record, '$.scope_kind'), 'global') IN ('global', 'project', 'trip')
-     AND COALESCE(json_extract(new.record, '$.sensitivity'), 'normal') <> 'secret_ref'
-     AND COALESCE(json_extract(new.record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
- )
+CREATE TRIGGER memory_sync_changes_withdraw AFTER UPDATE ON memory_items
+WHEN old.sync_eligible = 1
+ AND new.sync_eligible = 0
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = old.agent_did)
 BEGIN
     INSERT INTO memory_sync_changes
         (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
@@ -462,11 +461,9 @@ BEGIN
         updated_at = excluded.updated_at;
 END;
 
-CREATE TRIGGER IF NOT EXISTS memory_sync_changes_delete AFTER DELETE ON memory_items
-WHEN COALESCE(json_extract(old.record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
- AND COALESCE(json_extract(old.record, '$.scope_kind'), 'global') IN ('global', 'project', 'trip')
- AND COALESCE(json_extract(old.record, '$.sensitivity'), 'normal') <> 'secret_ref'
- AND COALESCE(json_extract(old.record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
+CREATE TRIGGER memory_sync_changes_delete AFTER DELETE ON memory_items
+WHEN old.sync_eligible = 1
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = old.agent_did)
 BEGIN
     INSERT INTO memory_sync_changes
         (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
@@ -495,24 +492,3 @@ BEGIN
         deleted_at = excluded.deleted_at,
         updated_at = excluded.updated_at;
 END;
-
--- 回填既有可同步条目；NOT EXISTS 保证重复迁移或纯新增迁移幂等。
-INSERT INTO memory_sync_changes
-    (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
-SELECT
-    m.agent_did,
-    m.memory_id,
-    COALESCE(json_extract(m.record, '$.revision'), 0),
-    json_extract(m.record, '$.origin_device_id'),
-    COALESCE(json_extract(m.record, '$.updated_at'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    0,
-    m.record
-FROM memory_items m
-WHERE COALESCE(json_extract(m.record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
-  AND COALESCE(json_extract(m.record, '$.scope_kind'), 'global') IN ('global', 'project', 'trip')
-  AND COALESCE(json_extract(m.record, '$.sensitivity'), 'normal') <> 'secret_ref'
-  AND COALESCE(json_extract(m.record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
-  AND NOT EXISTS (
-      SELECT 1 FROM memory_sync_changes c
-      WHERE c.agent_did = m.agent_did AND c.memory_id = m.memory_id
-  );

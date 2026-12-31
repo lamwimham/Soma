@@ -7,9 +7,9 @@ use agent_app::memory::MemoryService;
 use agent_app::memory_sync::MemorySyncService;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryItem, MemoryKind, MemoryProvenance, MemoryScopeKind, MemorySensitivity, MemoryStore,
-    MemorySyncBatch, MemorySyncCipher, MemorySyncEnvelope, MemorySyncError, MemorySyncStore,
-    MemorySyncTransport,
+    memory_sync_eligible, MemoryItem, MemoryKind, MemoryProvenance, MemoryScopeKind,
+    MemorySensitivity, MemoryStatus, MemoryStore, MemorySyncBatch, MemorySyncCipher,
+    MemorySyncEnvelope, MemorySyncError, MemorySyncStore, MemorySyncTransport,
 };
 use agent_infra::local::SqliteAgentStore;
 use async_trait::async_trait;
@@ -130,6 +130,14 @@ impl FakeRelay {
 
     fn set_duplicate_next(&self, duplicate: bool) {
         self.inner.lock().unwrap().duplicate_next = duplicate;
+    }
+
+    fn remove_envelope(&self, envelope_id: Uuid) {
+        self.inner
+            .lock()
+            .unwrap()
+            .envelopes
+            .retain(|(_, envelope)| envelope.envelope_id != envelope_id);
     }
 
     fn stored_envelopes(&self) -> Vec<MemorySyncEnvelope> {
@@ -411,8 +419,8 @@ async fn offline_replicas_converge_with_selective_sync_tombstones_and_no_resurre
             Err(agent_core::memory::MemoryStoreError::NotFound)
         ));
     }
-    let connection = Connection::open(db_a.path()).unwrap();
-    let tombstone_record: String = connection
+    let tombstone_record: String = Connection::open(db_b.path())
+        .unwrap()
         .query_row(
             "SELECT record FROM memory_sync_changes
              WHERE agent_did = ?1 AND memory_id = ?2 AND deleted = 1",
@@ -421,7 +429,8 @@ async fn offline_replicas_converge_with_selective_sync_tombstones_and_no_resurre
         )
         .unwrap();
     assert!(!tombstone_record.contains("Window"));
-    let tombstone_count: i64 = connection
+    let tombstone_count: i64 = Connection::open(db_a.path())
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM memory_sync_tombstones
              WHERE agent_did = ?1 AND memory_id = ?2",
@@ -554,7 +563,7 @@ async fn duplicate_delivery_is_idempotent_and_revoked_or_keyless_devices_fail_cl
 }
 
 #[tokio::test]
-async fn schema_v13_backfills_eligible_memory_idempotently_and_starts_outbox() {
+async fn schema_v14_gates_triggers_until_sync_activation_and_backfills_eligible_memory() {
     let db = Database::new();
     let agent = did("did:example:legacy-agent");
     let eligible_id;
@@ -598,6 +607,8 @@ async fn schema_v13_backfills_eligible_memory_idempotently_and_starts_outbox() {
                  DROP TABLE memory_sync_tombstones;
                  DROP TABLE memory_sync_outbox;
                  DROP TABLE memory_sync_state;
+                 DROP TABLE memory_sync_enabled;
+                 ALTER TABLE memory_items DROP COLUMN sync_eligible;
                  PRAGMA user_version = 12;",
             )
             .unwrap();
@@ -607,31 +618,57 @@ async fn schema_v13_backfills_eligible_memory_idempotently_and_starts_outbox() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 13);
-    let backfilled: Vec<String> = connection
-        .prepare("SELECT memory_id FROM memory_sync_changes ORDER BY seq")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
+    assert_eq!(version, 14);
+    let has_eligibility_column: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_xinfo('memory_items') WHERE name = 'sync_eligible'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
-    assert_eq!(backfilled, vec![Uuid::from(eligible_id).to_string()]);
-    assert!(!backfilled.contains(&Uuid::from(candidate_id).to_string()));
-    drop(connection);
-
-    // 再次执行 v13 迁移不会重复回填。
-    {
-        let connection = Connection::open(db.path()).unwrap();
-        connection.pragma_update(None, "user_version", 12).unwrap();
-    }
-    let _reopened = db.open();
-    let connection = Connection::open(db.path()).unwrap();
+    assert_eq!(has_eligibility_column, 1);
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM memory_sync_changes", [], |row| {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 0);
+    drop(connection);
+
+    // 未调用同步运行时，普通写入不会累积不可达的同步日志。
+    let memory = MemoryService::new(&store);
+    memory
+        .capture(
+            agent.clone(),
+            MemoryKind::Fact,
+            "Captured while sync is not activated".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            t0(),
+        )
+        .await
+        .unwrap();
+    let count: i64 = Connection::open(db.path())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM memory_sync_changes", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // 再次执行迁移保持幂等，且仍处于关闭状态。
+    {
+        let connection = Connection::open(db.path()).unwrap();
+        connection.pragma_update(None, "user_version", 12).unwrap();
+    }
+    let store = db.open();
+    let count: i64 = Connection::open(db.path())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM memory_sync_changes", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
 
     let db_peer = Database::new();
     let store_peer = db_peer.open();
@@ -640,13 +677,17 @@ async fn schema_v13_backfills_eligible_memory_idempotently_and_starts_outbox() {
     let sync_a = MemorySyncService::new(&store, &cipher, &relay, "legacy-a");
     let sync_b = MemorySyncService::new(&store_peer, &cipher, &relay, "legacy-b");
     let report_a = sync_a.sync_once(&agent, t0()).await.unwrap();
-    assert_eq!((report_a.enqueued, report_a.pushed), (1, 1));
+    assert_eq!((report_a.enqueued, report_a.pushed), (2, 2));
     let report_b = sync_b.sync_once(&agent, t0()).await.unwrap();
-    assert_eq!((report_b.pulled, report_b.applied), (1, 1));
+    assert_eq!((report_b.pulled, report_b.applied), (2, 2));
     assert_eq!(
         store_peer.get(&agent, eligible_id).await.unwrap().content,
         "Legacy window seat"
     );
+    assert!(matches!(
+        store_peer.get(&agent, candidate_id).await,
+        Err(agent_core::memory::MemoryStoreError::NotFound)
+    ));
 }
 
 #[tokio::test]
@@ -753,4 +794,303 @@ async fn sync_preserves_agent_scope_and_merges_confirmed_supersession() {
     assert_eq!(new.provenance, MemoryProvenance::AgentConfirmed);
     assert_eq!(new.supersedes_id, Some(original.memory_id));
     assert_eq!(new.content, "Prefers afternoon flights");
+}
+
+#[test]
+fn sql_generated_eligibility_matches_core_rule_across_domain_combinations() {
+    let db = Database::new();
+    drop(db.open());
+    let connection = Connection::open(db.path()).unwrap();
+    let agent = did("did:example:matrix-agent");
+    let now = t0();
+    let provenances = [
+        MemoryProvenance::UserAuthored,
+        MemoryProvenance::AgentConfirmed,
+        MemoryProvenance::Imported,
+        MemoryProvenance::AgentInferred,
+        MemoryProvenance::ToolObserved,
+    ];
+    let statuses = [
+        MemoryStatus::Candidate,
+        MemoryStatus::Active,
+        MemoryStatus::Superseded,
+        MemoryStatus::Archived,
+    ];
+    let scopes = [
+        MemoryScopeKind::Global,
+        MemoryScopeKind::Project,
+        MemoryScopeKind::Trip,
+        MemoryScopeKind::Session,
+    ];
+    let sensitivities = [
+        MemorySensitivity::Normal,
+        MemorySensitivity::Sensitive,
+        MemorySensitivity::SecretRef,
+    ];
+    let mut index = 0usize;
+    for provenance in &provenances {
+        for status in statuses {
+            for scope in scopes {
+                for sensitivity in sensitivities {
+                    index += 1;
+                    let mut item = MemoryItem::new(
+                        agent.clone(),
+                        MemoryKind::Fact,
+                        format!("eligibility-{index}"),
+                        provenance.clone(),
+                        None,
+                        now,
+                    )
+                    .unwrap();
+                    item.status = status;
+                    item.scope_kind = scope;
+                    item.scope_id =
+                        (scope != MemoryScopeKind::Global).then(|| "scope-1".to_owned());
+                    item.sensitivity = sensitivity;
+                    if sensitivity == MemorySensitivity::SecretRef {
+                        item.source_ref = Some("vault:test".to_owned());
+                    }
+                    item.validate().unwrap();
+                    let record = serde_json::to_string(&item).unwrap();
+                    connection
+                        .execute(
+                            "INSERT INTO memory_items
+                                 (agent_did, memory_id, record, updated_seconds, updated_nanos)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            rusqlite::params![
+                                agent.as_str(),
+                                Uuid::from(item.memory_id).to_string(),
+                                record,
+                                now.timestamp(),
+                                now.timestamp_subsec_nanos(),
+                            ],
+                        )
+                        .unwrap();
+                    let stored: i64 = connection
+                        .query_row(
+                            "SELECT sync_eligible FROM memory_items
+                             WHERE agent_did = ?1 AND memory_id = ?2",
+                            rusqlite::params![
+                                agent.as_str(),
+                                Uuid::from(item.memory_id).to_string(),
+                            ],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        stored == 1,
+                        memory_sync_eligible(&item),
+                        "provenance={provenance:?} status={status:?} scope={scope:?} sensitivity={sensitivity:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn non_global_scoped_memories_stay_local_until_containers_sync() {
+    let db_a = Database::new();
+    let db_b = Database::new();
+    let store_a = db_a.open();
+    let store_b = db_b.open();
+    let agent = did("did:example:scoped-agent");
+    let relay = FakeRelay::default();
+    let cipher = FakeCipher::new(&["device-a", "device-b"]);
+    let sync_a = MemorySyncService::new(&store_a, &cipher, &relay, "device-a");
+    let sync_b = MemorySyncService::new(&store_b, &cipher, &relay, "device-b");
+    let mem_a = MemoryService::new(&store_a);
+    let global = mem_a
+        .capture(
+            agent.clone(),
+            MemoryKind::Preference,
+            "Global preference".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            t0(),
+        )
+        .await
+        .unwrap();
+    let trip = mem_a
+        .capture_scoped(
+            agent.clone(),
+            MemoryScopeKind::Trip,
+            Some(Uuid::now_v7().to_string()),
+            MemoryKind::Note,
+            "Trip-only note".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            t0(),
+        )
+        .await
+        .unwrap();
+    let project = mem_a
+        .capture_scoped(
+            agent.clone(),
+            MemoryScopeKind::Project,
+            Some(Uuid::now_v7().to_string()),
+            MemoryKind::Note,
+            "Project-only note".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            t0(),
+        )
+        .await
+        .unwrap();
+    let report_a = sync_a.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!((report_a.enqueued, report_a.pushed), (1, 1));
+    assert_eq!(relay.stored_envelopes().len(), 1);
+    let report_b = sync_b.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!((report_b.pulled, report_b.applied), (1, 1));
+    assert_eq!(
+        store_b.get(&agent, global.memory_id).await.unwrap().content,
+        "Global preference"
+    );
+    for local_only in [trip.memory_id, project.memory_id] {
+        assert!(matches!(
+            store_b.get(&agent, local_only).await,
+            Err(agent_core::memory::MemoryStoreError::NotFound)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn large_local_backlog_survives_remote_apply_without_watermark_loss() {
+    let db_a = Database::new();
+    let db_b = Database::new();
+    let store_a = db_a.open();
+    let store_b = db_b.open();
+    let agent = did("did:example:backlog-agent");
+    let relay = FakeRelay::default();
+    let cipher = FakeCipher::new(&["device-a", "device-b"]);
+    let sync_a = MemorySyncService::new(&store_a, &cipher, &relay, "device-a");
+    let sync_b = MemorySyncService::new(&store_b, &cipher, &relay, "device-b");
+    let mem_a = MemoryService::new(&store_a);
+    let shared = mem_a
+        .capture(
+            agent.clone(),
+            MemoryKind::Fact,
+            "Initial shared".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            t0(),
+        )
+        .await
+        .unwrap();
+    sync_a.sync_once(&agent, t0()).await.unwrap();
+    sync_b.sync_once(&agent, t0()).await.unwrap();
+
+    let mut backlog = Vec::new();
+    for offset in 0..105 {
+        backlog.push(
+            mem_a
+                .capture(
+                    agent.clone(),
+                    MemoryKind::Note,
+                    format!("Backlog item {offset}"),
+                    MemoryProvenance::UserAuthored,
+                    None,
+                    t0() + chrono::TimeDelta::seconds(offset + 1),
+                )
+                .await
+                .unwrap(),
+        );
+    }
+    let mut shared_on_b = store_b.get(&agent, shared.memory_id).await.unwrap();
+    shared_on_b.content = "Remote newer shared".to_owned();
+    shared_on_b.updated_at = t0() + chrono::TimeDelta::seconds(500);
+    shared_on_b.revision += 1;
+    store_b.upsert(shared_on_b).await.unwrap();
+    let report_b = sync_b.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!((report_b.enqueued, report_b.pushed), (1, 1));
+
+    // 第一批只入队 100 条；远端应用不得吞掉剩余 5 条本地变更。
+    let first_batch = sync_a.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!((first_batch.enqueued, first_batch.pushed), (100, 100));
+    let second_batch = sync_a.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!((second_batch.enqueued, second_batch.pushed), (5, 5));
+    let report_b = sync_b.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!((report_b.pulled, report_b.applied), (105, 105));
+    assert_eq!(
+        store_a.get(&agent, shared.memory_id).await.unwrap().content,
+        "Remote newer shared"
+    );
+    for item in backlog {
+        assert_eq!(
+            store_b.get(&agent, item.memory_id).await.unwrap().content,
+            item.content
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_batch_failure_keeps_pull_cursor_and_retries_idempotently() {
+    let db_a = Database::new();
+    let db_b = Database::new();
+    let store_a = db_a.open();
+    let store_b = db_b.open();
+    let agent = did("did:example:retry-agent");
+    let relay = FakeRelay::default();
+    let cipher = FakeCipher::new(&["device-a", "device-b"]);
+    let sync_a = MemorySyncService::new(&store_a, &cipher, &relay, "device-a");
+    let sync_b = MemorySyncService::new(&store_b, &cipher, &relay, "device-b");
+    let item = MemoryService::new(&store_a)
+        .capture(
+            agent.clone(),
+            MemoryKind::Fact,
+            "First ordered item".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            t0(),
+        )
+        .await
+        .unwrap();
+    sync_a.sync_once(&agent, t0()).await.unwrap();
+    let bad_id = Uuid::now_v7();
+    MemorySyncTransport::push(
+        &relay,
+        &agent,
+        "device-a",
+        &[MemorySyncEnvelope {
+            envelope_id: bad_id,
+            agent_did: agent.clone(),
+            origin_device_id: "device-a".to_owned(),
+            ciphertext: b"BAD".to_vec(),
+        }],
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        sync_b.sync_once(&agent, t0()).await,
+        Err(MemorySyncError::InvalidPayload)
+    ));
+    // 首个文档已落盘，但失败的批次不能推进远端游标。
+    assert_eq!(
+        store_b.get(&agent, item.memory_id).await.unwrap().content,
+        "First ordered item"
+    );
+    assert_eq!(
+        store_b
+            .sync_state(&agent, "device-b")
+            .await
+            .unwrap()
+            .last_pull_cursor,
+        0
+    );
+
+    relay.remove_envelope(bad_id);
+    sync_b.sync_once(&agent, t0()).await.unwrap();
+    assert_eq!(
+        store_b
+            .sync_state(&agent, "device-b")
+            .await
+            .unwrap()
+            .last_pull_cursor,
+        2
+    );
+    assert_eq!(
+        store_b.get(&agent, item.memory_id).await.unwrap().content,
+        "First ordered item"
+    );
 }
