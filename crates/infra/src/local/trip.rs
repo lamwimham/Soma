@@ -75,7 +75,7 @@ impl TripStore for SqliteAgentStore {
         trip_id: TripId,
     ) -> Result<Trip, TripStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             get_trip_in(connection, &agent_did, trip_id)
         })
         .await
@@ -88,7 +88,7 @@ impl TripStore for SqliteAgentStore {
     ) -> Result<Vec<Trip>, TripStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut stmt = connection
                 .prepare_cached(
                     "SELECT record FROM trips
@@ -178,7 +178,7 @@ impl TripStore for SqliteAgentStore {
     ) -> Result<Vec<TripTraveler>, TripStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             ensure_trip_exists(connection, &agent_did, trip_id)?;
             let mut stmt = connection
                 .prepare_cached(
@@ -246,7 +246,7 @@ impl TripStore for SqliteAgentStore {
     ) -> Result<Vec<TripItineraryItem>, TripStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             ensure_trip_exists(connection, &agent_did, trip_id)?;
             let mut stmt = connection
                 .prepare_cached(
@@ -312,7 +312,7 @@ impl TripStore for SqliteAgentStore {
     ) -> Result<Vec<TripBooking>, TripStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             ensure_trip_exists(connection, &agent_did, trip_id)?;
             let mut stmt = connection
                 .prepare_cached(
@@ -378,7 +378,7 @@ impl TripStore for SqliteAgentStore {
     ) -> Result<Vec<TripTask>, TripStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             ensure_trip_exists(connection, &agent_did, trip_id)?;
             let mut stmt = connection
                 .prepare_cached(
@@ -439,7 +439,7 @@ impl TripStore for SqliteAgentStore {
     ) -> Result<Vec<TripEvent>, TripStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             ensure_trip_exists(connection, &agent_did, trip_id)?;
             let mut stmt = connection
                 .prepare_cached(

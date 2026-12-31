@@ -15,9 +15,11 @@
   order is part of the model-visible contract.
 - `prepare` validates arguments and returns a typed invocation; the loop authorizes the call
   between `prepare` and `execute`. Unknown tools and invalid arguments never reach an executor.
-- `remove` is the catalog-removal seam for disconnected MCP servers or withdrawn tools. It is not
-  yet wired to a live catalogue refresh, so the loop's next turn does not currently drop removed
-  tools; the removal contract is covered by registry tests only.
+- `remove` is the catalog-removal seam used by the host's MCP catalogue synchronization
+  (`DesktopHost::sync_mcp_tools`): connect, disconnect, enable, disable, remove, shutdown, and
+  credential-change paths remove previously registered MCP tools and re-register tools for ready
+  servers, so the next turn snapshots a refreshed registry. Registration order remains part of the
+  model-visible contract for the tools that remain.
 - Effect class controls interruption semantics: a read-only tool records `timeout`/`cancelled`;
   a side-effecting tool whose result is not confirmed records `unknown_outcome` and is never
   retried automatically. Attempts are persisted in the dispatch journal; a restart interrupts stale
@@ -88,10 +90,13 @@ The loop asks the registry for definitions, lookup, preparation, and execution, 
 executors validate their own JSON into `Invocation::External` and receive the same
 `ToolContext`; the loop authorizes the call between preparation and execution, so a denied
 call never reaches the executor. Integration tests cover allowed-once, denied-zero, and
-invalid-arguments-zero dispatch. External
-executors still need the M1 gateway path from #37: action preparation, policy, approval, atomic
-grant consumption, audit, dispatch-before-persist, and unknown-outcome recovery. The Wasm runtime
-in `agent-infra::wasm` is the first executor candidate for that wiring.
+invalid-arguments-zero dispatch. Wasm and MCP external executors use the same host
+guarded-effect pipeline (`crates/host/src/guard.rs`): action preparation, policy, approval,
+single-use grant consumption, decision/approval/grant/outcome audit, dispatch-before-persist
+through `DispatchJournal`, and `unknown_outcome` recovery are wired in `agent-host`. A
+side-effecting tool records a pending dispatch attempt before execution and never re-dispatches
+an unconfirmed result; `HostWasmExecutor` and MCP server executors implement the same
+`ToolExecutor` contract as built-in tools.
 
 ## Hook points on tool dispatch
 
@@ -101,9 +106,12 @@ once at registration by `(priority, registration order)`. `PreToolUse` runs afte
 authorization and before dispatch: an interceptor denial is mapped to a stable tool error
 (`hook_denied`, or the hook's stable code) and no executor, journal entry, or side effect occurs,
 while the turn continues and the model sees the error. Command hooks run with their own policy,
-sandbox, grant, and `hook_outcome` audit and may have independent side effects; workspace tools
-check the pinned assignment only after the hook passes, so the `workspace_changed` executor
-guarantee does not cover side effects a `PreToolUse` hook performs itself. `PostToolUse` observers receive the
+sandbox, grant, and `hook_outcome` audit and may have independent side effects. Blocking command
+hooks (`UserPromptSubmit` and `PreToolUse`) revalidate the turn-pinned workspace assignment and
+root before spawning: drift returns `hook_unavailable`, writes a failed `hook_outcome` audit record,
+and starts no process. Observer command hooks (`PostToolUse` and `Stop`) still run against the
+pinned snapshot. For workspace tools, the executor rechecks the pinned assignment after the hook
+passes and reports `workspace_changed` on drift. `PostToolUse` observers receive the
 committed outcome (including the committed duration) after `record_tool_outcome`; observer
 failures are recorded in `TurnOutcome.hook_runs` as `failed` and never change the tool result.
 Hook contexts expose only the conversation scope, execution id, time, and cancellation port.

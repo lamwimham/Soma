@@ -3,6 +3,7 @@
 //! Tauri 或其它本地宿主只依赖本 crate，不直接访问存储、授权或供应商适配器。授权策略由
 //! 宿主提供，模型与工具请求都经过同一 `AgentAuthorizer` 端口并写入审计链。
 
+mod guard;
 pub mod hook_config;
 mod model_setup;
 mod questions;
@@ -34,7 +35,6 @@ use agent_app::authorization::{
 use agent_app::hooks::Hooks;
 use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
 use agent_app::memory::{MemoryService, MemoryServiceError};
-use agent_app::security::prepare_action;
 use agent_app::skill::{
     LoadedSkill, SkillCatalog, SkillDiscoveryError, SkillLoadError, SkillResolveError, SkillRoot,
     SkillSource,
@@ -47,8 +47,7 @@ use agent_app::{
 #[cfg(feature = "wasm-plugins")]
 use agent_app::{OUTPUT_TOO_LARGE, UNKNOWN_OUTCOME};
 use agent_core::audit::{
-    AuditApprovalOutcome, AuditCode, AuditCorrelation, AuditEventBody, AuditEventDraft,
-    AuditEventError, AuditExecutionOutcome, AuditSink, AuditStoreError, AuditSubject,
+    AuditCorrelation, AuditEventBody, AuditEventError, AuditStoreError, AuditSubject,
 };
 use agent_core::conversation::{
     CompactionCheckpoint, ConversationMessage, ConversationScope, ConversationStore,
@@ -70,12 +69,11 @@ use agent_core::project::{
 use agent_core::question::{QuestionAnswer, QuestionStore, QuestionStoreError, UserQuestion};
 use agent_core::question_batch::{BatchAnswers, QuestionBatch, QuestionBatchStore};
 use agent_core::security::approval::{ApprovalError, VerifiedApproval};
-use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantStore};
+use agent_core::security::grants::{GrantId, GrantStore};
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
 use agent_core::security::{
-    ActionContext, ActionDestination, ActionFacts, ActionId, ActionPlugin, ActionProposal,
-    ActionResource, ActionTarget, DataScope, HttpsEndpoint, PermissionMode, PermissionModeHandle,
-    PolicyDecision, PreparedAction,
+    ActionDestination, ActionId, ActionPlugin, DataScope, HttpsEndpoint, PermissionMode,
+    PermissionModeHandle, PolicyDecision, PreparedAction,
 };
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
 use agent_core::trip::{Trip, TripId, MAX_TRIP_LIST_LIMIT};
@@ -99,6 +97,10 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::guard::{
+    prepare_policy_action, AuthorizationFlow, EffectGuard, HostActionIdentity, HostActionRequest,
+};
 
 type Clock = Arc<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
 type StoreClock = Box<dyn Fn() -> Option<DateTime<Utc>> + Send + Sync>;
@@ -892,10 +894,12 @@ impl DesktopHost {
             );
         }
         let authorizer = PolicyAuthorizer {
-            policy: &self.policy,
-            audit: self.audit.as_ref(),
-            grants: self.grants.as_ref(),
-            approver: self.approver.as_ref(),
+            guard: EffectGuard::new(
+                self.policy.as_ref(),
+                self.audit.as_ref(),
+                self.grants.as_ref(),
+                self.approver.as_ref(),
+            ),
             wasm_plugins: &self.wasm_plugins,
             tool_destinations: &tool_destinations,
             config: &self.config,
@@ -904,7 +908,12 @@ impl DesktopHost {
         let mut loop_config = self.config.loop_config.clone();
         loop_config.permission_mode = self.config.permission_mode.clone();
         let hooks = self
-            .prepare_hooks(scope, request_id, snapshot.canonical_root.as_deref())
+            .prepare_hooks(
+                scope,
+                request_id,
+                snapshot.canonical_root.as_deref(),
+                &binding,
+            )
             .await?;
         let agent_loop = AgentLoop::with_dispatch(
             self.provider.as_ref(),
@@ -953,6 +962,7 @@ impl DesktopHost {
         scope: &ConversationScope,
         request_id: Uuid,
         project_directory: Option<&Path>,
+        binding: &workspace::WorkspaceBinding,
     ) -> Result<Hooks<'a>, HostError> {
         let mut outcome =
             hook_config::load_user_hooks(&self.config.data_directory, project_directory);
@@ -1003,6 +1013,7 @@ impl DesktopHost {
             self.config.device_id,
             request_id,
             project_directory.map(Path::to_path_buf),
+            Some(binding.clone()),
             self.config.permission_mode.get(),
         ));
         Ok(user_hooks::register(Hooks::new(), runtime, &outcome.hooks))
@@ -1015,6 +1026,7 @@ impl DesktopHost {
         _scope: &ConversationScope,
         _request_id: Uuid,
         _project_directory: Option<&Path>,
+        _binding: &workspace::WorkspaceBinding,
     ) -> Result<Hooks<'a>, HostError> {
         Ok(Hooks::new())
     }
@@ -1231,85 +1243,52 @@ impl DesktopHost {
         if scope.agent_did != self.config.agent_did {
             return Err(HostError::InvalidConfig);
         }
-        let revision = self.policy.revision().ok_or(HostError::PolicyUnavailable)?;
-        let action_id =
-            ActionId::try_from("mcp.read".to_owned()).map_err(|_| HostError::InvalidConfig)?;
-        let context = ActionContext {
-            owner: self.config.owner,
-            agent_did: self.config.agent_did.clone(),
-            device: self.config.device_id,
-            task: TaskId::from(Uuid::now_v7()),
-            request_id,
-            attempt_id: Uuid::now_v7(),
-        };
-        let resource =
-            ActionResource::new(self.config.agent_did.clone(), format!("mcp/{server_id}"))
-                .map_err(|_| HostError::InvalidConfig)?;
-        let facts = ActionFacts {
-            action_id: action_id.clone(),
-            context,
-            target: ActionTarget {
-                resource,
-                data_scope: DataScope::AgentPrivate,
+        if self.policy.revision().is_none() {
+            return Err(HostError::PolicyUnavailable);
+        }
+        let action = prepare_policy_action(
+            &self.policy,
+            &self.action_identity(),
+            HostActionRequest {
+                task: TaskId::from(Uuid::now_v7()),
+                request_id,
+                action_id: "mcp.read",
+                resource: format!("mcp/{server_id}"),
                 destination: self.mcp_read_destination(server_id),
+                data_scope: DataScope::AgentPrivate,
                 plugin: None,
+                parameters: json!({ "kind": kind, "name": name, "arguments": arguments }),
             },
-            policy_revision: revision,
-        };
-        let proposal: ActionProposal =
-            serde_json::from_value(json!({ "action_id": action_id.as_str() }))
-                .map_err(|_| HostError::InvalidConfig)?;
-        let action = prepare_action(
-            proposal,
-            facts,
-            json!({ "kind": kind, "name": name, "arguments": arguments }),
         )
         .map_err(|_| HostError::InvalidConfig)?;
-        match authorize_action(
-            &self.policy,
-            self.audit.as_ref(),
-            self.grants.as_ref(),
-            self.approver.as_ref(),
-            &action,
-            None,
-            true,
-        )
-        .await
-        {
-            Ok(_) => {
-                // 审计只记录服务器来源/版本与能力标识，不记录 URL、头或内容。
-                let catalog = self.mcp.server_catalog(server_id);
-                let server_name = catalog
-                    .as_ref()
-                    .map(|catalog| catalog.server_name.clone())
-                    .unwrap_or_default();
-                let server_version = catalog
-                    .as_ref()
-                    .map(|catalog| catalog.server_version.clone())
-                    .unwrap_or_default();
-                AuditEvents {
-                    sink: self.audit.as_ref(),
-                }
-                .append(
-                    &action,
-                    AuditEventBody::McpCapability {
-                        server_id: server_id.as_str().to_owned(),
-                        server_name,
-                        server_version,
-                        capability_kind: kind.to_owned(),
-                        name: name.to_owned(),
-                    },
-                )
-                .map_err(|_| HostError::PolicyUnavailable)?;
-                Ok(())
-            }
-            Err(
-                AuthorizationError::Denied
-                | AuthorizationError::Expired
-                | AuthorizationError::Revoked,
-            ) => Err(HostError::Denied),
-            Err(AuthorizationError::Unavailable) => Err(HostError::PolicyUnavailable),
-        }
+        let guard = self.effect_guard();
+        guard
+            .authorize(&action, None, true)
+            .await
+            .map_err(Self::host_authorization_error)?;
+        // 审计只记录服务器来源/版本与能力标识，不记录 URL、头或内容。
+        let catalog = self.mcp.server_catalog(server_id);
+        let server_name = catalog
+            .as_ref()
+            .map(|catalog| catalog.server_name.clone())
+            .unwrap_or_default();
+        let server_version = catalog
+            .as_ref()
+            .map(|catalog| catalog.server_version.clone())
+            .unwrap_or_default();
+        guard
+            .record_event(
+                &action,
+                AuditEventBody::McpCapability {
+                    server_id: server_id.as_str().to_owned(),
+                    server_name,
+                    server_version,
+                    capability_kind: kind.to_owned(),
+                    name: name.to_owned(),
+                },
+            )
+            .map_err(|_| HostError::PolicyUnavailable)?;
+        Ok(())
     }
 
     /// 读取目录中声明的 MCP 资源；先校验能力，再经 `mcp.read` 授权，拒绝路径不触达服务器。
@@ -1793,6 +1772,32 @@ impl DesktopHost {
         Ok(self.store.latest_checkpoint(scope).await?)
     }
 
+    fn action_identity(&self) -> HostActionIdentity {
+        HostActionIdentity::new(
+            self.config.owner,
+            self.config.agent_did.clone(),
+            self.config.device_id,
+        )
+    }
+
+    fn effect_guard(&self) -> EffectGuard<'_> {
+        EffectGuard::new(
+            self.policy.as_ref(),
+            self.audit.as_ref(),
+            self.grants.as_ref(),
+            self.approver.as_ref(),
+        )
+    }
+
+    fn host_authorization_error(error: AuthorizationError) -> HostError {
+        match error {
+            AuthorizationError::Denied
+            | AuthorizationError::Expired
+            | AuthorizationError::Revoked => HostError::Denied,
+            AuthorizationError::Unavailable => HostError::PolicyUnavailable,
+        }
+    }
+
     fn prepare_terminal_action(
         &self,
         scope: &ConversationScope,
@@ -1803,57 +1808,32 @@ impl DesktopHost {
         if scope.agent_did != self.config.agent_did {
             return Err(HostError::Denied);
         }
-        let revision = self.policy.revision().ok_or(HostError::PolicyUnavailable)?;
-        let action_id =
-            ActionId::try_from(action_id.to_owned()).map_err(|_| HostError::InvalidConfig)?;
-        let context = ActionContext {
-            owner: self.config.owner,
-            agent_did: self.config.agent_did.clone(),
-            device: self.config.device_id,
-            task: TaskId::from(Uuid::now_v7()),
-            request_id,
-            attempt_id: Uuid::now_v7(),
-        };
-        let resource =
-            ActionResource::new(self.config.agent_did.clone(), terminal::RESOURCE.to_owned())
-                .map_err(|_| HostError::InvalidConfig)?;
-        let facts = ActionFacts {
-            action_id: action_id.clone(),
-            context,
-            target: ActionTarget {
-                resource,
-                data_scope: DataScope::AgentPrivate,
+        if self.policy.revision().is_none() {
+            return Err(HostError::PolicyUnavailable);
+        }
+        prepare_policy_action(
+            &self.policy,
+            &self.action_identity(),
+            HostActionRequest {
+                task: TaskId::from(Uuid::now_v7()),
+                request_id,
+                action_id,
+                resource: terminal::RESOURCE.to_owned(),
                 destination: ActionDestination::Local,
+                data_scope: DataScope::AgentPrivate,
                 plugin: None,
+                parameters,
             },
-            policy_revision: revision,
-        };
-        let proposal: ActionProposal =
-            serde_json::from_value(json!({ "action_id": action_id.as_str() }))
-                .map_err(|_| HostError::InvalidConfig)?;
-        prepare_action(proposal, facts, parameters).map_err(|_| HostError::InvalidConfig)
+        )
+        .map_err(|_| HostError::InvalidConfig)
     }
 
     async fn authorize_terminal_action(&self, action: &PreparedAction) -> Result<(), HostError> {
-        match authorize_action(
-            &self.policy,
-            self.audit.as_ref(),
-            self.grants.as_ref(),
-            self.approver.as_ref(),
-            action,
-            None,
-            true,
-        )
-        .await
-        {
-            Ok(_) => Ok(()),
-            Err(
-                AuthorizationError::Denied
-                | AuthorizationError::Expired
-                | AuthorizationError::Revoked,
-            ) => Err(HostError::Denied),
-            Err(AuthorizationError::Unavailable) => Err(HostError::PolicyUnavailable),
-        }
+        self.effect_guard()
+            .authorize(action, None, true)
+            .await
+            .map(|_| ())
+            .map_err(Self::host_authorization_error)
     }
 
     fn append_terminal_outcome(
@@ -1861,22 +1841,8 @@ impl DesktopHost {
         action: &PreparedAction,
         outcome_code: &str,
     ) -> Result<(), HostError> {
-        let outcome = match outcome_code {
-            "completed" => AuditExecutionOutcome::Succeeded,
-            "permission_denied" | "policy_denied" => AuditExecutionOutcome::Denied,
-            "terminal_closed" => AuditExecutionOutcome::Cancelled,
-            _ => AuditExecutionOutcome::Failed,
-        };
-        let code = AuditCode::new(outcome_code)
-            .map_err(|_| HostError::Audit(AuditStoreError::InvalidEvent))?;
-        let draft = AuditEventDraft {
-            subject: AuditSubject::for_action(action),
-            correlation: AuditCorrelation::for_action(action),
-            body: AuditEventBody::ExecutionOutcome { outcome, code },
-        };
-        self.audit
-            .append(draft)
-            .map(|_| ())
+        self.effect_guard()
+            .record_outcome(action, outcome_code)
             .map_err(|_| HostError::Audit(AuditStoreError::Unavailable))
     }
 
@@ -2268,161 +2234,10 @@ impl DesktopHost {
     }
 }
 
-/// 共享审计写入：工具与模型路径使用同一套事件构造与执行结果映射。
-struct AuditEvents<'a> {
-    sink: &'a dyn AuditSink,
-}
-
-impl AuditEvents<'_> {
-    fn append(&self, action: &PreparedAction, body: AuditEventBody) -> Result<(), ()> {
-        let draft = AuditEventDraft {
-            subject: AuditSubject::for_action(action),
-            correlation: AuditCorrelation::for_action(action),
-            body,
-        };
-        self.sink.append(draft).map(|_| ()).map_err(|_| ())
-    }
-
-    fn decision(&self, action: &PreparedAction, evaluation: &PolicyEvaluation) -> Result<(), ()> {
-        let revision = evaluation.policy_revision().ok_or(())?;
-        self.append(
-            action,
-            AuditEventBody::PolicyDecision {
-                decision: evaluation.decision(),
-                reason: evaluation.reason(),
-                policy_revision: revision,
-            },
-        )
-    }
-
-    fn approval(&self, action: &PreparedAction, verified: &VerifiedApproval) -> Result<(), ()> {
-        self.append(
-            action,
-            AuditEventBody::ApprovalOutcome {
-                outcome: AuditApprovalOutcome::Approved,
-                evidence_id: Some(verified.evidence_id()),
-                expires_at: Some(verified.expires_at()),
-                max_uses: Some(verified.max_uses()),
-            },
-        )
-    }
-
-    fn grant_issued(
-        &self,
-        action: &PreparedAction,
-        grant: GrantId,
-        issuance: &GrantIssuance<'_>,
-    ) -> Result<(), ()> {
-        self.append(
-            action,
-            AuditEventBody::GrantIssued {
-                grant_id: grant,
-                evidence_id: issuance.evidence_id(),
-                expires_at: issuance.expires_at(),
-                max_uses: issuance.max_uses(),
-            },
-        )
-    }
-
-    fn grant_used(&self, action: &PreparedAction, grant: GrantId) -> Result<(), ()> {
-        self.append(
-            action,
-            AuditEventBody::GrantUsed {
-                grant_id: grant,
-                use_number: 1,
-            },
-        )
-    }
-
-    fn outcome(&self, action: &PreparedAction, code: &str) -> Result<(), ()> {
-        let outcome = match code {
-            "completed" => AuditExecutionOutcome::Succeeded,
-            "policy_denied" => AuditExecutionOutcome::Denied,
-            "unknown_outcome" => AuditExecutionOutcome::Unknown,
-            "cancelled" => AuditExecutionOutcome::Cancelled,
-            _ => AuditExecutionOutcome::Failed,
-        };
-        let code = AuditCode::new(code).map_err(|_| ())?;
-        self.append(action, AuditEventBody::ExecutionOutcome { outcome, code })
-    }
-}
-
-/// 授权流程结果：Allow 不带 grant；L2 携带已签发（工具路径已消费）的 grant。
-enum AuthorizationFlow {
-    Allowed,
-    Granted {
-        evaluation: PolicyEvaluation,
-        grant: GrantId,
-    },
-}
-
-/// 唯一授权实现：策略评估与决策审计、审批与审批审计、签发 grant 与授权审计、可选立即消费。
-/// 工具调用（consume_now = true）与模型出站（false，由凭据代理消费）共用这条路径。
-async fn authorize_action(
-    policy: &LocalPolicy,
-    audit: &dyn AuditSink,
-    grants: &dyn GrantStore,
-    approver: &dyn ActionApprover,
-    action: &PreparedAction,
-    plugin: Option<VerifiedPlugin<'_>>,
-    consume_now: bool,
-) -> Result<AuthorizationFlow, AuthorizationError> {
-    let revision = policy.revision().ok_or(AuthorizationError::Unavailable)?;
-    let evaluation = policy.evaluate(action, SubjectTrust::Verified, plugin);
-    if evaluation.policy_revision() != Some(revision)
-        || evaluation.policy_revision() != Some(action.facts().policy_revision)
-    {
-        return Err(AuthorizationError::Unavailable);
-    }
-    let events = AuditEvents { sink: audit };
-    events
-        .decision(action, &evaluation)
-        .map_err(|_| AuthorizationError::Unavailable)?;
-    match evaluation.decision() {
-        PolicyDecision::Allow => Ok(AuthorizationFlow::Allowed),
-        PolicyDecision::Deny => Err(AuthorizationError::Denied),
-        PolicyDecision::RequireApproval => {
-            let verified = approver
-                .verify(action, &evaluation, chrono::TimeDelta::seconds(90), 1)
-                .await
-                .map_err(|_| AuthorizationError::Denied)?;
-            events
-                .approval(action, &verified)
-                .map_err(|_| AuthorizationError::Unavailable)?;
-            let access = GrantAccess::new(action, &evaluation)
-                .map_err(|_| AuthorizationError::Unavailable)?;
-            let issuance = GrantIssuance::new(access, verified)
-                .map_err(|_| AuthorizationError::Unavailable)?;
-            let grant = grants
-                .issue(&issuance)
-                .map_err(|_| AuthorizationError::Unavailable)?;
-            events
-                .grant_issued(action, grant, &issuance)
-                .map_err(|_| AuthorizationError::Unavailable)?;
-            if consume_now {
-                grants
-                    .consume(
-                        grant,
-                        &GrantAccess::new(action, &evaluation)
-                            .map_err(|_| AuthorizationError::Unavailable)?,
-                    )
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-                events
-                    .grant_used(action, grant)
-                    .map_err(|_| AuthorizationError::Unavailable)?;
-            }
-            Ok(AuthorizationFlow::Granted { evaluation, grant })
-        }
-    }
-}
-
 /// 宿主策略授权：为每次出站模型请求和工具调用构造动作事实，评估本地策略并写入审计。
 struct PolicyAuthorizer<'a> {
-    policy: &'a LocalPolicy,
-    audit: &'a dyn AuditSink,
+    guard: EffectGuard<'a>,
     config: &'a HostConfig,
-    grants: &'a dyn GrantStore,
-    approver: &'a dyn ActionApprover,
     wasm_plugins: &'a HashMap<String, WasmPluginPolicy>,
     tool_destinations: &'a HashMap<String, ActionDestination>,
 }
@@ -2432,15 +2247,11 @@ impl<'a> PolicyAuthorizer<'a> {
         &'s self,
         facts: AuthFacts<'_>,
     ) -> Result<(PreparedAction, Option<VerifiedPlugin<'s>>), AuthorizationError> {
-        let revision = self
-            .policy
-            .revision()
-            .ok_or(AuthorizationError::Unavailable)?;
         let plugin = match &facts.kind {
             AuthKind::Tool(tool) => self.wasm_plugins.get(tool.tool),
             AuthKind::Model(_) => None,
         };
-        let (action_id, resource, destination, data_scope, parameters) = match facts.kind {
+        let (action_id, resource, destination, parameters) = match facts.kind {
             AuthKind::Model(request) => {
                 let bytes =
                     serde_json::to_vec(request).map_err(|_| AuthorizationError::Unavailable)?;
@@ -2448,7 +2259,6 @@ impl<'a> PolicyAuthorizer<'a> {
                     "model.invoke",
                     format!("conversation/{}", Uuid::from(facts.conversation)),
                     ActionDestination::Https(self.config.model_destination.clone()),
-                    DataScope::AgentPrivate,
                     json!({
                         "request_bytes": bytes.len(),
                         "tools": request.tools.len(),
@@ -2467,39 +2277,28 @@ impl<'a> PolicyAuthorizer<'a> {
                     tool.action.as_str(),
                     tool.resource.to_owned(),
                     destination,
-                    DataScope::AgentPrivate,
                     tool.arguments.clone(),
                 )
             }
         };
-        let action_id = ActionId::try_from(action_id.to_owned())
-            .map_err(|_| AuthorizationError::Unavailable)?;
-        let context = ActionContext {
-            owner: self.config.owner,
-            agent_did: self.config.agent_did.clone(),
-            device: self.config.device_id,
-            task: facts.task,
-            request_id: Uuid::from(facts.execution),
-            attempt_id: Uuid::now_v7(),
-        };
-        let resource = ActionResource::new(self.config.agent_did.clone(), resource)
-            .map_err(|_| AuthorizationError::Unavailable)?;
-        let facts = ActionFacts {
-            action_id: action_id.clone(),
-            context,
-            target: ActionTarget {
+        let action = prepare_policy_action(
+            self.guard.policy(),
+            &HostActionIdentity::new(
+                self.config.owner,
+                self.config.agent_did.clone(),
+                self.config.device_id,
+            ),
+            HostActionRequest {
+                task: facts.task,
+                request_id: Uuid::from(facts.execution),
+                action_id,
                 resource,
-                data_scope,
                 destination,
+                data_scope: DataScope::AgentPrivate,
                 plugin: plugin.map(|plugin| plugin.artifact.clone()),
+                parameters,
             },
-            policy_revision: revision,
-        };
-        let proposal: ActionProposal =
-            serde_json::from_value(json!({ "action_id": action_id.as_str() }))
-                .map_err(|_| AuthorizationError::Unavailable)?;
-        let action = prepare_action(proposal, facts, parameters)
-            .map_err(|_| AuthorizationError::Unavailable)?;
+        )?;
         let verified_plugin = plugin.map(|plugin| VerifiedPlugin {
             artifact: &plugin.artifact,
             manifest: &plugin.manifest,
@@ -2533,7 +2332,10 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
             execution: facts.execution_id,
             kind: AuthKind::Model(facts.request),
         })?;
-        let evaluation = self.policy.evaluate(&action, SubjectTrust::Verified, None);
+        let evaluation = self
+            .guard
+            .policy()
+            .evaluate(&action, SubjectTrust::Verified, None);
         if evaluation.policy_revision() != Some(action.facts().policy_revision) {
             return Err(AuthorizationError::Unavailable);
         }
@@ -2556,17 +2358,10 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
             execution: facts.execution_id,
             kind: AuthKind::Tool(&facts),
         })?;
-        authorize_action(
-            self.policy,
-            self.audit,
-            self.grants,
-            self.approver,
-            &action,
-            plugin,
-            true,
-        )
-        .await
-        .map(|_| ())
+        self.guard
+            .authorize(&action, plugin, true)
+            .await
+            .map(|_| ())
     }
 
     async fn record_tool_outcome(
@@ -2584,9 +2379,7 @@ impl AgentAuthorizer for PolicyAuthorizer<'_> {
             ToolOutcome::Result { .. } => "completed",
             ToolOutcome::Error { code } => code.as_str(),
         };
-        AuditEvents { sink: self.audit }
-            .outcome(&action, code)
-            .map_err(|_| AuthorizationError::Unavailable)
+        self.guard.record_outcome(&action, code)
     }
 }
 
@@ -2613,55 +2406,38 @@ impl HostModelTransport {
         let payload: serde_json::Value =
             serde_json::from_slice(&body).map_err(|_| ModelTransportError::Unavailable)?;
         let scope = self.reference.scope();
-        let revision = self
-            .policy
-            .revision()
-            .ok_or(ModelTransportError::Unavailable)?;
-        let context = ActionContext {
-            owner: self.owner,
-            agent_did: self.agent_did.clone(),
-            device: self.device,
-            task: TaskId::from(Uuid::now_v7()),
-            request_id: Uuid::now_v7(),
-            attempt_id: Uuid::now_v7(),
-        };
-        let resource = ActionResource::new(
-            self.agent_did.clone(),
-            scope.provider().resource_reference(),
+        if self.policy.revision().is_none() {
+            return Err(ModelTransportError::Unavailable);
+        }
+        let action = prepare_policy_action(
+            self.policy.as_ref(),
+            &HostActionIdentity::new(self.owner, self.agent_did.clone(), self.device),
+            HostActionRequest {
+                task: TaskId::from(Uuid::now_v7()),
+                request_id: Uuid::now_v7(),
+                action_id: scope.action_id().as_str(),
+                resource: scope.provider().resource_reference(),
+                destination: ActionDestination::Https(scope.destination().clone()),
+                data_scope: DataScope::AgentPrivate,
+                plugin: None,
+                parameters: json!({
+                    "payload": payload,
+                    "credential_reference": self.reference.id().to_string(),
+                }),
+            },
         )
         .map_err(|_| ModelTransportError::Unavailable)?;
-        let facts = ActionFacts {
-            action_id: scope.action_id().clone(),
-            context,
-            target: ActionTarget {
-                resource,
-                data_scope: DataScope::AgentPrivate,
-                destination: ActionDestination::Https(scope.destination().clone()),
-                plugin: None,
-            },
-            policy_revision: revision,
-        };
-        let proposal: ActionProposal =
-            serde_json::from_value(json!({ "action_id": scope.action_id().as_str() }))
-                .map_err(|_| ModelTransportError::Unavailable)?;
-        let parameters = json!({
-            "payload": payload,
-            "credential_reference": self.reference.id().to_string(),
-        });
-        let action = prepare_action(proposal, facts, parameters)
-            .map_err(|_| ModelTransportError::Unavailable)?;
-        // 模型动作固定为 L2：只有签发了 grant 才能调用凭据代理；评估、审批与审计由共享授权实现完成。
-        let AuthorizationFlow::Granted { evaluation, grant } = authorize_action(
+        let guard = EffectGuard::new(
             self.policy.as_ref(),
             self.audit.as_ref(),
             self.grants.as_ref(),
             self.approver.as_ref(),
-            &action,
-            None,
-            false,
-        )
-        .await
-        .map_err(|_| ModelTransportError::Unavailable)?
+        );
+        // 模型动作固定为 L2：只有签发了 grant 才能调用凭据代理；评估、审批与审计由共享授权实现完成。
+        let AuthorizationFlow::Granted { evaluation, grant } = guard
+            .authorize(&action, None, false)
+            .await
+            .map_err(|_| ModelTransportError::Unavailable)?
         else {
             return Err(ModelTransportError::Unavailable);
         };
@@ -2673,9 +2449,12 @@ impl HostModelTransport {
 impl ModelTransport for HostModelTransport {
     async fn send(&self, body: Vec<u8>) -> Result<Vec<u8>, ModelTransportError> {
         let (action, evaluation, grant) = self.prepare_authorized(body).await?;
-        let events = AuditEvents {
-            sink: self.audit.as_ref(),
-        };
+        let guard = EffectGuard::new(
+            self.policy.as_ref(),
+            self.audit.as_ref(),
+            self.grants.as_ref(),
+            self.approver.as_ref(),
+        );
         let response = self
             .proxy
             .execute_authorized(
@@ -2688,11 +2467,11 @@ impl ModelTransport for HostModelTransport {
             .await
             .map_err(|error| {
                 // 凭据代理失败时请求可能已到达目标；尽力写入失败结果，但不自动重试。
-                let _ = events.outcome(&action, "failed");
+                let _ = guard.record_outcome(&action, "failed");
                 map_credential_error(error)
             })?;
-        events
-            .grant_used(&action, grant)
+        guard
+            .record_grant_used(&action, grant)
             .map_err(|_| ModelTransportError::Unavailable)?;
         let result = classify_model_response(response.status(), response.body());
         let code = if result.is_ok() {
@@ -2700,8 +2479,8 @@ impl ModelTransport for HostModelTransport {
         } else {
             "failed"
         };
-        events
-            .outcome(&action, code)
+        guard
+            .record_outcome(&action, code)
             .map_err(|_| ModelTransportError::Unavailable)?;
         result
     }
@@ -2712,9 +2491,12 @@ impl ModelTransport for HostModelTransport {
         on_chunk: &(dyn for<'a> Fn(&'a [u8]) -> bool + Send + Sync),
     ) -> Result<(), ModelTransportError> {
         let (action, evaluation, grant) = self.prepare_authorized(body).await?;
-        let events = AuditEvents {
-            sink: self.audit.as_ref(),
-        };
+        let guard = EffectGuard::new(
+            self.policy.as_ref(),
+            self.audit.as_ref(),
+            self.grants.as_ref(),
+            self.approver.as_ref(),
+        );
         let response = self
             .proxy
             .execute_authorized_stream(
@@ -2727,11 +2509,11 @@ impl ModelTransport for HostModelTransport {
             )
             .await
             .map_err(|error| {
-                let _ = events.outcome(&action, "failed");
+                let _ = guard.record_outcome(&action, "failed");
                 map_credential_error(error)
             })?;
-        events
-            .grant_used(&action, grant)
+        guard
+            .record_grant_used(&action, grant)
             .map_err(|_| ModelTransportError::Unavailable)?;
         let result = classify_model_response(response.status(), response.body()).map(|_| ());
         let code = if result.is_ok() {
@@ -2739,8 +2521,8 @@ impl ModelTransport for HostModelTransport {
         } else {
             "failed"
         };
-        events
-            .outcome(&action, code)
+        guard
+            .record_outcome(&action, code)
             .map_err(|_| ModelTransportError::Unavailable)?;
         result
     }

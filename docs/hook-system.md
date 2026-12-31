@@ -312,13 +312,16 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   group so no descendant survives, and a timed-out or cancelled `http` request is dropped. A
   missing binary, unavailable sandbox, or `Read Only` mode returns `hook_unavailable` without
   spawning; `http` hooks do not require a workspace or command sandbox and rely on policy,
-  approval, and the destination binding. A denied `PreToolUse` becomes a tool error result with
-  code `hook_denied`; the model sees the error, the turn does not crash. `PreToolUse` command
-  hooks run before the workspace tool executor and have their own executive side effects under
-  their policy, sandbox, grant, and `hook_outcome` audit; the turn-pinned workspace check
-  (`workspace_changed`) applies when the executor runs after an allowed hook and does not undo
-  or prevent hook side effects. A turn rejected before admission loads no hooks, so no hook
-  audit record is written for it.
+  approval, and the destination binding. User hooks use the shared host guarded-effect pipeline
+  (`crates/host/src/guard.rs` `EffectGuard`) for `hook.run` authorization, approval, grant, and
+  audit, including standardized execution-outcome mapping. A denied `PreToolUse` becomes a tool
+  error result with code `hook_denied`; the model sees the error, the turn does not crash.
+  Blocking command hooks (`UserPromptSubmit` and `PreToolUse`) revalidate the turn-pinned workspace
+  assignment and root before spawning: drift returns `hook_unavailable`, writes a failed
+  `hook_outcome` audit record, and starts no process. Observer command hooks (`PostToolUse` and
+  `Stop`) still run against the pinned snapshot. For workspace tools, the executor rechecks the
+  assignment after the hook passes and reports `workspace_changed` on drift. A turn rejected
+  before admission loads no hooks, so no hook audit record is written for it.
 - **Execution parity**: command hooks reuse the same sandbox helpers as workspace scripts and the
   terminal, now shared in `agent_infra::sandbox` (Seatbelt profile, restricted environment,
   per-run directory, process-group guard). `Workspace Write` runs them under the Seatbelt profile

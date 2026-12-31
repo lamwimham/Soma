@@ -41,7 +41,7 @@ impl QuestionStore for SqliteAgentStore {
         question_id: QuestionId,
     ) -> Result<UserQuestion, QuestionStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             get_question_in(connection, &agent_did, question_id)
         })
         .await

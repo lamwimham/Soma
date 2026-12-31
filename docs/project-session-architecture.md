@@ -84,9 +84,11 @@ questions, and project tasks before Worker/routing implementation.
      failed or retries an old execution.
    - **Pre-tool hooks.** `PreToolUse` command hooks run after tool authorization and before the
      workspace executor, and may have their own independent side effects under their sandbox and
-     audit. The per-turn pin and `workspace_changed` guarantee cover executor tool effects and
-     read results, not side effects a hook performs before the executor runs. A turn rejected
-     before admission loads no hooks at all.
+     audit. Blocking command hooks (`UserPromptSubmit` and `PreToolUse`) revalidate the turn-pinned
+     assignment and root before spawning; drift returns `hook_unavailable`, writes a failed
+     `hook_outcome` audit record, and starts no process. Observer hooks (`PostToolUse` and `Stop`)
+     still run against the pinned snapshot, and workspace executors recheck the assignment after
+     the hook passes. A turn rejected before admission loads no hooks at all.
 10. **Blocks stay a projection.** Phase 1 does not rewrite the existing `blocks`/reasoning
     storage. `AssistantBlock` remains a display projection over committed facts; reasoning
     retention/privacy decisions stay tracked in #213. Project/Session migration only adds ownership

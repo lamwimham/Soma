@@ -47,7 +47,7 @@ impl MemoryStore for SqliteAgentStore {
         memory_id: MemoryId,
     ) -> Result<MemoryItem, MemoryStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let id = Uuid::from(memory_id).to_string();
             let record: String = connection
                 .query_row(
@@ -78,7 +78,7 @@ impl MemoryStore for SqliteAgentStore {
         let status = query.status.unwrap_or(MemoryStatus::Active).as_str();
         let kind = query.kind.map(|kind| kind.as_str());
         let fts = fts_query(&text);
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             // 先按 Agent 隔离，再通过状态与作用域过滤。FTS5 命中与字面子串取并集，
             // 兼容中文子串、标点和百分号等非词项查询，最后按更新时间与 ID 稳定排序。
             let mut matches = Vec::new();
@@ -138,7 +138,7 @@ impl MemoryStore for SqliteAgentStore {
     ) -> Result<Option<Vec<f32>>, MemoryStoreError> {
         let agent_did = agent_did.clone();
         let model = model.to_owned();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let blob: Option<Vec<u8>> = connection
                 .query_row(
                     "SELECT vector FROM memory_embeddings
@@ -234,7 +234,7 @@ impl MemoryStore for SqliteAgentStore {
         }
         let agent_did = agent_did.clone();
         let status = status_key(status);
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut stmt = connection
                 .prepare_cached(
                     "SELECT memory_id, record FROM memory_items
@@ -271,7 +271,7 @@ impl MemoryStore for SqliteAgentStore {
         let scope_kind = scope_kind.as_str();
         let scope_id = scope_id.map(str::to_owned);
         let status = status_key(status);
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut stmt = connection
                 .prepare_cached(
                     "SELECT memory_id, record FROM memory_items

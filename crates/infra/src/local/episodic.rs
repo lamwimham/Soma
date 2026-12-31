@@ -59,7 +59,7 @@ impl SqliteAgentStore {
     ) -> Result<Vec<SessionSearchHit>, ConversationStoreError> {
         validate_query(&query)?;
         let agent_did = agent_did.clone();
-        self.run(
+        self.read(
             || ConversationStoreError::Unavailable,
             move |connection| {
                 let text = query.text.trim().to_owned();
@@ -116,7 +116,7 @@ impl SqliteAgentStore {
         }
         let agent_did = agent_did.clone();
         let conversation_id = Uuid::from(conversation_id).to_string();
-        self.run(
+        self.read(
             || ConversationStoreError::Unavailable,
             move |connection| {
                 if let Some(message_id) = message_id {
