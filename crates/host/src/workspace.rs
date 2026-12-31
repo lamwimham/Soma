@@ -11,12 +11,13 @@ use std::path::{Component, Path, PathBuf};
 use agent_app::agent::AgentLoopConfig;
 use agent_app::{
     Invocation, ToolContext, ToolExecutor, FILE_NOT_FOUND, FILE_NOT_TEXT, FILE_TOO_LARGE,
-    INVALID_ARGUMENTS, SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED, WORKSPACE_UNAVAILABLE,
+    INVALID_ARGUMENTS, SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED, WORKSPACE_CHANGED,
+    WORKSPACE_UNAVAILABLE,
 };
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::ProjectId;
 use agent_core::model::ModelToolDefinition;
-use agent_core::project::{Project, ProjectStore, SessionRole};
+use agent_core::project::{Project, ProjectStore, SessionAssignment, SessionRole};
 use agent_core::security::PermissionModeHandle;
 use agent_core::skill::SkillMetadata;
 use agent_infra::local::SqliteAgentStore;
@@ -90,6 +91,8 @@ pub enum WorkspaceError {
     Overlap,
     #[error("workspace is unavailable")]
     Unavailable,
+    #[error("workspace assignment changed")]
+    Changed,
 }
 
 /// 创建并规范化工作区根目录。根目录由用户配置，后续所有路径都相对它解析。
@@ -263,6 +266,55 @@ pub(crate) struct ResolvedWorkspace {
     pub(crate) role: SessionRole,
 }
 
+/// 回合开始时固定的工作区快照：根目录暂时不可用时仍保留归属，供确认与 Worker 筛选使用。
+#[derive(Debug, Clone)]
+pub(crate) struct WorkspaceSnapshot {
+    pub(crate) assignment: SessionAssignment,
+    pub(crate) canonical_root: Option<PathBuf>,
+}
+
+/// 绑定到单个回合的工作区句柄；工具执行前先复检归属，再判断固定根是否可用。
+#[derive(Clone)]
+pub(crate) struct WorkspaceBinding {
+    resolver: WorkspaceResolver,
+    snapshot: Option<WorkspaceSnapshot>,
+}
+
+impl WorkspaceBinding {
+    pub(crate) fn unbound(resolver: WorkspaceResolver) -> Self {
+        Self {
+            resolver,
+            snapshot: None,
+        }
+    }
+
+    pub(crate) fn pinned(resolver: WorkspaceResolver, snapshot: WorkspaceSnapshot) -> Self {
+        Self {
+            resolver,
+            snapshot: Some(snapshot),
+        }
+    }
+
+    pub(crate) async fn resolve(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<ResolvedWorkspace, WorkspaceError> {
+        let snapshot = self.snapshot.as_ref().ok_or(WorkspaceError::Unavailable)?;
+        let root = self.resolver.validate(scope, snapshot).await?;
+        Ok(ResolvedWorkspace {
+            root,
+            role: snapshot.assignment.role,
+        })
+    }
+
+    pub(crate) async fn resolve_root(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<PathBuf, WorkspaceError> {
+        Ok(self.resolve(scope).await?.root)
+    }
+}
+
 impl WorkspaceResolver {
     pub(crate) fn new(store: SqliteAgentStore, default_root: Option<PathBuf>) -> Self {
         Self {
@@ -271,34 +323,85 @@ impl WorkspaceResolver {
         }
     }
 
+    /// 用单次查询读取归属、角色与项目根并固定快照；根缺失只记 None，不改变归属。
+    pub(crate) async fn snapshot(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<WorkspaceSnapshot, WorkspaceError> {
+        let current = self
+            .store
+            .session_workspace(scope)
+            .await
+            .map_err(|_| WorkspaceError::Unavailable)?;
+        let assignment = SessionAssignment {
+            project_id: current.project_id,
+            role: current.role,
+        };
+        let canonical_root = match current.project_id {
+            Some(_) => current
+                .workspace_root
+                .as_deref()
+                .and_then(|root| existing_directory(Path::new(root)).ok()),
+            None => self.default_root.clone(),
+        };
+        Ok(WorkspaceSnapshot {
+            assignment,
+            canonical_root,
+        })
+    }
+
+    /// 执行前复检：先比对归属与角色，再确认快照根仍可用且未变化。
+    async fn validate(
+        &self,
+        scope: &ConversationScope,
+        pinned: &WorkspaceSnapshot,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let current = self
+            .store
+            .session_workspace(scope)
+            .await
+            .map_err(|_| WorkspaceError::Unavailable)?;
+        let current_assignment = SessionAssignment {
+            project_id: current.project_id,
+            role: current.role,
+        };
+        if current_assignment != pinned.assignment {
+            return Err(WorkspaceError::Changed);
+        }
+        let root = pinned
+            .canonical_root
+            .clone()
+            .ok_or(WorkspaceError::Unavailable)?;
+        let current_root = match pinned.assignment.project_id {
+            Some(_) => current
+                .workspace_root
+                .as_deref()
+                .ok_or(WorkspaceError::Unavailable)
+                .and_then(|root| {
+                    existing_directory(Path::new(root)).map_err(|_| WorkspaceError::Unavailable)
+                })?,
+            None => self
+                .default_root
+                .clone()
+                .ok_or(WorkspaceError::Unavailable)?,
+        };
+        if current_root != root {
+            return Err(WorkspaceError::Changed);
+        }
+        Ok(root)
+    }
+
+    /// 非回合调用（界面文件浏览等）的即时解析；根不可用时返回 Unavailable。
     pub(crate) async fn resolve(
         &self,
         scope: &ConversationScope,
     ) -> Result<ResolvedWorkspace, WorkspaceError> {
-        let assignment = self
-            .store
-            .session_assignment(scope)
-            .await
-            .map_err(|_| WorkspaceError::Unavailable)?;
-        let (project_id, role) = match assignment {
-            Some(assignment) => (assignment.project_id, assignment.role),
-            None => (None, SessionRole::Lead),
-        };
-        if let Some(project_id) = project_id {
-            let project = self
-                .store
-                .get_project(&scope.agent_did, project_id)
-                .await
-                .map_err(|_| WorkspaceError::Unavailable)?;
-            let root = project.workspace_root.ok_or(WorkspaceError::Unavailable)?;
-            let root = existing_directory(Path::new(&root))?;
-            return Ok(ResolvedWorkspace { root, role });
-        }
-        let root = self
-            .default_root
-            .clone()
-            .ok_or(WorkspaceError::Unavailable)?;
-        Ok(ResolvedWorkspace { root, role })
+        let snapshot = self.snapshot(scope).await?;
+        let root = snapshot.canonical_root.ok_or(WorkspaceError::Unavailable)?;
+        Ok(ResolvedWorkspace {
+            root,
+            role: snapshot.assignment.role,
+        })
     }
 
     pub(crate) async fn resolve_root(
@@ -380,9 +483,10 @@ fn roots_overlap(left: &Path, right: &Path) -> bool {
     left == right || left.starts_with(right) || right.starts_with(left)
 }
 
-fn workspace_tool_error(error: WorkspaceError) -> &'static str {
+pub(crate) fn workspace_tool_error(error: WorkspaceError) -> &'static str {
     match error {
         WorkspaceError::InvalidPath => INVALID_ARGUMENTS,
+        WorkspaceError::Changed => WORKSPACE_CHANGED,
         WorkspaceError::NotFound
         | WorkspaceError::TooLarge
         | WorkspaceError::Overlap
@@ -392,12 +496,12 @@ fn workspace_tool_error(error: WorkspaceError) -> &'static str {
 
 /// 宿主侧的工作区写入执行器。每次调用按会话归属解析项目根目录。
 pub(crate) struct WorkspaceFileExecutor {
-    workspace: WorkspaceResolver,
+    workspace: WorkspaceBinding,
     permission_mode: PermissionModeHandle,
 }
 
 impl WorkspaceFileExecutor {
-    pub(crate) fn new(workspace: WorkspaceResolver, permission_mode: PermissionModeHandle) -> Self {
+    pub(crate) fn new(workspace: WorkspaceBinding, permission_mode: PermissionModeHandle) -> Self {
         Self {
             workspace,
             permission_mode,
@@ -476,14 +580,14 @@ impl WorkspaceReadTool {
 
 /// 只读工作区工具执行器：列出目录、按行读取文本，不修改文件系统，也不受权限模式限制。
 pub(crate) struct WorkspaceReadExecutor {
-    workspace: WorkspaceResolver,
+    workspace: WorkspaceBinding,
     tool: WorkspaceReadTool,
     max_output: usize,
 }
 
 impl WorkspaceReadExecutor {
     pub(crate) fn new(
-        workspace: WorkspaceResolver,
+        workspace: WorkspaceBinding,
         tool: WorkspaceReadTool,
         max_output: usize,
     ) -> Self {
@@ -1100,6 +1204,7 @@ fn read_tool_error(error: WorkspaceError) -> &'static str {
         WorkspaceError::InvalidPath => INVALID_ARGUMENTS,
         WorkspaceError::NotFound => FILE_NOT_FOUND,
         WorkspaceError::TooLarge => FILE_TOO_LARGE,
+        WorkspaceError::Changed => WORKSPACE_CHANGED,
         WorkspaceError::Unavailable | WorkspaceError::Overlap => WORKSPACE_UNAVAILABLE,
     }
 }

@@ -12,7 +12,7 @@ use std::process::Stdio;
 
 use agent_app::{
     Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, OUTPUT_TOO_LARGE, PERMISSION_DENIED,
-    SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED, WORKSPACE_UNAVAILABLE,
+    SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED,
 };
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
@@ -26,7 +26,9 @@ use tokio::process::Command;
 use crate::sandbox::{
     apply_environment, sandbox_profile, ProcessGroupGuard, RunDirectory, SANDBOX_EXEC,
 };
-use crate::workspace::{is_in_scripts_dir, validate_relative_path, WorkspaceResolver, SCRIPTS_DIR};
+use crate::workspace::{
+    is_in_scripts_dir, validate_relative_path, workspace_tool_error, WorkspaceBinding, SCRIPTS_DIR,
+};
 
 pub(crate) const RUN_SCRIPT_TOOL: &str = "run_script";
 pub(crate) const RUN_SCRIPT_ACTION: &str = "workspace.script";
@@ -90,11 +92,11 @@ pub(crate) fn list_scripts_definition() -> ModelToolDefinition {
 }
 
 pub(crate) struct ListScriptsExecutor {
-    workspace: WorkspaceResolver,
+    workspace: WorkspaceBinding,
 }
 
 impl ListScriptsExecutor {
-    pub(crate) fn new(workspace: WorkspaceResolver) -> Self {
+    pub(crate) fn new(workspace: WorkspaceBinding) -> Self {
         Self { workspace }
     }
 }
@@ -130,7 +132,7 @@ impl ToolExecutor for ListScriptsExecutor {
         }
         let workspace = match self.workspace.resolve(context.scope).await {
             Ok(workspace) => workspace,
-            Err(_) => return error(WORKSPACE_UNAVAILABLE),
+            Err(failure) => return error(workspace_tool_error(failure)),
         };
         let listing = match list_scripts(&workspace.root) {
             Ok(listing) => listing,
@@ -157,14 +159,14 @@ impl ToolExecutor for ListScriptsExecutor {
 }
 
 pub(crate) struct ScriptExecutor {
-    workspace: WorkspaceResolver,
+    workspace: WorkspaceBinding,
     permission_mode: agent_core::security::PermissionModeHandle,
     max_output: usize,
 }
 
 impl ScriptExecutor {
     pub(crate) fn new(
-        workspace: WorkspaceResolver,
+        workspace: WorkspaceBinding,
         permission_mode: agent_core::security::PermissionModeHandle,
         max_output: usize,
     ) -> Self {
@@ -207,7 +209,7 @@ impl ToolExecutor for ScriptExecutor {
         }
         let workspace = match self.workspace.resolve(context.scope).await {
             Ok(workspace) => workspace,
-            Err(_) => return error(WORKSPACE_UNAVAILABLE),
+            Err(failure) => return error(workspace_tool_error(failure)),
         };
         let root = workspace.root;
         let requested_mode = self.permission_mode.get();

@@ -23,7 +23,7 @@ pub use trips::TripDossier;
 pub use workspace::{WorkspaceEntry, WorkspaceError, WorkspaceFile};
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -167,6 +167,12 @@ pub struct McpSetup {
 }
 
 /// 宿主的本地配置。每个数据库使用独立文件；技能根由宿主显式给出。
+/// 桌面端在接纳输入前向用户确认的项目归属；`None` 表示显式 Inbox。
+///
+/// 宿主在回合快照后比对该值，不一致时拒绝输入与 Hook 加载，避免确认后归属变更。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfirmedProject(pub Option<ProjectId>);
+
 /// 创建或更新 Project 时的宿主输入；工作区目录省略时分配宿主管理的唯一子目录。
 #[derive(Debug, Clone)]
 pub struct ProjectDraft {
@@ -315,6 +321,172 @@ struct WasmPluginPolicy {
     artifact: ActionPlugin,
     manifest: PluginManifest,
     destination: Option<HttpsEndpoint>,
+}
+
+/// 工作区工具清单：`open` 注册与每回合绑定共用同一份定义，替换失败即视为配置错误，
+/// 也避免按名称替换时误伤同名插件工具。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkspaceToolKind {
+    List,
+    Read,
+    Glob,
+    Grep,
+    Write,
+    #[cfg(target_os = "macos")]
+    ListScripts,
+    #[cfg(target_os = "macos")]
+    RunScript,
+}
+
+impl WorkspaceToolKind {
+    /// 工作区工具仅在配置了默认根时注册；脚本工具还要求 macOS。
+    fn configured(has_default_root: bool) -> Vec<Self> {
+        if !has_default_root {
+            return Vec::new();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            vec![
+                Self::List,
+                Self::Read,
+                Self::Glob,
+                Self::Grep,
+                Self::Write,
+                Self::ListScripts,
+                Self::RunScript,
+            ]
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            vec![Self::List, Self::Read, Self::Glob, Self::Grep, Self::Write]
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::List => workspace::WORKSPACE_LIST_TOOL,
+            Self::Read => workspace::WORKSPACE_READ_TOOL,
+            Self::Glob => workspace::WORKSPACE_GLOB_TOOL,
+            Self::Grep => workspace::WORKSPACE_GREP_TOOL,
+            Self::Write => workspace::WRITE_FILE_TOOL,
+            #[cfg(target_os = "macos")]
+            Self::ListScripts => scripts::LIST_SCRIPTS_TOOL,
+            #[cfg(target_os = "macos")]
+            Self::RunScript => scripts::RUN_SCRIPT_TOOL,
+        }
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            Self::List => workspace::WORKSPACE_LIST_ACTION,
+            Self::Read => workspace::WORKSPACE_READ_ACTION,
+            Self::Glob => workspace::WORKSPACE_GLOB_ACTION,
+            Self::Grep => workspace::WORKSPACE_GREP_ACTION,
+            Self::Write => workspace::WRITE_FILE_ACTION,
+            #[cfg(target_os = "macos")]
+            Self::ListScripts => scripts::LIST_SCRIPTS_ACTION,
+            #[cfg(target_os = "macos")]
+            Self::RunScript => scripts::RUN_SCRIPT_ACTION,
+        }
+    }
+
+    fn resource(self) -> &'static str {
+        match self {
+            Self::List => workspace::WORKSPACE_LIST_RESOURCE,
+            Self::Read => workspace::WORKSPACE_READ_RESOURCE,
+            Self::Glob | Self::Grep => workspace::WORKSPACE_SEARCH_RESOURCE,
+            Self::Write => workspace::WRITE_FILE_RESOURCE,
+            #[cfg(target_os = "macos")]
+            Self::ListScripts => scripts::LIST_SCRIPTS_RESOURCE,
+            #[cfg(target_os = "macos")]
+            Self::RunScript => scripts::RUN_SCRIPT_RESOURCE,
+        }
+    }
+
+    fn definition(self) -> ModelToolDefinition {
+        match self {
+            Self::List => workspace::workspace_list_definition(),
+            Self::Read => workspace::workspace_read_definition(),
+            Self::Glob => workspace::workspace_glob_definition(),
+            Self::Grep => workspace::workspace_grep_definition(),
+            Self::Write => workspace::write_file_definition(),
+            #[cfg(target_os = "macos")]
+            Self::ListScripts => scripts::list_scripts_definition(),
+            #[cfg(target_os = "macos")]
+            Self::RunScript => scripts::run_script_definition(),
+        }
+    }
+
+    fn effect(self) -> ToolEffect {
+        match self {
+            Self::List | Self::Read | Self::Glob | Self::Grep => ToolEffect::ReadOnly,
+            Self::Write => ToolEffect::SideEffecting,
+            #[cfg(target_os = "macos")]
+            Self::ListScripts => ToolEffect::ReadOnly,
+            #[cfg(target_os = "macos")]
+            Self::RunScript => ToolEffect::SideEffecting,
+        }
+    }
+
+    fn executor(
+        self,
+        workspace: workspace::WorkspaceBinding,
+        config: &HostConfig,
+    ) -> Arc<dyn ToolExecutor> {
+        match self {
+            Self::List => Arc::new(workspace::WorkspaceReadExecutor::new(
+                workspace,
+                workspace::WorkspaceReadTool::List,
+                config.loop_config.max_tool_output_bytes,
+            )),
+            Self::Read => Arc::new(workspace::WorkspaceReadExecutor::new(
+                workspace,
+                workspace::WorkspaceReadTool::Read,
+                config.loop_config.max_tool_output_bytes,
+            )),
+            Self::Glob => Arc::new(workspace::WorkspaceReadExecutor::new(
+                workspace,
+                workspace::WorkspaceReadTool::Glob,
+                config.loop_config.max_tool_output_bytes,
+            )),
+            Self::Grep => Arc::new(workspace::WorkspaceReadExecutor::new(
+                workspace,
+                workspace::WorkspaceReadTool::Grep,
+                config.loop_config.max_tool_output_bytes,
+            )),
+            Self::Write => Arc::new(workspace::WorkspaceFileExecutor::new(
+                workspace,
+                config.permission_mode.clone(),
+            )),
+            #[cfg(target_os = "macos")]
+            Self::ListScripts => Arc::new(scripts::ListScriptsExecutor::new(workspace)),
+            #[cfg(target_os = "macos")]
+            Self::RunScript => Arc::new(scripts::ScriptExecutor::new(
+                workspace,
+                config.permission_mode.clone(),
+                config.loop_config.max_tool_output_bytes,
+            )),
+        }
+    }
+
+    fn register(
+        self,
+        tools: &mut ToolRegistry,
+        workspace: workspace::WorkspaceBinding,
+        config: &HostConfig,
+    ) -> Result<(), HostError> {
+        let action =
+            ActionId::try_from(self.action().to_owned()).map_err(|_| HostError::InvalidConfig)?;
+        tools
+            .register(
+                self.definition(),
+                action,
+                self.resource().to_owned(),
+                self.effect(),
+                self.executor(workspace, config),
+            )
+            .map_err(|_| HostError::InvalidConfig)
+    }
 }
 
 impl DesktopHost {
@@ -493,96 +665,10 @@ impl DesktopHost {
                 )),
             )
             .map_err(|_| HostError::InvalidConfig)?;
-        if default_root.is_some() {
-            // 只读工具先注册：模型先看工作区，再决定写或执行。
-            for (tool, action, resource, definition) in [
-                (
-                    workspace::WorkspaceReadTool::List,
-                    workspace::WORKSPACE_LIST_ACTION,
-                    workspace::WORKSPACE_LIST_RESOURCE,
-                    workspace::workspace_list_definition(),
-                ),
-                (
-                    workspace::WorkspaceReadTool::Read,
-                    workspace::WORKSPACE_READ_ACTION,
-                    workspace::WORKSPACE_READ_RESOURCE,
-                    workspace::workspace_read_definition(),
-                ),
-                (
-                    workspace::WorkspaceReadTool::Glob,
-                    workspace::WORKSPACE_GLOB_ACTION,
-                    workspace::WORKSPACE_SEARCH_RESOURCE,
-                    workspace::workspace_glob_definition(),
-                ),
-                (
-                    workspace::WorkspaceReadTool::Grep,
-                    workspace::WORKSPACE_GREP_ACTION,
-                    workspace::WORKSPACE_SEARCH_RESOURCE,
-                    workspace::workspace_grep_definition(),
-                ),
-            ] {
-                let action =
-                    ActionId::try_from(action.to_owned()).map_err(|_| HostError::InvalidConfig)?;
-                tools
-                    .register(
-                        definition,
-                        action,
-                        resource.to_owned(),
-                        ToolEffect::ReadOnly,
-                        Arc::new(workspace::WorkspaceReadExecutor::new(
-                            workspace_resolver.clone(),
-                            tool,
-                            config.loop_config.max_tool_output_bytes,
-                        )),
-                    )
-                    .map_err(|_| HostError::InvalidConfig)?;
-            }
-            let executor: Arc<dyn ToolExecutor> = Arc::new(workspace::WorkspaceFileExecutor::new(
-                workspace_resolver.clone(),
-                config.permission_mode.clone(),
-            ));
-            let action = ActionId::try_from(workspace::WRITE_FILE_ACTION.to_owned())
-                .map_err(|_| HostError::InvalidConfig)?;
-            tools
-                .register(
-                    workspace::write_file_definition(),
-                    action,
-                    workspace::WRITE_FILE_RESOURCE.to_owned(),
-                    ToolEffect::SideEffecting,
-                    executor,
-                )
-                .map_err(|_| HostError::InvalidConfig)?;
-            #[cfg(target_os = "macos")]
-            {
-                let action = ActionId::try_from(scripts::LIST_SCRIPTS_ACTION.to_owned())
-                    .map_err(|_| HostError::InvalidConfig)?;
-                tools
-                    .register(
-                        scripts::list_scripts_definition(),
-                        action,
-                        scripts::LIST_SCRIPTS_RESOURCE.to_owned(),
-                        ToolEffect::ReadOnly,
-                        Arc::new(scripts::ListScriptsExecutor::new(
-                            workspace_resolver.clone(),
-                        )),
-                    )
-                    .map_err(|_| HostError::InvalidConfig)?;
-                let action = ActionId::try_from(scripts::RUN_SCRIPT_ACTION.to_owned())
-                    .map_err(|_| HostError::InvalidConfig)?;
-                tools
-                    .register(
-                        scripts::run_script_definition(),
-                        action,
-                        scripts::RUN_SCRIPT_RESOURCE.to_owned(),
-                        ToolEffect::SideEffecting,
-                        Arc::new(scripts::ScriptExecutor::new(
-                            workspace_resolver.clone(),
-                            config.permission_mode.clone(),
-                            config.loop_config.max_tool_output_bytes,
-                        )),
-                    )
-                    .map_err(|_| HostError::InvalidConfig)?;
-            }
+        // 注册与每回合绑定共用同一份工作区工具清单；占位执行器未绑定回合快照，拒绝执行。
+        let workspace_binding = workspace::WorkspaceBinding::unbound(workspace_resolver.clone());
+        for tool in WorkspaceToolKind::configured(default_root.is_some()) {
+            tool.register(&mut tools, workspace_binding.clone(), &config)?;
         }
         #[cfg(feature = "wasm-plugins")]
         let wasm_plugins = {
@@ -696,8 +782,49 @@ impl DesktopHost {
         input: TurnInput,
         cancellation: &Cancellation,
     ) -> Result<TurnOutcome, HostError> {
-        self.run_turn_inner(scope, request_id, input, cancellation, None)
+        self.run_turn_inner(scope, request_id, input, cancellation, None, None)
             .await
+    }
+
+    /// 以用户确认的项目归属运行回合；归属与回合快照不一致时在加载 Hook 与接纳输入前拒绝。
+    pub async fn run_turn_confirmed(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        cancellation: &Cancellation,
+        confirmed: ConfirmedProject,
+    ) -> Result<TurnOutcome, HostError> {
+        self.run_turn_inner(
+            scope,
+            request_id,
+            input,
+            cancellation,
+            None,
+            Some(confirmed),
+        )
+        .await
+    }
+
+    /// 以用户确认的项目归属运行回合，同时把模型文本增量转发给观察者。
+    pub async fn run_turn_confirmed_streaming(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        cancellation: &Cancellation,
+        confirmed: ConfirmedProject,
+        observer: &dyn ModelStreamObserver,
+    ) -> Result<TurnOutcome, HostError> {
+        self.run_turn_inner(
+            scope,
+            request_id,
+            input,
+            cancellation,
+            Some(observer),
+            Some(confirmed),
+        )
+        .await
     }
 
     /// 运行一个回合，并把模型读取路径中的临时文本增量转发给观察者。
@@ -709,7 +836,7 @@ impl DesktopHost {
         cancellation: &Cancellation,
         observer: &dyn ModelStreamObserver,
     ) -> Result<TurnOutcome, HostError> {
-        self.run_turn_inner(scope, request_id, input, cancellation, Some(observer))
+        self.run_turn_inner(scope, request_id, input, cancellation, Some(observer), None)
             .await
     }
 
@@ -720,8 +847,16 @@ impl DesktopHost {
         input: TurnInput,
         cancellation: &Cancellation,
         observer: Option<&dyn ModelStreamObserver>,
+        confirmed: Option<ConfirmedProject>,
     ) -> Result<TurnOutcome, HostError> {
         let now = self.now()?;
+        // 回合开始时固定归属与工作区根；确认记录不一致时不加载 Hook、不接纳输入。
+        let snapshot = self.workspace.snapshot(scope).await?;
+        if let Some(confirmed) = confirmed {
+            if confirmed.0 != snapshot.assignment.project_id {
+                return Err(WorkspaceError::Changed.into());
+            }
+        }
         // 在一回合开始时固定技能目录快照，避免刷新与回合内加载交错。
         let skills = self
             .skills
@@ -733,13 +868,11 @@ impl DesktopHost {
             .lock()
             .map_err(|_| HostError::InvalidConfig)?
             .clone();
-        if self
-            .session_assignment(scope)
-            .await?
-            .is_some_and(|assignment| assignment.role == SessionRole::Worker)
-        {
+        if snapshot.assignment.role == SessionRole::Worker {
             tools.remove(questions::ASK_QUESTION_TOOL);
         }
+        let binding = workspace::WorkspaceBinding::pinned(self.workspace.clone(), snapshot.clone());
+        self.bind_turn_workspace(&mut tools, &binding)?;
         let mut tool_destinations: HashMap<String, ActionDestination> = self
             .wasm_plugins
             .iter()
@@ -770,7 +903,9 @@ impl DesktopHost {
         // 权限模式由宿主统一持有；每轮循环都读取共享句柄的实时值再注入模型上下文。
         let mut loop_config = self.config.loop_config.clone();
         loop_config.permission_mode = self.config.permission_mode.clone();
-        let hooks = self.prepare_hooks(scope, request_id).await?;
+        let hooks = self
+            .prepare_hooks(scope, request_id, snapshot.canonical_root.as_deref())
+            .await?;
         let agent_loop = AgentLoop::with_dispatch(
             self.provider.as_ref(),
             &self.store,
@@ -811,15 +946,16 @@ impl DesktopHost {
     }
 
     /// 每回合快照用户与插件 hook 配置（设置与插件变更立即生效），并注册跳过条目的审计记录。
+    /// 工作区根使用回合快照，避免 Hook 加载与工具执行使用不同目录。
     #[cfg(unix)]
     async fn prepare_hooks<'a>(
         &'a self,
         scope: &ConversationScope,
         request_id: Uuid,
+        project_directory: Option<&Path>,
     ) -> Result<Hooks<'a>, HostError> {
-        let project_directory = self.workspace.resolve_root(scope).await.ok();
         let mut outcome =
-            hook_config::load_user_hooks(&self.config.data_directory, project_directory.as_deref());
+            hook_config::load_user_hooks(&self.config.data_directory, project_directory);
         let plugin_sources = self
             .plugin_hooks
             .read()
@@ -866,7 +1002,7 @@ impl DesktopHost {
             self.config.agent_did.clone(),
             self.config.device_id,
             request_id,
-            project_directory,
+            project_directory.map(Path::to_path_buf),
             self.config.permission_mode.get(),
         ));
         Ok(user_hooks::register(Hooks::new(), runtime, &outcome.hooks))
@@ -878,8 +1014,23 @@ impl DesktopHost {
         &'a self,
         _scope: &ConversationScope,
         _request_id: Uuid,
+        _project_directory: Option<&Path>,
     ) -> Result<Hooks<'a>, HostError> {
         Ok(Hooks::new())
+    }
+
+    /// 把本回合固定的工作区快照绑定到全部已注册的工作区工具执行器。
+    fn bind_turn_workspace(
+        &self,
+        tools: &mut ToolRegistry,
+        binding: &workspace::WorkspaceBinding,
+    ) -> Result<(), HostError> {
+        for tool in WorkspaceToolKind::configured(self.config.workspace_root.is_some()) {
+            if !tools.replace_executor(tool.name(), tool.executor(binding.clone(), &self.config)) {
+                return Err(HostError::InvalidConfig);
+            }
+        }
+        Ok(())
     }
 
     /// 已配置 MCP 服务器的当前状态；未配置的 id 返回 None。
@@ -2843,7 +2994,43 @@ pub fn skill_scope_name(scope: SkillScope) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_model_response, looks_like_context_overflow, ModelTransportError};
+    use super::{
+        classify_model_response, looks_like_context_overflow, ModelTransportError,
+        WorkspaceToolKind,
+    };
+
+    #[test]
+    fn workspace_tool_catalog_requires_default_root_and_macos_for_scripts() {
+        assert!(WorkspaceToolKind::configured(false).is_empty());
+        let names = WorkspaceToolKind::configured(true)
+            .into_iter()
+            .map(WorkspaceToolKind::name)
+            .collect::<Vec<_>>();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            names,
+            vec![
+                "workspace_list",
+                "workspace_read",
+                "workspace_glob",
+                "workspace_grep",
+                "write_file",
+                "list_scripts",
+                "run_script",
+            ]
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            names,
+            vec![
+                "workspace_list",
+                "workspace_read",
+                "workspace_glob",
+                "workspace_grep",
+                "write_file",
+            ]
+        );
+    }
 
     #[test]
     fn classifies_provider_statuses_without_leaking_error_bodies() {

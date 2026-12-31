@@ -24,7 +24,15 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   `duration_ms`) for completed or stopped turns. Every turn result also carries `hook_runs`
   (`point`, `name`, `source`, `duration_ms`, `outcome`, and `decision_code` when present); a
   fail-closed hook denial keeps the records collected up to the denial so the failed turn still
-  shows its hook summary. `cancel_turn` returns whether it signalled the
+  shows its hook summary. Turn-starting commands (`send_message`, `retry_turn`,
+  `submit_question_batch`, `answer_question`, `decline_question`) also accept an explicit
+  `inbox` boolean: the UI sends `inbox: true` for an Inbox target and `inbox: false` together
+  with the Project id otherwise, while callers omitting both keep the legacy behavior. The
+  desktop forwards the resolved project as the host's `ConfirmedProject`. If the stored
+  assignment no longer matches before admission, the host rejects with `workspace_changed` and
+  the command returns that as an IPC error instead of a failed `TurnView`: history and the
+  previous turn stay unchanged, no hook loads, and the UI restores the unsent message to the
+  composer, clears busy state, and shows the error without a retry button. `cancel_turn` returns whether it signalled the
   active turn and cancels its token; the in-flight provider future is dropped. Active-turn state
   is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer turn
   and a dropped command future still releases the handle.
@@ -59,7 +67,7 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   later UI slices. Tool outcomes from the built-in loop (for example `memory_search`,
   `load_skill`, `run_script`, or an MCP tool) also appear in the thread and Artifacts shelf.
 - `workspace_list` and `workspace_read` expose lazy read-only workspace browsing (bounded,
-  symlink/escape rejecting, shared workspace errors). `choose_workspace_folder` opens the native
+  symlink/escape rejecting, shared workspace errors, including `workspace_changed` when a running turn's pinned assignment drifts). `choose_workspace_folder` opens the native
   folder picker from Rust; `set_workspace_root` validates an existing absolute folder, rejects an
   active turn, persists `workspace_root` in `settings.json`, rebuilds the runtime with the current
   provider, and returns fresh bootstrap state. `open_workspace_file` and `open_workspace_file_with`

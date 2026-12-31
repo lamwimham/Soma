@@ -146,6 +146,14 @@ pub struct SessionAssignment {
     pub role: SessionRole,
 }
 
+/// 一次读取得到的会话工作区归属：无会话记录时视为 Inbox Lead。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionWorkspace {
+    pub project_id: Option<ProjectId>,
+    pub role: SessionRole,
+    pub workspace_root: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionFilter {
     Inbox,
@@ -208,6 +216,12 @@ pub trait ProjectStore: Send + Sync {
         &self,
         scope: &ConversationScope,
     ) -> Result<Option<SessionAssignment>, ProjectStoreError>;
+
+    /// 用单次查询读取归属、角色与项目根，避免两次读取之间项目变更产生混合结果。
+    async fn session_workspace(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<SessionWorkspace, ProjectStoreError>;
 
     async fn list_sessions(
         &self,

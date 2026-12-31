@@ -7,6 +7,7 @@ use agent_core::conversation::{
 use agent_core::identity::{AgentDid, ConversationId};
 use agent_core::project::{
     Project, ProjectStatus, ProjectStore, ProjectStoreError, SessionFilter, SessionRole,
+    SessionWorkspace,
 };
 use agent_infra::local::SqliteAgentStore;
 use chrono::{DateTime, Utc};
@@ -428,4 +429,106 @@ async fn rolls_back_a_failed_v4_to_v5_migration() {
         })
         .unwrap();
     assert_eq!(messages, 2);
+}
+
+#[tokio::test]
+async fn session_workspace_reads_assignment_role_and_root_together() {
+    let db = Database::new();
+    let store = db.open();
+    let with_root = Project::new(
+        agent(),
+        "With Root",
+        None,
+        Vec::new(),
+        Some("/tmp/soma-session-workspace-root"),
+        ProjectStatus::Active,
+        now(),
+    )
+    .unwrap();
+    let without_root = Project::new(
+        agent(),
+        "Without Root",
+        None,
+        Vec::new(),
+        None,
+        ProjectStatus::Active,
+        now(),
+    )
+    .unwrap();
+    store.create_project(with_root.clone()).await.unwrap();
+    store.create_project(without_root.clone()).await.unwrap();
+    let unassigned = scope(21);
+    let inbox = scope(22);
+    let project_worker = scope(23);
+    let project_lead = scope(24);
+    store
+        .assign_session(&inbox, None, SessionRole::Lead, now())
+        .await
+        .unwrap();
+    store
+        .assign_session(
+            &project_worker,
+            Some(with_root.project_id),
+            SessionRole::Worker,
+            now(),
+        )
+        .await
+        .unwrap();
+    store
+        .assign_session(
+            &project_lead,
+            Some(without_root.project_id),
+            SessionRole::Lead,
+            now(),
+        )
+        .await
+        .unwrap();
+
+    // 尚无会话记录按 Inbox Lead 处理。
+    assert_eq!(
+        store.session_workspace(&unassigned).await.unwrap(),
+        SessionWorkspace {
+            project_id: None,
+            role: SessionRole::Lead,
+            workspace_root: None,
+        }
+    );
+    assert_eq!(
+        store.session_workspace(&inbox).await.unwrap(),
+        SessionWorkspace {
+            project_id: None,
+            role: SessionRole::Lead,
+            workspace_root: None,
+        }
+    );
+    assert_eq!(
+        store.session_workspace(&project_worker).await.unwrap(),
+        SessionWorkspace {
+            project_id: Some(with_root.project_id),
+            role: SessionRole::Worker,
+            workspace_root: Some("/tmp/soma-session-workspace-root".to_owned()),
+        }
+    );
+    assert_eq!(
+        store.session_workspace(&project_lead).await.unwrap(),
+        SessionWorkspace {
+            project_id: Some(without_root.project_id),
+            role: SessionRole::Lead,
+            workspace_root: None,
+        }
+    );
+
+    // 删除项目后一次读取即可看到解绑后的 Inbox 归属，不会读到半旧的项目根。
+    store
+        .delete_project(&agent(), with_root.project_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.session_workspace(&project_worker).await.unwrap(),
+        SessionWorkspace {
+            project_id: None,
+            role: SessionRole::Worker,
+            workspace_root: None,
+        }
+    );
 }

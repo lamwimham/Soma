@@ -42,7 +42,12 @@ questions, and project tasks before Worker/routing implementation.
    active Session/Project and request. The desktop `AppState` keeps one active turn per Session
    and allows different Sessions to run concurrently; targeted send/retry/cancel and
    history/workspace/terminal/MCP/dispatch commands accept optional `sessionId`/`projectId`
-   targets, with the stored Session assignment authoritative for `project_id`.
+   targets, with the stored Session assignment authoritative for `project_id`. Turn-starting
+   commands (`send_message`, `retry_turn`, `submit_question_batch`, `answer_question`,
+   `decline_question`) also accept an explicit `inbox` marker: the UI sends `inbox: true` with
+   no `projectId` for Inbox and `inbox: false` with the Project id otherwise, so an Inbox choice
+   cannot be mistaken for "any project". Callers that omit both keep the legacy matching
+   semantics, while an explicit `inbox: true` requires the stored assignment to still be Inbox.
 6. **Derived lifecycle.** Persisted Session state is limited to archive/delete lifecycle. Session
    `running`, `failed`, `cancelled`, and `attention` states are derived from active executions,
    latest execution outcomes, and pending notifications/questions rather than duplicated columns.
@@ -58,12 +63,30 @@ questions, and project tasks before Worker/routing implementation.
 9. **Workspace isolation is enforced at execution.** Each Project binds a validated existing
    absolute workspace folder or a unique host-managed `projects/<project_id>` folder under app
    data; identical/nested roots across Projects are rejected at bind time (`workspace_overlap`).
-   `write_file`, `run_script`, terminal creation, and scoped workspace reads resolve the target
-   Session's Project root in the host (Inbox uses the default configured workspace); missing or
-   removed Project roots fail with `workspace_unavailable` rather than falling back across
-   Projects. Cross-Project file references require explicit user selection. Worker Sessions
-   force Seatbelt Workspace Write confinement for scripts and terminals even under Full Access;
-   Full Access for Lead Sessions cannot be treated as a cross-Project isolation boundary.
+   At turn start the host reads the Session's assignment, role, and Project root together in one
+   `session_workspace` query and pins that snapshot for the whole turn. The snapshot keeps the
+   assignment even when the Project root is temporarily missing; every workspace tool
+   (`write_file`, `run_script`, `list_scripts`, and the read-only workspace tools) rechecks the
+   assignment before using the pinned root, so a merge, delete, reassignment, or root change
+   during a turn fails with `workspace_changed` instead of writing or reading another Project.
+   A root that was missing at turn start stays `workspace_unavailable` for that turn even if the
+   directory reappears. Inbox uses the default configured workspace. Cross-Project file
+   references require explicit user selection. Worker Sessions force Seatbelt Workspace Write
+   confinement for scripts and terminals even under Full Access; Full Access for Lead Sessions
+   cannot be treated as a cross-Project isolation boundary.
+   - **Desktop confirmation.** After resolving the IPC target, the desktop passes the confirmed
+     project (or explicit Inbox) to the host as `ConfirmedProject`. The host compares it with the
+     turn snapshot before loading hooks or admitting input; a mismatch returns
+     `WorkspaceError::Changed` (`workspace_changed`) and leaves history, the previous turn, and
+     the active execution untouched. The UI treats this pre-admission rejection separately from a
+     failed turn: it restores the unsent message to the composer, clears busy state and the
+     optimistic bubble, shows the error without a retry button, and never marks the last turn
+     failed or retries an old execution.
+   - **Pre-tool hooks.** `PreToolUse` command hooks run after tool authorization and before the
+     workspace executor, and may have their own independent side effects under their sandbox and
+     audit. The per-turn pin and `workspace_changed` guarantee cover executor tool effects and
+     read results, not side effects a hook performs before the executor runs. A turn rejected
+     before admission loads no hooks at all.
 10. **Blocks stay a projection.** Phase 1 does not rewrite the existing `blocks`/reasoning
     storage. `AssistantBlock` remains a display projection over committed facts; reasoning
     retention/privacy decisions stay tracked in #213. Project/Session migration only adds ownership
@@ -91,10 +114,13 @@ Schema v5 adds:
 Project binding is host-mediated: create/update validates explicit existing folders or allocates
 the managed per-Project directory, checks overlap against every Project for the Agent (including
 the default Project), and never deletes workspace files when a Project is deleted. `ToolContext`
-carries the `ConversationScope`, and workspace executors resolve the Project root per call; a
-Project switch or focus change never rebuilds host state. Integration tests cover cross-Project
-write/read isolation, Inbox default behavior, overlap rejection, symlink escapes, missing roots,
-and Worker Full Access sandbox enforcement; security boundaries are recorded in
+carries the `ConversationScope`; each turn pins the workspace snapshot at start and binds the
+workspace tool executors to it, and each call rechecks the stored assignment before using the
+root. A Project switch or focus change never rebuilds host state. Integration tests cover
+cross-Project write/read isolation, Inbox default behavior, overlap rejection, symlink escapes,
+missing roots, assignment drift during a turn (merge/delete/reassign), missing roots that
+recover mid-turn, retry after merge, hooks not loaded on confirmed-project mismatch, and Worker
+Full Access sandbox enforcement; security boundaries are recorded in
 [desktop security](desktop-security.md).
 
 ## AskQuestion continuation
