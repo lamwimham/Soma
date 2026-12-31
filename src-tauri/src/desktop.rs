@@ -376,14 +376,14 @@ impl AppState {
     }
 
     /// 持久化权限模式；切换后清除既有会话委托，下一次动作按新权限处理。
+    /// 由宿主在同一把终端锁内更新模式并关闭超出新模式的终端。
     pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), HostError> {
         self.ensure_idle()?;
         let mut settings = read_settings(&self.seed.data_directory);
         settings.set_permission_mode(mode);
         write_settings(&self.seed.data_directory, &settings)
             .map_err(|_| HostError::InvalidConfig)?;
-        self.seed.permission_mode.set(mode);
-        Ok(())
+        self.host().set_permission_mode(mode)
     }
 
     /// 切换工作区根目录：仅允许空闲时选择已存在的绝对目录。

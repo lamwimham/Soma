@@ -179,6 +179,57 @@ impl ActionApprover for FakeApprover {
     }
 }
 
+/// 首次匹配指定动作的授权请求会暂停，直到测试释放；用于稳定复现降级期间的输入竞态。
+#[cfg(target_os = "macos")]
+struct GatedApprover {
+    clock: Arc<Clock>,
+    action_id: &'static str,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[cfg(target_os = "macos")]
+impl GatedApprover {
+    fn new(clock: &Arc<Clock>, action_id: &'static str) -> (Self, Arc<Notify>, Arc<Notify>) {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        (
+            Self {
+                clock: Arc::clone(clock),
+                action_id,
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            },
+            entered,
+            release,
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[async_trait]
+impl ActionApprover for GatedApprover {
+    async fn verify(
+        &self,
+        action: &PreparedAction,
+        evaluation: &PolicyEvaluation,
+        lifetime: TimeDelta,
+        _max_uses: u8,
+    ) -> Result<VerifiedApproval, ApprovalError> {
+        if action.facts().action_id.as_str() == self.action_id {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        let clock = Arc::clone(&self.clock);
+        let service = ApprovalService::new(FakeVerifier, move || clock.now());
+        let challenge = service.start(action, evaluation, lifetime)?;
+        let evidence = challenge.signing_bytes()?;
+        service
+            .verify(challenge, action, evaluation, &evidence)
+            .await
+    }
+}
+
 #[derive(Default)]
 struct ScriptedProvider {
     script: Mutex<VecDeque<Result<ModelResponse, ModelProviderError>>>,
@@ -3590,7 +3641,7 @@ async fn terminal_read_only_denies_open_and_input_and_audits_denials() {
         .open_terminal(&scope(), Uuid::now_v7(), None, None)
         .await
         .unwrap();
-    permission_mode.set(PermissionMode::ReadOnly);
+    host.set_permission_mode(PermissionMode::ReadOnly).unwrap();
     let input_error = host
         .input_terminal(
             &scope(),
@@ -3950,6 +4001,325 @@ async fn terminal_full_access_runs_directly_and_validates_inputs() {
     })
     .await;
     assert!(output.contains("outside-secret"));
+    host.close_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id)
+        .await
+        .unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_full_access_is_closed_by_workspace_write_downgrade_and_new_terminal_is_sandboxed()
+{
+    let directory = TempDirectory::new("terminal-downgrade");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let outside = directory.path().join("outside");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "outside-secret").unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &opened.terminal_id,
+        "sleep 30 & echo $! > child.pid\r",
+    )
+    .await
+    .unwrap();
+    read_terminal_until(&host, &opened.terminal_id, 0, |_, _| {
+        workspace.join("child.pid").exists()
+    })
+    .await;
+    let child_pid: libc::pid_t = std::fs::read_to_string(workspace.join("child.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(child_pid, 0) }, 0);
+
+    host.set_permission_mode(PermissionMode::WorkspaceWrite)
+        .unwrap();
+    assert!(matches!(
+        host.read_terminal(&scope(), &opened.terminal_id, 0),
+        Err(HostError::Terminal(TerminalError::NotFound))
+    ));
+    assert!(matches!(
+        host.resize_terminal(&scope(), &opened.terminal_id, 100, 30),
+        Err(HostError::Terminal(TerminalError::NotFound))
+    ));
+    assert!(matches!(
+        host.input_terminal(
+            &scope(),
+            Uuid::now_v7(),
+            &opened.terminal_id,
+            "printf 'late' > late.txt\r"
+        )
+        .await,
+        Err(HostError::Terminal(TerminalError::NotFound))
+    ));
+    assert!(!workspace.join("late.txt").exists());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let alive = unsafe { libc::kill(child_pid, 0) } == 0;
+        if !alive {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "descendant process {child_pid} survived terminal close"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let reopened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    assert_ne!(reopened.terminal_id, opened.terminal_id);
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &reopened.terminal_id,
+        "printf 'inside' > inside.txt\nprintf 'escape' > ../outside/escape.txt\ncat ../outside/secret.txt\nprintf 'CHECK=%s\\n' done\r",
+    )
+    .await
+    .unwrap();
+    let (output, _cursor, _) = read_terminal_until(&host, &reopened.terminal_id, 0, |output, _| {
+        output.contains("CHECK=done")
+    })
+    .await;
+    assert!(workspace.join("inside.txt").exists());
+    assert!(!outside.join("escape.txt").exists());
+    assert!(!output.contains("outside-secret"));
+    host.close_terminal(&scope(), Uuid::now_v7(), &reopened.terminal_id)
+        .await
+        .unwrap();
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let audited_close = records.iter().any(|record| {
+        let agent_core::audit::AuditEventBody::ExecutionOutcome { outcome, code } =
+            &record.event.body
+        else {
+            return false;
+        };
+        *outcome == agent_core::audit::AuditExecutionOutcome::Cancelled
+            && code.as_str() == "terminal_closed"
+            && record
+                .event
+                .correlation
+                .action_id
+                .as_ref()
+                .is_some_and(|action_id| action_id.as_str() == "terminal.close")
+    });
+    assert!(
+        audited_close,
+        "downgrade close must be audited as terminal.close cancellation: {records:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_read_only_downgrade_closes_all_terminals_and_keeps_denials() {
+    let directory = TempDirectory::new("terminal-readonly-downgrade");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let first = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    let second = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    for terminal in [&first, &second] {
+        host.input_terminal(
+            &scope(),
+            Uuid::now_v7(),
+            &terminal.terminal_id,
+            "printf 'ALIVE%s\\n' '_OK'\r",
+        )
+        .await
+        .unwrap();
+        read_terminal_until(&host, &terminal.terminal_id, 0, |output, _| {
+            output.contains("ALIVE_OK")
+        })
+        .await;
+    }
+    host.set_permission_mode(PermissionMode::ReadOnly).unwrap();
+    for terminal in [&first, &second] {
+        assert!(matches!(
+            host.read_terminal(&scope(), &terminal.terminal_id, 0),
+            Err(HostError::Terminal(TerminalError::NotFound))
+        ));
+        assert!(matches!(
+            host.resize_terminal(&scope(), &terminal.terminal_id, 100, 30),
+            Err(HostError::Terminal(TerminalError::NotFound))
+        ));
+        assert!(matches!(
+            host.input_terminal(
+                &scope(),
+                Uuid::now_v7(),
+                &terminal.terminal_id,
+                "printf 'denied' > denied.txt\r"
+            )
+            .await,
+            Err(HostError::Terminal(TerminalError::PermissionDenied))
+        ));
+    }
+    assert!(matches!(
+        host.open_terminal(&scope(), Uuid::now_v7(), None, None)
+            .await,
+        Err(HostError::Terminal(TerminalError::PermissionDenied))
+    ));
+    assert!(!workspace.join("denied.txt").exists());
+    host.close_terminal(&scope(), Uuid::now_v7(), &first.terminal_id)
+        .await
+        .unwrap();
+    host.close_terminal(&scope(), Uuid::now_v7(), &second.terminal_id)
+        .await
+        .unwrap();
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let forced_closes = records
+        .iter()
+        .filter(|record| {
+            let agent_core::audit::AuditEventBody::ExecutionOutcome { outcome, code } =
+                &record.event.body
+            else {
+                return false;
+            };
+            *outcome == agent_core::audit::AuditExecutionOutcome::Cancelled
+                && code.as_str() == "terminal_closed"
+                && record
+                    .event
+                    .correlation
+                    .action_id
+                    .as_ref()
+                    .is_some_and(|action_id| action_id.as_str() == "terminal.close")
+        })
+        .count();
+    assert_eq!(
+        forced_closes, 2,
+        "both downgraded terminals must be audited as terminal_closed: {records:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_input_racing_downgrade_cannot_reach_pre_downgrade_process() {
+    let directory = TempDirectory::new("terminal-downgrade-race");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace.clone());
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    let (gate, entered, release) = GatedApprover::new(&clock, "terminal.input");
+    config.approver = Arc::new(gate);
+    let host = Arc::new(open_host(
+        config,
+        ScriptedProvider::scripted(Vec::new()),
+        &clock,
+    ));
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    let input_host = Arc::clone(&host);
+    let input_scope = scope();
+    let terminal_id = opened.terminal_id.clone();
+    let input_task = tokio::spawn(async move {
+        input_host
+            .input_terminal(
+                &input_scope,
+                Uuid::now_v7(),
+                &terminal_id,
+                "printf 'raced' > raced.txt\r",
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("input must reach authorization before the downgrade");
+    host.set_permission_mode(PermissionMode::WorkspaceWrite)
+        .unwrap();
+    release.notify_one();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), input_task)
+        .await
+        .expect("input resolves after downgrade")
+        .unwrap();
+    assert!(matches!(
+        result,
+        Err(HostError::Terminal(TerminalError::NotFound))
+            | Err(HostError::Terminal(TerminalError::Closed))
+    ));
+    assert!(!workspace.join("raced.txt").exists());
+    assert!(matches!(
+        host.read_terminal(&scope(), &opened.terminal_id, 0),
+        Err(HostError::Terminal(TerminalError::NotFound))
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn terminal_workspace_write_survives_upgrade_to_full_access() {
+    let directory = TempDirectory::new("terminal-upgrade");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::WorkspaceWrite);
+    let host = open_host(config, ScriptedProvider::scripted(Vec::new()), &clock);
+    let opened = host
+        .open_terminal(&scope(), Uuid::now_v7(), None, None)
+        .await
+        .unwrap();
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &opened.terminal_id,
+        "printf 'SOMA%s\\n' '_READY'\r",
+    )
+    .await
+    .unwrap();
+    read_terminal_until(&host, &opened.terminal_id, 0, |output, _| {
+        output.contains("SOMA_READY")
+    })
+    .await;
+    host.set_permission_mode(PermissionMode::FullAccess)
+        .unwrap();
+    host.input_terminal(
+        &scope(),
+        Uuid::now_v7(),
+        &opened.terminal_id,
+        "printf 'still-%s\\n' 'usable'\r",
+    )
+    .await
+    .unwrap();
+    let (output, _cursor, _) = read_terminal_until(&host, &opened.terminal_id, 0, |output, _| {
+        output.contains("still-usable")
+    })
+    .await;
+    assert!(output.contains("still-usable"));
     host.close_terminal(&scope(), Uuid::now_v7(), &opened.terminal_id)
         .await
         .unwrap();

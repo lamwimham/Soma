@@ -290,6 +290,9 @@ for (const command of ['terminal_read', 'terminal_input', 'terminal_resize', 'te
   assert.ok(app.includes(`'${command}'`), `terminal UI must use ${command}`);
 }
 assert.ok(app.includes('ui.terminal.guide_read_only') && app.includes('button.disabled = !!def.disabled'), 'Guide terminal card must be disabled with explanation in Read Only');
+assert.ok(hostLib.includes('pub fn set_permission_mode') && hostTerminal.includes('close_exceeding'), 'host must close terminals whose launch mode exceeds a downgraded permission mode');
+assert.ok(terminalDocs.includes('set_permission_mode') && terminalDocs.includes('terminal_not_found'), 'terminal docs must record permission-mode downgrade closure');
+assert.ok(security.includes('Terminal permission downgrade') || security.includes('terminal_not_found'), 'security docs must record terminal permission downgrade closure');
 assert.ok(hostTerminal.includes('push_bytes') && hostTerminal.includes('ensure_utf8_locale'), 'host terminal must decode UTF-8 safely and force a UTF-8 locale');
 assert.ok(html.includes('vendor/xterm.js') && html.includes('vendor/xterm.css') && html.includes('vendor/addon-fit.js'), 'index.html must load vendored xterm.js assets');
 assert.ok(xtermSource.length > 100000 && fitSource.includes('FitAddon'), 'vendored xterm.js and fit addon must be present');

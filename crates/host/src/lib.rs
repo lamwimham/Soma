@@ -74,8 +74,8 @@ use agent_core::security::grants::{GrantAccess, GrantId, GrantIssuance, GrantSto
 use agent_core::security::policy::{LocalPolicy, PolicyEvaluation, SubjectTrust, VerifiedPlugin};
 use agent_core::security::{
     ActionContext, ActionDestination, ActionFacts, ActionId, ActionPlugin, ActionProposal,
-    ActionResource, ActionTarget, DataScope, HttpsEndpoint, PermissionModeHandle, PolicyDecision,
-    PreparedAction,
+    ActionResource, ActionTarget, DataScope, HttpsEndpoint, PermissionMode, PermissionModeHandle,
+    PolicyDecision, PreparedAction,
 };
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
 use agent_core::trip::{Trip, TripId, MAX_TRIP_LIST_LIMIT};
@@ -1910,6 +1910,39 @@ impl DesktopHost {
             .map_err(|_| HostError::Audit(AuditStoreError::Unavailable))
     }
 
+    /// 应用新的权限模式：在同一把终端锁内更新共享句柄并关闭启动模式宽于新模式的终端。
+    ///
+    /// 终端输入、读取、缩放与新开终端都在同一把锁内读取当前模式，因此降级期间到达的
+    /// 输入不会进入已不合规的终端，降级后新开的终端也不会沿用旧模式；被关闭的会话按
+    /// 现有 `terminal.close` 审计契约记录为取消（`terminal_closed`）。
+    pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), HostError> {
+        let closed = {
+            let mut terminals = self
+                .terminals
+                .lock()
+                .map_err(|_| TerminalError::Unavailable)?;
+            self.config.permission_mode.set(mode);
+            terminals.close_exceeding(mode)
+        };
+        self.audit_closed_terminals(closed);
+        Ok(())
+    }
+
+    /// 为模式收紧触发的终端关闭写入现有 terminal.close 取消结果，不新增审计事件类型。
+    fn audit_closed_terminals(&self, closed: Vec<terminal::ClosedTerminal>) {
+        for terminal in closed {
+            let Ok(action) = self.prepare_terminal_action(
+                &terminal.scope,
+                Uuid::now_v7(),
+                terminal::CLOSE_ACTION,
+                json!({ "terminal_id": terminal.terminal_id }),
+            ) else {
+                continue;
+            };
+            let _ = self.append_terminal_outcome(&action, "terminal_closed");
+        }
+    }
+
     /// 在授权与权限模式检查后创建 PTY 终端会话。
     pub async fn open_terminal(
         &self,
@@ -1925,7 +1958,7 @@ impl DesktopHost {
             terminal::OPEN_ACTION,
             json!({ "cols": cols, "rows": rows }),
         )?;
-        if self.config.permission_mode.get() == agent_core::security::PermissionMode::ReadOnly {
+        if self.config.permission_mode.get() == PermissionMode::ReadOnly {
             self.append_terminal_outcome(&action, "permission_denied")?;
             return Err(TerminalError::PermissionDenied.into());
         }
@@ -1935,20 +1968,25 @@ impl DesktopHost {
             .resolve(scope)
             .await
             .map_err(|_| TerminalError::Unavailable)?;
-        let requested_mode = self.config.permission_mode.get();
-        // Worker 在 Full Access 下仍按 Workspace Write 沙箱启动终端。
-        let mode = if workspace.role == SessionRole::Worker
-            && requested_mode == agent_core::security::PermissionMode::FullAccess
-        {
-            agent_core::security::PermissionMode::WorkspaceWrite
-        } else {
-            requested_mode
+        let (closed, result) = {
+            let mut terminals = self
+                .terminals
+                .lock()
+                .map_err(|_| TerminalError::Unavailable)?;
+            let requested_mode = self.config.permission_mode.get();
+            let closed = terminals.close_exceeding(requested_mode);
+            // Worker 在 Full Access 下仍按 Workspace Write 沙箱启动终端。
+            let mode = if workspace.role == SessionRole::Worker
+                && requested_mode == PermissionMode::FullAccess
+            {
+                PermissionMode::WorkspaceWrite
+            } else {
+                requested_mode
+            };
+            let result = terminals.open(scope, &workspace.root, mode, cols, rows);
+            (closed, result)
         };
-        let result = self
-            .terminals
-            .lock()
-            .map_err(|_| TerminalError::Unavailable)?
-            .open(scope, &workspace.root, mode, cols, rows);
+        self.audit_closed_terminals(closed);
         match result {
             Ok(opened) => {
                 self.append_terminal_outcome(&action, "completed")?;
@@ -1968,11 +2006,18 @@ impl DesktopHost {
         terminal_id: &str,
         cursor: u64,
     ) -> Result<TerminalSnapshot, HostError> {
-        Ok(self
-            .terminals
-            .lock()
-            .map_err(|_| TerminalError::Unavailable)?
-            .snapshot(scope, terminal_id, cursor)?)
+        let (closed, result) = {
+            let mut terminals = self
+                .terminals
+                .lock()
+                .map_err(|_| TerminalError::Unavailable)?;
+            let mode = self.config.permission_mode.get();
+            let closed = terminals.close_exceeding(mode);
+            let result = terminals.snapshot(scope, terminal_id, cursor);
+            (closed, result)
+        };
+        self.audit_closed_terminals(closed);
+        Ok(result?)
     }
 
     /// 向终端会话写入用户输入；只把字节数等元数据送入策略与审计，不记录原文。
@@ -1991,16 +2036,22 @@ impl DesktopHost {
             terminal::INPUT_ACTION,
             json!({ "terminal_id": terminal_id, "bytes": data.len() }),
         )?;
-        if self.config.permission_mode.get() == agent_core::security::PermissionMode::ReadOnly {
+        if self.config.permission_mode.get() == PermissionMode::ReadOnly {
             self.append_terminal_outcome(&action, "permission_denied")?;
             return Err(TerminalError::PermissionDenied.into());
         }
         self.authorize_terminal_action(&action).await?;
-        let result = self
-            .terminals
-            .lock()
-            .map_err(|_| TerminalError::Unavailable)?
-            .input(scope, &terminal_id, data);
+        let (closed, result) = {
+            let mut terminals = self
+                .terminals
+                .lock()
+                .map_err(|_| TerminalError::Unavailable)?;
+            let mode = self.config.permission_mode.get();
+            let closed = terminals.close_exceeding(mode);
+            let result = terminals.input(scope, &terminal_id, data);
+            (closed, result)
+        };
+        self.audit_closed_terminals(closed);
         match result {
             Ok(()) => {
                 self.append_terminal_outcome(&action, "completed")?;
@@ -2023,11 +2074,18 @@ impl DesktopHost {
     ) -> Result<(), HostError> {
         terminal::validate_size(cols, rows)?;
         let terminal_id = terminal::normalize_id(terminal_id)?;
-        Ok(self
-            .terminals
-            .lock()
-            .map_err(|_| TerminalError::Unavailable)?
-            .resize(scope, &terminal_id, cols, rows)?)
+        let (closed, result) = {
+            let mut terminals = self
+                .terminals
+                .lock()
+                .map_err(|_| TerminalError::Unavailable)?;
+            let mode = self.config.permission_mode.get();
+            let closed = terminals.close_exceeding(mode);
+            let result = terminals.resize(scope, &terminal_id, cols, rows);
+            (closed, result)
+        };
+        self.audit_closed_terminals(closed);
+        Ok(result?)
     }
 
     /// 关闭终端并清理其进程组；未知或已关闭的终端按幂等成功处理。
