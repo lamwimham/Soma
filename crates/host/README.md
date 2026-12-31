@@ -14,13 +14,16 @@ Tauri or webview code; the desktop shell depends on it.
   validates and merges command hook entries, and content-hash gates project-layer hooks until
   trust for that exact file content is confirmed. It also loads a plugin manifest's optional
   `hooks` file inside the plugin directory and drops entries not covered by the manifest
-  capabilities (`hook_*` event capabilities plus `process_spawn`). Config problems become
-  diagnostics rather than errors. See [hook system](../../docs/hook-system.md).
+  capabilities (`hook_*` event capabilities plus `process_spawn` for `command` or
+  `network_outbound` for `http`), and validates that `http` endpoints are absolute HTTPS URLs.
+  Config problems become diagnostics rather than errors. See [hook system](../../docs/hook-system.md).
 - User and plugin hook registration (`user_hooks`): snapshots the hook configuration and
-  `PluginHookSource` list per turn, wraps command hooks as `Interceptor`/`Observer` values after
-  built-ins (user priority 100 with source `user`, plugin priority 200 with source `plugin`),
-  authorizes each run as the L2 `hook.run` action before spawning, projects only the documented
-  payload fields, and appends a `hook_outcome` audit event (untrusted project hooks and
+  `PluginHookSource` list per turn, wraps `command` and `http` hooks as
+  `Interceptor`/`Observer` values after built-ins (user priority 100 with source `user`, plugin
+  priority 200 with source `plugin`), authorizes each run as the L2 `hook.run` action before
+  spawning a process or opening a connection (local destination for `command`, the declared
+  HTTPS endpoint for `http`), projects only the documented payload fields, and appends a
+  `hook_outcome` audit event (with the endpoint for `http`; untrusted project hooks and
   undeclared plugin hooks are audited as `skipped`). `replace_plugin_hooks` swaps the plugin
   sources for later turns.
 - The optional `workspace_root` configuration, which registers the workspace-scoped

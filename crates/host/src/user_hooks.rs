@@ -24,9 +24,9 @@ use agent_core::security::grants::GrantStore;
 use agent_core::security::policy::LocalPolicy;
 use agent_core::security::{
     ActionContext, ActionDestination, ActionFacts, ActionId, ActionProposal, ActionResource,
-    ActionTarget, DataScope, PermissionMode, PreparedAction,
+    ActionTarget, DataScope, HttpsEndpoint, PermissionMode, PreparedAction,
 };
-use agent_infra::hooks::{CommandHandler, HandlerDecision};
+use agent_infra::hooks::{CommandHandler, HandlerDecision, HttpHandler};
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -112,7 +112,7 @@ pub(crate) fn register<'a>(
     hooks
 }
 
-/// 为信任门跳过的项目 hook 各写一条 `Skipped` 审计记录（耗时 0，不启动任何进程）。
+/// 为信任门或能力门跳过的 hook 各写一条 `Skipped` 审计记录（耗时 0，不发起任何运行）。
 pub(crate) fn record_skipped(
     audit: &dyn AuditSink,
     subject: &AuditSubject,
@@ -127,10 +127,11 @@ pub(crate) fn record_skipped(
             correlation: correlation.clone(),
             body: AuditEventBody::HookOutcome {
                 event: skip.event.hook_point(),
-                handler: AuditHookHandlerKind::Command,
+                handler: skip.handler,
                 outcome: HookOutcome::Skipped,
                 code,
                 duration_ms: 0,
+                destination: None,
             },
         };
         audit.append(draft)?;
@@ -155,6 +156,20 @@ impl<'a> UserHook<'a> {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn handler_kind(&self) -> AuditHookHandlerKind {
+        self.config.handler.kind()
+    }
+
+    /// 命令处理器绑定本地动作；http 处理器绑定配置声明的 HTTPS 端点。
+    fn destination(&self) -> Result<ActionDestination, &'static str> {
+        match &self.config.handler {
+            HookHandler::Command { .. } => Ok(ActionDestination::Local),
+            HookHandler::Http { endpoint } => HttpsEndpoint::try_from(endpoint.as_str())
+                .map(ActionDestination::Https)
+                .map_err(|_| "invalid hook endpoint"),
+        }
     }
 
     /// 运行记录与链序中的来源和优先级由配置层决定；插件层保留 `Plugin` 来源。
@@ -255,28 +270,39 @@ impl<'a> UserHook<'a> {
         cx: &HookContext<'_>,
         payload: &Value,
     ) -> (HookOutcome, &'static str, Option<HookDenial>) {
-        let workspace = match &self.runtime.workspace {
-            Some(workspace) => workspace.clone(),
-            None => {
-                return (
-                    HookOutcome::Failed,
-                    HOOK_UNAVAILABLE,
-                    Some(HookDenial::new(
-                        HOOK_UNAVAILABLE,
-                        "hook workspace is unavailable",
-                    )),
+        let timeout = Duration::from_millis(self.config.timeout_ms);
+        let output = match &self.config.handler {
+            HookHandler::Command { command, args } => {
+                let workspace = match &self.runtime.workspace {
+                    Some(workspace) => workspace.clone(),
+                    None => {
+                        return (
+                            HookOutcome::Failed,
+                            HOOK_UNAVAILABLE,
+                            Some(HookDenial::new(
+                                HOOK_UNAVAILABLE,
+                                "hook workspace is unavailable",
+                            )),
+                        )
+                    }
+                };
+                CommandHandler::new(
+                    command.clone(),
+                    args.clone(),
+                    timeout,
+                    workspace,
+                    self.runtime.permission_mode,
                 )
+                .run(cx, payload)
+                .await
+            }
+            HookHandler::Http { endpoint } => {
+                HttpHandler::new(endpoint.clone(), timeout)
+                    .run(cx, payload)
+                    .await
             }
         };
-        let HookHandler::Command { command, args } = &self.config.handler;
-        let handler = CommandHandler::new(
-            command.clone(),
-            args.clone(),
-            Duration::from_millis(self.config.timeout_ms),
-            workspace,
-            self.runtime.permission_mode,
-        );
-        match handler.run(cx, payload).await {
+        match output {
             Ok(output) => match output.decision {
                 HandlerDecision::Allow => (HookOutcome::Ok, HOOK_OK_CODE, None),
                 HandlerDecision::Deny { reason } => (
@@ -304,13 +330,11 @@ impl<'a> UserHook<'a> {
             .ok_or("hook policy is unavailable")?;
         let action_id =
             ActionId::try_from(HOOK_RUN_ACTION.to_owned()).map_err(|_| "invalid hook action")?;
+        let kind = self.handler_kind();
+        let destination = self.destination()?;
         let resource = ActionResource::new(
             self.runtime.agent_did.clone(),
-            format!(
-                "{}/{}",
-                event.hook_point().as_str(),
-                AuditHookHandlerKind::Command.as_str()
-            ),
+            format!("{}/{}", event.hook_point().as_str(), kind.as_str()),
         )
         .map_err(|_| "invalid hook action resource")?;
         let facts = ActionFacts {
@@ -326,7 +350,7 @@ impl<'a> UserHook<'a> {
             target: ActionTarget {
                 resource,
                 data_scope: DataScope::AgentPrivate,
-                destination: ActionDestination::Local,
+                destination,
                 plugin: None,
             },
             policy_revision,
@@ -336,7 +360,7 @@ impl<'a> UserHook<'a> {
                 .map_err(|_| "invalid hook action proposal")?;
         let parameters = json!({
             "event": event.hook_point().as_str(),
-            "handler": AuditHookHandlerKind::Command.as_str(),
+            "handler": kind.as_str(),
             "name": self.name,
         });
         agent_app::security::prepare_action(proposal, facts, parameters)
@@ -353,15 +377,20 @@ impl<'a> UserHook<'a> {
     ) -> Result<(), agent_core::audit::AuditStoreError> {
         let code =
             AuditCode::new(code).map_err(|_| agent_core::audit::AuditStoreError::InvalidEvent)?;
+        let destination = match &self.config.handler {
+            HookHandler::Command { .. } => None,
+            HookHandler::Http { endpoint } => Some(endpoint.clone()),
+        };
         let draft = AuditEventDraft {
             subject: AuditSubject::for_action(action),
             correlation: AuditCorrelation::for_action(action),
             body: AuditEventBody::HookOutcome {
                 event: event.hook_point(),
-                handler: AuditHookHandlerKind::Command,
+                handler: self.handler_kind(),
                 outcome,
                 code,
                 duration_ms,
+                destination,
             },
         };
         self.runtime.audit.append(draft).map(|_| ())

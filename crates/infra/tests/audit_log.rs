@@ -635,6 +635,7 @@ fn reads_records_with_hook_outcome_events_beside_older_kinds() {
                     outcome: HookRunOutcome::Denied,
                     code: AuditCode::new("hook_denied").unwrap(),
                     duration_ms: 12,
+                    destination: None,
                 },
             ))
             .unwrap();
@@ -666,6 +667,7 @@ fn reads_records_with_hook_outcome_events_beside_older_kinds() {
             outcome: HookRunOutcome::Denied,
             code,
             duration_ms: 12,
+            destination: None,
         } if code.as_str() == "hook_denied"
     ));
     assert!(records.iter().all(AuditRecord::hash_matches));

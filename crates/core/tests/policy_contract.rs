@@ -561,3 +561,42 @@ fn wasm_network_outbound_requires_capability_and_destination_binding() {
         Deny
     );
 }
+
+#[test]
+fn hook_run_https_destination_requires_matching_endpoint_rule() {
+    use PolicyDecision::*;
+    use PolicyReason::*;
+    use RiskLevel::*;
+
+    let policy = LocalPolicy::load(Some(
+        r#"{
+            "schema_version": 1,
+            "revision": 3,
+            "rules": [
+                {"action_id": "hook.run", "max_data_scope": "agent_private"},
+                {"action_id": "hook.run", "destination": "https://api.example.test/hooks", "max_data_scope": "agent_private"}
+            ]
+        }"#,
+    ));
+    let evaluate = |destination: ActionDestination| {
+        let mut action = facts("hook.run");
+        action.target.data_scope = DataScope::AgentPrivate;
+        action.target.destination = destination;
+        action.policy_revision = 3.try_into().unwrap();
+        let action = prepare(action);
+        let result = policy.evaluate(&action, VERIFIED, None);
+        (result.decision(), result.reason(), result.risk())
+    };
+    assert_eq!(
+        evaluate(ActionDestination::Local),
+        (RequireApproval, ApprovalRequiredByPolicy, Some(L2))
+    );
+    assert_eq!(
+        evaluate(endpoint("hooks")),
+        (RequireApproval, ApprovalRequiredByPolicy, Some(L2))
+    );
+    assert_eq!(
+        evaluate(endpoint("other")),
+        (Deny, DestinationNotAllowed, Some(L2))
+    );
+}

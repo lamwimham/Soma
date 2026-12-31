@@ -29,6 +29,8 @@ pub const MAX_HOOK_STDOUT_BYTES: usize = 8 * 1024;
 pub const MAX_HOOK_STDERR_BYTES: usize = 8 * 1024;
 /// 拒绝理由上限（字节），超出按 UTF-8 边界截断并加省略号。
 pub const MAX_HOOK_REASON_BYTES: usize = 512;
+/// `http` 处理器响应体上限（字节）；超过即 `hook_invalid_output`。
+pub const MAX_HOOK_HTTP_RESPONSE_BYTES: usize = 8 * 1024;
 
 const BLOCKING_EVENTS: [&str; 2] = ["UserPromptSubmit", "PreToolUse"];
 const OBSERVER_EVENTS: [&str; 2] = ["PostToolUse", "Stop"];
@@ -201,6 +203,90 @@ impl CommandHandler {
             .process_group(0);
         apply_environment(&mut command, self.permission_mode, run_directory);
         Ok(command)
+    }
+}
+
+/// 把投影后的事件 JSON 以 POST 发往声明 HTTPS 端点的适配器。
+///
+/// 端点合法性（HTTPS 校验、策略目标绑定与授权）由宿主在构造前完成；本适配器只负责协议：
+/// 2xx 且可阻断点要求决策 JSON（观察器点忽略响应正文）；非 2xx（含未跟随的重定向）为
+/// `hook_failed`；超时为 `hook_timeout`；响应超限或决策 JSON 无效为 `hook_invalid_output`。
+/// 不跟随重定向、不使用环境代理，响应正文不写入日志或审计。
+pub struct HttpHandler {
+    endpoint: String,
+    timeout: Duration,
+}
+
+impl HttpHandler {
+    pub fn new(endpoint: impl Into<String>, timeout: Duration) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            timeout,
+        }
+    }
+
+    pub async fn run(
+        &self,
+        cx: &HookContext<'_>,
+        input: &Value,
+    ) -> Result<HandlerOutput, HookError> {
+        let blocking = blocking_point(input)?;
+        let payload = serde_json::to_vec(input).map_err(|_| {
+            HookError::new(HOOK_FAILED, "hook input could not be serialized as JSON")
+        })?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|_| HookError::new(HOOK_FAILED, "hook http client is unavailable"))?;
+        let exchange = async {
+            let mut response = client
+                .post(&self.endpoint)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(payload)
+                .send()
+                .await
+                .map_err(map_transport_error)?;
+            if !response.status().is_success() {
+                return Err(HookError::new(
+                    HOOK_FAILED,
+                    "hook endpoint returned a non-success status",
+                ));
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(map_transport_error)? {
+                if body.len() + chunk.len() > MAX_HOOK_HTTP_RESPONSE_BYTES {
+                    return Err(HookError::new(
+                        HOOK_INVALID_OUTPUT,
+                        "hook response exceeded the size limit",
+                    ));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(body)
+        };
+        let body = tokio::select! {
+            result = exchange => result?,
+            _ = tokio::time::sleep(self.timeout) => {
+                return Err(HookError::new(HOOK_TIMEOUT, "hook timed out"));
+            }
+            _ = cx.cancel.cancelled() => {
+                return Err(HookError::new(HOOK_FAILED, "hook was cancelled"));
+            }
+        };
+        if blocking {
+            parse_decision(&body)
+        } else {
+            Ok(HandlerOutput::allow())
+        }
+    }
+}
+
+fn map_transport_error(error: reqwest::Error) -> HookError {
+    if error.is_timeout() {
+        HookError::new(HOOK_TIMEOUT, "hook timed out")
+    } else {
+        HookError::new(HOOK_FAILED, "hook request failed")
     }
 }
 
@@ -837,5 +923,247 @@ mod tests {
             assert_eq!(error.code, HOOK_FAILED);
         }
         assert!(!workspace.exists("marker.txt"));
+    }
+    struct FakeHttpServer {
+        endpoint: String,
+        requests: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl FakeHttpServer {
+        async fn start(responses: Vec<Vec<u8>>, delay: Duration) -> Self {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = Arc::clone(&requests);
+            let task = tokio::spawn(async move {
+                for response in responses {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let request = read_http_request(&mut stream).await;
+                    recorded.lock().unwrap().push(request);
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    use tokio::io::AsyncWriteExt;
+                    let _ = stream.write_all(&response).await;
+                    let _ = stream.shutdown().await;
+                }
+            });
+            Self {
+                endpoint: format!("http://127.0.0.1:{port}/hook"),
+                requests,
+                task,
+            }
+        }
+
+        fn requests(&self) -> Vec<Vec<u8>> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for FakeHttpServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Vec<u8> {
+        use tokio::io::AsyncReadExt;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let header_end = loop {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                return buffer;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if !name.eq_ignore_ascii_case("content-length") {
+                    return None;
+                }
+                value.trim().parse::<usize>().ok()
+            })
+            .unwrap_or(0);
+        while buffer.len() < header_end + content_length {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        }
+        buffer
+    }
+
+    fn http_response(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn http_handler(endpoint: &str, timeout: Duration) -> HttpHandler {
+        HttpHandler::new(endpoint.to_owned(), timeout)
+    }
+
+    #[tokio::test]
+    async fn http_handler_posts_projected_payload_and_reads_allow_or_deny() {
+        let server = FakeHttpServer::start(
+            vec![
+                http_response("200 OK", r#"{"decision":"allow"}"#),
+                http_response(
+                    "200 OK",
+                    r#"{"decision":"deny","reason":"blocked by endpoint"}"#,
+                ),
+            ],
+            Duration::ZERO,
+        )
+        .await;
+        let handler = http_handler(&server.endpoint, Duration::from_secs(2));
+        let cancel = TestCancel::new();
+        let scope = scope();
+        let input = pre_tool_input();
+        let first = handler
+            .run(&cx(&scope, &cancel), &input)
+            .await
+            .expect("allow response");
+        assert_eq!(first.decision, HandlerDecision::Allow);
+        let second = handler
+            .run(&cx(&scope, &cancel), &input)
+            .await
+            .expect("deny response");
+        let HandlerDecision::Deny { reason } = second.decision else {
+            panic!("expected deny");
+        };
+        assert_eq!(reason.as_deref(), Some("blocked by endpoint"));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        let request = String::from_utf8_lossy(&requests[0]).to_string();
+        assert!(request.starts_with("POST /hook HTTP/1.1\r\n"));
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("content-type: application/json"));
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        let payload: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["hook_event_name"], "PreToolUse");
+        assert_eq!(payload["tool_name"], "write_file");
+        assert_eq!(payload["arguments"]["path"], "notes.txt");
+        assert!(!body.contains("system"), "payload is the projection only");
+    }
+
+    #[tokio::test]
+    async fn http_handler_maps_non_success_and_redirect_responses_to_hook_failed() {
+        let server = FakeHttpServer::start(
+            vec![
+                http_response("500 Internal Server Error", "oops"),
+                http_response("302 Found", "moved"),
+                http_response("200 OK", r#"{"decision":"allow"}"#),
+            ],
+            Duration::ZERO,
+        )
+        .await;
+        let handler = http_handler(&server.endpoint, Duration::from_secs(2));
+        let cancel = TestCancel::new();
+        let scope = scope();
+        let failed = handler
+            .run(&cx(&scope, &cancel), &pre_tool_input())
+            .await
+            .expect_err("500 fails");
+        assert_eq!(failed.code, HOOK_FAILED);
+
+        let redirect = handler
+            .run(&cx(&scope, &cancel), &pre_tool_input())
+            .await
+            .expect_err("redirect is not followed");
+        assert_eq!(redirect.code, HOOK_FAILED);
+        assert_eq!(
+            server.requests().len(),
+            2,
+            "redirect target must never be requested"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_handler_maps_timeout_and_cancellation_codes() {
+        let server = FakeHttpServer::start(
+            vec![
+                http_response("200 OK", r#"{"decision":"allow"}"#),
+                http_response("200 OK", r#"{"decision":"allow"}"#),
+            ],
+            Duration::from_millis(900),
+        )
+        .await;
+        let handler = http_handler(&server.endpoint, Duration::from_millis(80));
+        let cancel = TestCancel::new();
+        let scope = scope();
+        let started = Instant::now();
+        let timed_out = handler
+            .run(&cx(&scope, &cancel), &pre_tool_input())
+            .await
+            .expect_err("slow endpoint times out");
+        assert_eq!(timed_out.code, HOOK_TIMEOUT);
+        assert!(started.elapsed() < Duration::from_millis(600));
+
+        cancel.cancel();
+        let cancelled = handler
+            .run(&cx(&scope, &cancel), &pre_tool_input())
+            .await
+            .expect_err("cancelled hook");
+        assert_eq!(cancelled.code, HOOK_FAILED);
+    }
+
+    #[tokio::test]
+    async fn http_handler_rejects_oversized_and_invalid_response_bodies() {
+        let oversized = "x".repeat(MAX_HOOK_HTTP_RESPONSE_BYTES + 1);
+        let server = FakeHttpServer::start(
+            vec![
+                http_response("200 OK", &oversized),
+                http_response("200 OK", "not json"),
+            ],
+            Duration::ZERO,
+        )
+        .await;
+        let handler = http_handler(&server.endpoint, Duration::from_secs(2));
+        let cancel = TestCancel::new();
+        let scope = scope();
+        let too_large = handler
+            .run(&cx(&scope, &cancel), &pre_tool_input())
+            .await
+            .expect_err("oversized response");
+        assert_eq!(too_large.code, HOOK_INVALID_OUTPUT);
+        let invalid = handler
+            .run(&cx(&scope, &cancel), &pre_tool_input())
+            .await
+            .expect_err("invalid decision body");
+        assert_eq!(invalid.code, HOOK_INVALID_OUTPUT);
+    }
+
+    #[tokio::test]
+    async fn http_handler_ignores_response_body_at_observer_points() {
+        let server =
+            FakeHttpServer::start(vec![http_response("204 No Content", "")], Duration::ZERO).await;
+        let handler = http_handler(&server.endpoint, Duration::from_secs(2));
+        let cancel = TestCancel::new();
+        let scope = scope();
+        let event = json!({"hook_event_name": "PostToolUse", "session_id": "session-1", "tool_name": "write_file", "outcome": "ok"});
+        let output = handler
+            .run(&cx(&scope, &cancel), &event)
+            .await
+            .expect("observer accepts empty 2xx body");
+        assert_eq!(output.decision, HandlerDecision::Allow);
+        assert_eq!(server.requests().len(), 1);
     }
 }
