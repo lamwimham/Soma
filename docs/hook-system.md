@@ -275,11 +275,19 @@ and named arguments, not free text.
 ## Observability
 
 Each invocation records `HookRun { point, name, source (Builtin | User | Plugin), duration_ms,
-outcome (Ok | Denied | Failed | Skipped), decision_code }`. `TurnOutcome::hook_runs` already
-carries them; turn events and the per-turn summary UI follow in HOOK-10. User hook runs are also
-persisted as `hook_outcome` audit events (stable code, outcome, duration; no prompt or output
-text), so "which hook ran, how often, how long, what it decided" survives the turn without a
-dedicated hook table or schema migration.
+outcome (Ok | Denied | Failed | Skipped), decision_code }`. `TurnOutcome::hook_runs` carries them
+on completed, stopped, cancelled, and failed turns; a fail-closed `HookDenied` error also carries
+the records collected up to the denial. The desktop `TurnView` exposes the same list as
+`hook_runs` (stable field names, `decision_code` omitted when empty), so no separate
+`model-stream` event is emitted: hook runs settle with the turn result and the UI already
+reconciles on it. The conversation renders a collapsed-per-default `Hooks · N` disclosure per
+turn (plus a textual `N failed or denied` marker when any run was denied or failed) listing each
+run's outcome word, name, source, point, duration, and decision code. Denied and failed rows use
+outcome text and a distinct outline in addition to color. The summary is view state stored in
+turn metadata, not a new persistence table. User hook runs are also persisted as `hook_outcome`
+audit events (stable code, outcome, duration; no prompt or output text), so "which hook ran, how
+often, how long, what it decided" survives the turn without a dedicated hook table or schema
+migration.
 
 ## Invariants and failure modes
 
@@ -298,7 +306,7 @@ dedicated hook table or schema migration.
 | 1 — kernel | Empty chain is identity; ordering by priority then registration; short-circuit; replace; deny; fail-open vs fail-closed per point; cancellation during a hook; payload round-trip contract fixtures |
 | 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; `MemoryContextHook` injects bounded search hits into one tagged user message only when enabled, leaves system prompt/tools/skills unchanged, and fails open (`hook_failed`) on store errors; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
 | 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing and audits the decision; allowed run audits outcome and duration; untrusted project hook skipped and audited, then runs after trust; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
-| 2 — UI | Per-turn summary lists runs, counts, durations, and outcomes; a failed hook is visible without logs |
+| 2 — UI | Turn payload fixture pins `hook_runs` field names (with and without `decision_code`); denied-turn error keeps collected runs; conversation fixture renders a collapsed `Hooks · N` summary, expands to rows with outcome/name/source/duration/decision code, shows the attention marker and text outcome words for denied/failed runs, and keeps the summary on a failed turn without assistant steps; existing rendering tests unchanged |
 | 3 — plugins | Manifest-declared hooks register through the same path; undeclared event or handler is denied; `http` handler requires outbound capability and grant |
 
 ## Rollout

@@ -91,6 +91,16 @@ const labels = {
       memory_search: 'Search memory',
       load_skill: 'Load skill',
     })[name] || name,
+  hookSummary: (count) => `Hooks · ${count}`,
+  hookAttention: (count) => `${count} failed or denied`,
+  hookDetails: 'Hook runs for this turn',
+  hookSourceBuiltin: 'built-in',
+  hookSourceUser: 'user',
+  hookSourcePlugin: 'plugin',
+  hookOutcomeOk: 'ok',
+  hookOutcomeDenied: 'denied',
+  hookOutcomeFailed: 'failed',
+  hookOutcomeSkipped: 'skipped',
 };
 
 function createFakeDocument() {
@@ -1188,6 +1198,102 @@ check('saves incomplete question batches and displays the submitted card in the 
   } finally {
     globalThis.document = previousDoc;
   }
+});
+
+check('renders a collapsible hook summary with visible denied and failed outcomes', () => {
+  const hookRuns = [
+    {
+      point: 'post_tool_use',
+      name: 'memory-context',
+      source: 'builtin',
+      duration_ms: 3,
+      outcome: 'ok',
+    },
+    {
+      point: 'pre_tool_use',
+      name: 'guard',
+      source: 'user',
+      duration_ms: 12,
+      outcome: 'denied',
+      decision_code: 'hook_denied',
+    },
+    {
+      point: 'post_model_call',
+      name: 'audit',
+      source: 'user',
+      duration_ms: 850,
+      outcome: 'failed',
+      decision_code: 'hook_timeout',
+    },
+  ];
+  const { container } = renderTurns(
+    [
+      { message_id: 1, role: 'user', text: 'use a hook' },
+      { message_id: 2, role: 'assistant', text: 'Done.' },
+    ],
+    { turnMeta: { 'turn-1': { status: 'completed', hookRuns } } },
+  );
+  const toggle = container.querySelector('.turn-hooks-toggle');
+  assert.ok(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.match(toggle.textContent, /Hooks · 3/);
+  assert.match(toggle.textContent, /2 failed or denied/);
+  const body = container.querySelector('.turn-hooks-body');
+  assert.equal(body.hidden, true);
+  assert.equal(toggle.getAttribute('aria-controls'), body.id);
+
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(body.hidden, false);
+  const rows = container.querySelectorAll('.hook-run');
+  assert.equal(rows.length, 3);
+  assert.deepEqual(
+    rows.map((row) => row.dataset.outcome),
+    ['ok', 'denied', 'failed'],
+  );
+  assert.match(rows[0].textContent, /memory-context/);
+  assert.match(rows[0].textContent, /built-in/);
+  assert.match(rows[0].textContent, /3 ms/);
+  assert.match(rows[1].textContent, /denied/);
+  assert.match(rows[1].textContent, /guard/);
+  assert.match(rows[1].textContent, /hook_denied/);
+  assert.ok(rows[1].dataset.point === 'pre_tool_use');
+  assert.match(rows[2].textContent, /failed/);
+  assert.match(rows[2].textContent, /hook_timeout/);
+  assert.match(rows[2].textContent, /850 ms/);
+});
+
+check('keeps hook summary visible on a failed turn without assistant steps', () => {
+  const { container } = renderTurns(
+    [{ message_id: 1, role: 'user', text: 'blocked prompt' }],
+    {
+      turnMeta: {
+        'turn-1': {
+          status: 'failed',
+          hookRuns: [
+            {
+              point: 'user_prompt_submit',
+              name: 'block-prompt',
+              source: 'user',
+              duration_ms: 5,
+              outcome: 'denied',
+              decision_code: 'hook_denied',
+            },
+          ],
+        },
+      },
+    },
+  );
+  const toggle = container.querySelector('.turn-hooks-toggle');
+  assert.ok(toggle);
+  assert.match(toggle.textContent, /Hooks · 1/);
+  assert.match(toggle.textContent, /1 failed or denied/);
+  toggle.click();
+  assert.equal(container.querySelector('.turn-hooks-body').hidden, false);
+  const row = container.querySelector('.hook-run');
+  assert.equal(row.dataset.outcome, 'denied');
+  assert.equal(row.dataset.source, 'user');
+  assert.match(row.textContent, /block-prompt/);
 });
 
 console.log(`\n${passed} conversation rendering checks passed`);

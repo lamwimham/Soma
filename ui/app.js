@@ -254,6 +254,16 @@ const state = {
         });
       },
       turnLabel: (index) => formatText('ui.activity.turn', { index: String(index) }),
+      hookSummary: (count) => formatText('ui.hooks.summary', { count: String(count) }),
+      hookAttention: (count) => formatText('ui.hooks.attention', { count: String(count) }),
+      hookDetails: text('a11y.hook_runs'),
+      hookSourceBuiltin: text('ui.hooks.source.builtin'),
+      hookSourceUser: text('ui.hooks.source.user'),
+      hookSourcePlugin: text('ui.hooks.source.plugin'),
+      hookOutcomeOk: text('ui.hooks.outcome.ok'),
+      hookOutcomeDenied: text('ui.hooks.outcome.denied'),
+      hookOutcomeFailed: text('ui.hooks.outcome.failed'),
+      hookOutcomeSkipped: text('ui.hooks.outcome.skipped'),
       toolTitle: (name) => {
         const key = TOOL_TITLE_KEYS[String(name || '')];
         return key ? text(key) : String(name || '');
@@ -3964,7 +3974,12 @@ const state = {
           turn && turn.stats && typeof turn.stats.duration_ms === 'number'
             ? turn.stats.duration_ms
             : null;
-        state.turnMeta[lastTurn.id] = { status, durationMs };
+        const hookRuns = turn && Array.isArray(turn.hook_runs) ? turn.hook_runs : [];
+        state.turnMeta[lastTurn.id] = {
+          status,
+          durationMs,
+          ...(hookRuns.length ? { hookRuns } : {}),
+        };
       }
     }
     storeSessionMessages(state.serverMessages, state.turnMeta);
