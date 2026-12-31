@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use agent_app::memory::MemoryService;
+use agent_app::memory::{MemoryDraft, MemoryService};
 use agent_app::memory_sync::MemorySyncService;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
@@ -241,49 +241,56 @@ async fn offline_replicas_converge_with_selective_sync_tombstones_and_no_resurre
 
     let shared = mem_a
         .capture(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Window seat on trains".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Window seat on trains".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let candidate = mem_a
         .propose(
-            agent.clone(),
-            MemoryKind::Note,
-            "Candidate never syncs".to_owned(),
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Candidate never syncs".to_owned(),
+                MemoryProvenance::AgentInferred,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let secret = mem_a
-        .capture_scoped_with_sensitivity(
-            agent.clone(),
-            MemoryScopeKind::Global,
-            None,
-            MemoryKind::Note,
-            "Door code 4821".to_owned(),
-            MemorySensitivity::SecretRef,
-            MemoryProvenance::UserAuthored,
-            Some("vault:entry-1".to_owned()),
-            t0(),
+        .capture(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Door code 4821".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_scope(MemoryScopeKind::Global, None)
+            .with_sensitivity(MemorySensitivity::SecretRef)
+            .with_source_ref(Some("vault:entry-1".to_owned())),
         )
         .await
         .unwrap();
     let session = mem_a
-        .capture_scoped(
-            agent.clone(),
-            MemoryScopeKind::Session,
-            Some("conversation-1".to_owned()),
-            MemoryKind::Note,
-            "Transient session scratchpad".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+        .capture(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Transient session scratchpad".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_scope(MemoryScopeKind::Session, Some("conversation-1".to_owned()))
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -337,23 +344,27 @@ async fn offline_replicas_converge_with_selective_sync_tombstones_and_no_resurre
     .await;
     let extra_a = mem_a
         .capture(
-            agent.clone(),
-            MemoryKind::Fact,
-            "Passport expires in June".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0() + chrono::TimeDelta::seconds(11),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Fact,
+                "Passport expires in June".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0() + chrono::TimeDelta::seconds(11),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let extra_b = mem_b
         .capture(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Loves matcha".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0() + chrono::TimeDelta::seconds(21),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Loves matcha".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0() + chrono::TimeDelta::seconds(21),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -498,12 +509,14 @@ async fn duplicate_delivery_is_idempotent_and_revoked_or_keyless_devices_fail_cl
 
     let item = mem_a
         .capture(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Vegetarian meals".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Vegetarian meals".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -523,12 +536,14 @@ async fn duplicate_delivery_is_idempotent_and_revoked_or_keyless_devices_fail_cl
     relay.revoke("device-b");
     let offline = mem_b
         .capture(
-            agent.clone(),
-            MemoryKind::Note,
-            "Queued while revoked".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0() + chrono::TimeDelta::seconds(5),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Queued while revoked".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0() + chrono::TimeDelta::seconds(5),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -573,23 +588,28 @@ async fn schema_v14_gates_triggers_until_sync_activation_and_backfills_eligible_
         let memory = MemoryService::new(&store);
         let item = memory
             .capture(
-                agent.clone(),
-                MemoryKind::Preference,
-                "Legacy window seat".to_owned(),
-                MemoryProvenance::UserAuthored,
-                None,
-                t0(),
+                MemoryDraft::new(
+                    agent.clone(),
+                    MemoryKind::Preference,
+                    "Legacy window seat".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    t0(),
+                )
+                .with_source_ref(None),
             )
             .await
             .unwrap();
         eligible_id = item.memory_id;
         let candidate = memory
             .propose(
-                agent.clone(),
-                MemoryKind::Note,
-                "Legacy candidate".to_owned(),
-                None,
-                t0(),
+                MemoryDraft::new(
+                    agent.clone(),
+                    MemoryKind::Note,
+                    "Legacy candidate".to_owned(),
+                    MemoryProvenance::AgentInferred,
+                    t0(),
+                )
+                .with_source_ref(None),
             )
             .await
             .unwrap();
@@ -639,12 +659,14 @@ async fn schema_v14_gates_triggers_until_sync_activation_and_backfills_eligible_
     let memory = MemoryService::new(&store);
     memory
         .capture(
-            agent.clone(),
-            MemoryKind::Fact,
-            "Captured while sync is not activated".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Fact,
+                "Captured while sync is not activated".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -706,23 +728,27 @@ async fn sync_preserves_agent_scope_and_merges_confirmed_supersession() {
 
     let original = mem_a
         .capture(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Prefers morning flights".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers morning flights".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let other = mem_a
         .capture(
-            other_agent.clone(),
-            MemoryKind::Preference,
-            "Other agent private".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                other_agent.clone(),
+                MemoryKind::Preference,
+                "Other agent private".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -764,11 +790,14 @@ async fn sync_preserves_agent_scope_and_merges_confirmed_supersession() {
     // 候选条目补充 supersedes 后确认，旧条目 superseded 状态随同步收敛。
     let mut replacement = mem_a
         .propose(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Prefers afternoon flights".to_owned(),
-            None,
-            t0() + chrono::TimeDelta::seconds(39),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers afternoon flights".to_owned(),
+                MemoryProvenance::AgentInferred,
+                t0() + chrono::TimeDelta::seconds(39),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -902,38 +931,42 @@ async fn non_global_scoped_memories_stay_local_until_containers_sync() {
     let mem_a = MemoryService::new(&store_a);
     let global = mem_a
         .capture(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Global preference".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Global preference".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let trip = mem_a
-        .capture_scoped(
-            agent.clone(),
-            MemoryScopeKind::Trip,
-            Some(Uuid::now_v7().to_string()),
-            MemoryKind::Note,
-            "Trip-only note".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+        .capture(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Trip-only note".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_scope(MemoryScopeKind::Trip, Some(Uuid::now_v7().to_string()))
+            .with_source_ref(None),
         )
         .await
         .unwrap();
     let project = mem_a
-        .capture_scoped(
-            agent.clone(),
-            MemoryScopeKind::Project,
-            Some(Uuid::now_v7().to_string()),
-            MemoryKind::Note,
-            "Project-only note".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+        .capture(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Project-only note".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_scope(MemoryScopeKind::Project, Some(Uuid::now_v7().to_string()))
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -968,12 +1001,14 @@ async fn large_local_backlog_survives_remote_apply_without_watermark_loss() {
     let mem_a = MemoryService::new(&store_a);
     let shared = mem_a
         .capture(
-            agent.clone(),
-            MemoryKind::Fact,
-            "Initial shared".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Fact,
+                "Initial shared".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -985,12 +1020,14 @@ async fn large_local_backlog_survives_remote_apply_without_watermark_loss() {
         backlog.push(
             mem_a
                 .capture(
-                    agent.clone(),
-                    MemoryKind::Note,
-                    format!("Backlog item {offset}"),
-                    MemoryProvenance::UserAuthored,
-                    None,
-                    t0() + chrono::TimeDelta::seconds(offset + 1),
+                    MemoryDraft::new(
+                        agent.clone(),
+                        MemoryKind::Note,
+                        format!("Backlog item {offset}"),
+                        MemoryProvenance::UserAuthored,
+                        t0() + chrono::TimeDelta::seconds(offset + 1),
+                    )
+                    .with_source_ref(None),
                 )
                 .await
                 .unwrap(),
@@ -1036,12 +1073,14 @@ async fn partial_batch_failure_keeps_pull_cursor_and_retries_idempotently() {
     let sync_b = MemorySyncService::new(&store_b, &cipher, &relay, "device-b");
     let item = MemoryService::new(&store_a)
         .capture(
-            agent.clone(),
-            MemoryKind::Fact,
-            "First ordered item".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            t0(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Fact,
+                "First ordered item".to_owned(),
+                MemoryProvenance::UserAuthored,
+                t0(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();

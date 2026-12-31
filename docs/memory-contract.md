@@ -36,7 +36,15 @@ without rewriting their payloads.
 Raw prompts, model responses, Skill content, and tool results never become durable memory
 silently. The application exposes three write paths:
 
-1. **Explicit user save** (`memory_capture`) creates an active, user-authored entry.
+All three write paths share `MemoryDraft` (`agent_did`, kind, content, provenance, source
+reference, scope, sensitivity, timestamp) and a single `MemoryService::capture` / `propose` /
+`write` API instead of combinatorial scoped/sensitivity methods. Public tools, IPC, and UI use
+the addressable scopes `global`, `project`, and `trip` (`MemoryScopeKind::is_addressable`);
+`session` remains internal/local-only storage vocabulary and is rejected by public entry points.
+
+1. **Explicit user save** (`memory_capture`) creates an active, user-authored entry; Tauri/UI
+   accept structured kind, scope, sensitivity (`normal`/`sensitive`/`secret_ref`), and opaque
+   `source_ref` fields (required by core for `secret_ref`).
 2. **Model proposal** (`memory_propose`, action `memory.write`) creates a `candidate` with
    provenance `agent_inferred`. Candidates are excluded from search and model context until the
    user confirms them (`memory_confirm`) or dismisses them (`memory_dismiss`, which archives the
@@ -68,7 +76,10 @@ punctuation queries such as `%_` that a token index cannot answer. FTS and trigg
 memory UUID.
 
 `MemoryStore::list(agent_did, status, limit)` returns entries in the same stable order for the
-candidate review surface and runtime profile selection.
+candidate review surface and runtime profile selection. `MemoryRetrievalService` is the shared
+application retrieval entry point: query paths share query bounds/embedder behavior, and
+`select_profile_items` owns the deterministic profile filter/order used by the service and
+context assembly.
 
 ## Sensitivity, redaction, and data controls
 
@@ -83,12 +94,14 @@ cards surface sensitivity and redaction cues, while inspect views show both fiel
 
 IPC data controls are agent-scoped and user-initiated: `memory_export` returns active retained
 entries (optionally filtered by `global` or a scoped `scope_id`, at most 100), and `memory_forget`
-deletes matching entries or all entries for the active agent. The Memory pane provides an
-**Export** download and a two-click **Forget all/Forget scope** confirmation; a scope filter
-(All/Global/Project/Trip) applies to search, export, forget, and pending candidate display;
-candidate items show sensitivity labels and inspect shows sensitivity, redaction, last-used, and
-use-count metadata. Export and forget never cross `agent_did` boundaries and never bypass local storage
-ownership.
+deletes matching entries or all entries for the active agent. The Memory pane provides structured
+scope options from `memory_scope_options` (all/global plus the agent's projects and trips, without
+client-side `kind:id` parsing or a 50-trip truncation), an **Export** download, and a two-click
+**Forget all/Forget scope** confirmation; the selected scope applies to search, export, forget,
+capture, and pending candidate display. Capture exposes kind, scope, sensitivity, and secret
+reference fields. Candidate items show sensitivity labels and inspect shows sensitivity,
+redaction, last-used, and use-count metadata. Export and forget never cross `agent_did` boundaries
+and never bypass local storage ownership.
 
 ## Retrieval, usage feedback, and hybrid ranking
 
@@ -102,7 +115,8 @@ validity at `as_of`. `memory_search` exposes optional scope/kind filters while a
 candidate/archived/superseded/expired exclusions remain enforced.
 
 Hybrid retrieval is opt-in through `AgentLoopConfig.memory_embedder` (an `Arc<dyn MemoryEmbedder>`
-port defaulting to `None`). The local SQLite adapter stores per-entry vectors in the schema v12
+port defaulting to `None`) and is applied consistently by `MemoryRetrievalService` for tools, the
+query-recall hook, and host search. The local SQLite adapter stores per-entry vectors in the schema v12
 `memory_embeddings` table (cascade-deleted with the entry) and falls back to FTS5/literal search
 when no embedder is configured or embedding fails. When embeddings succeed, results rank by a
 weighted blend of lexical match, cosine similarity, confidence, recency, and pinning with stable
@@ -191,10 +205,11 @@ conversation checkpoint and before history. It contains:
 The block is explicitly labelled background reference data that grants no permissions and
 cannot override the user's current message. It is never added to the system prompt, and
 candidate, archived, superseded, expired, note, knowledge, and past-trip-insight entries are
-excluded. `AgentLoopConfig.memory_context_enabled` defaults to `false` to keep headless tests
-and callers deterministic; the desktop host enables it.
+excluded. Profile injection is controlled independently by
+`AgentLoopConfig.memory_profile_enabled` (default `false`; desktop enables it). Query recall is
+controlled by `AgentLoopConfig.memory_recall_enabled` (default `false`; desktop enables it).
 
-The same flag also registers the built-in `memory-context` hook at `ContextAssemble`, which
+`memory_recall_enabled` registers the built-in `memory-context` hook at `ContextAssemble`, which
 searches active memory for the current user message (same 512-byte query bound as
 `memory_search`, up to `max_memory_results` hits) and appends them as a separate
 `<hook-context source="memory">` tagged user message placed after `<runtime-context>` and before

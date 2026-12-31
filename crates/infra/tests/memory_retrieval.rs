@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use agent_app::memory::MemoryService;
+use agent_app::memory::{MemoryDraft, MemoryService};
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
     MemoryKind, MemoryProvenance, MemoryQuery, MemoryScopeKind, MemoryStatus, MemoryStore,
@@ -50,12 +50,14 @@ async fn stores_vectors_roundtrip_and_cascades_on_memory_delete() {
     let service = MemoryService::new(&store);
     let item = service
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers flights".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers flights".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -108,26 +110,30 @@ async fn query_filters_kind_status_and_scope_and_migration_v12_adds_vector_table
         let store = db.open();
         let service = MemoryService::new(&store);
         let item = service
-            .capture_scoped(
-                owner.clone(),
-                MemoryScopeKind::Trip,
-                Some("trip-1".to_owned()),
-                MemoryKind::Constraint,
-                "Needs vegetarian meals".to_owned(),
-                MemoryProvenance::UserAuthored,
-                None,
-                now(),
+            .capture(
+                MemoryDraft::new(
+                    owner.clone(),
+                    MemoryKind::Constraint,
+                    "Needs vegetarian meals".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    now(),
+                )
+                .with_scope(MemoryScopeKind::Trip, Some("trip-1".to_owned()))
+                .with_source_ref(None),
             )
             .await
             .unwrap();
         item_id = item.memory_id;
         let candidate = service
             .propose(
-                owner.clone(),
-                MemoryKind::Preference,
-                "Window seat candidate".to_owned(),
-                None,
-                now(),
+                MemoryDraft::new(
+                    owner.clone(),
+                    MemoryKind::Preference,
+                    "Window seat candidate".to_owned(),
+                    MemoryProvenance::AgentInferred,
+                    now(),
+                )
+                .with_source_ref(None),
             )
             .await
             .unwrap();

@@ -75,7 +75,9 @@ pub struct AgentLoopConfig {
     /// 当前桌面权限模式；每轮组装模型上下文时读取实时值并写入系统提示。
     pub permission_mode: PermissionModeHandle,
     /// 是否在模型中注入当前时间与已确认的稳定画像记忆；桌面宿主开启，默认关闭以保持测试确定性。
-    pub memory_context_enabled: bool,
+    pub memory_profile_enabled: bool,
+    /// 是否按当前用户消息执行记忆检索 hook；与画像注入独立配置。
+    pub memory_recall_enabled: bool,
     /// 是否在模型中注入按时间确定性选择的 `<active-trip>` 背景段；桌面宿主开启。
     pub trip_context_enabled: bool,
     /// 可选的本地混合检索 embedding 端口；默认 None 表示仅 FTS/字面检索。
@@ -110,7 +112,8 @@ impl Default for AgentLoopConfig {
             max_summary_bytes: 16 * 1024,
             max_compactions_per_turn: 2,
             permission_mode: PermissionModeHandle::default(),
-            memory_context_enabled: false,
+            memory_profile_enabled: false,
+            memory_recall_enabled: false,
             trip_context_enabled: false,
             memory_embedder: None,
             memory_extraction_enabled: false,
@@ -355,9 +358,10 @@ impl<'a> AgentLoop<'a> {
         memory: &'a dyn MemoryStore,
         config: &AgentLoopConfig,
     ) -> Hooks<'a> {
-        if config.memory_context_enabled {
-            hooks.with_context(Arc::new(MemoryContextHook::new(
+        if config.memory_recall_enabled {
+            hooks.with_context(Arc::new(MemoryContextHook::with_embedder(
                 memory,
+                config.memory_embedder.clone(),
                 config.max_memory_results,
             )))
         } else {
@@ -1157,7 +1161,7 @@ impl<'a> AgentLoop<'a> {
             facts.instructions,
             self.config.permission_mode.get(),
         );
-        if self.config.memory_context_enabled {
+        if self.config.memory_profile_enabled {
             context = context.with_memory_context(self.memory, &facts.scope.agent_did, facts.now);
         }
         if self.config.trip_context_enabled {

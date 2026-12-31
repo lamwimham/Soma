@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::memory::{MemoryService, MemoryServiceError};
+use crate::memory::{MemoryDraft, MemoryService, MemoryServiceError};
 
 #[derive(Debug, Error)]
 pub enum TripServiceError {
@@ -590,15 +590,10 @@ impl<'a> TripService<'a> {
         self.ensure_mutable(&agent_did, trip_id).await?;
         let scope_id = Uuid::from(trip_id).to_string();
         Ok(MemoryService::new(self.memory)
-            .capture_scoped(
-                agent_did,
-                MemoryScopeKind::Trip,
-                Some(scope_id),
-                kind,
-                content,
-                provenance,
-                source_ref,
-                now,
+            .capture(
+                MemoryDraft::new(agent_did, kind, content, provenance, now)
+                    .with_scope(MemoryScopeKind::Trip, Some(scope_id))
+                    .with_source_ref(source_ref),
             )
             .await?)
     }

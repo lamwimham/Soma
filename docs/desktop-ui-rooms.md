@@ -478,8 +478,10 @@ The approval UI commands/events, LocalAuthentication/Windows Hello coupling, and
   Confirmed entries become active and enter later search/profile context; dismissed entries are
   archived. The section stays hidden when there are no suggestions.
 - **Search** calls `memory_search` with a non-empty query and renders matching active items.
-  **Save** calls `memory_capture`, prepends the new item when no search is active, and reports the
-  catalog confirmation.
+  **Save** calls `memory_capture` with structured kind, selected scope, sensitivity, and optional
+  secret reference, prepends the new item when no search is active, and reports the catalog
+  confirmation. Scope options come from `memory_scope_options` so projects/trips are not hidden by
+  a client-side limit.
 - **Inspect** calls `memory_inspect` and reveals the memory ID, status, source, updated time,
   confidence, optional validity end, and scope inline. **Delete** requires a second **Confirm
   delete** click, then calls `memory_delete` and removes the item; a restart re-searches from the
@@ -570,7 +572,8 @@ New or extended Tauri commands:
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
 | `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode, closes open terminals whose launch mode exceeds the new mode, and returns `Ok(())`; rejected while a turn is active. |
 | `memory_search` | `query`, `limit?` | Matching agent-scoped `MemoryView` items, at most the requested limit. |
-| `memory_capture` | `content` | New `MemoryView` with fact kind, user-authored source, and the desktop reference. |
+| `memory_scope_options` | — | Structured `{ scope_kind, scope_id, name }` options for all/global plus agent projects and trips. |
+| `memory_capture` | `content`, `kind?`, `scopeKind?`, `scopeId?`, `sensitivity?`, `sourceRef?` | New `MemoryView` with structured kind/scope/sensitivity/reference and user-authored provenance. |
 | `memory_inspect` | `memoryId` | The inspected `MemoryView` (Tauri camelCase argument). |
 | `memory_delete` | `memoryId` | `Ok(())`; removes the item from the agent-scoped store. |
 | `memory_candidates` | `limit?` | Pending candidate `MemoryView` items from model proposals, at most the requested limit. |

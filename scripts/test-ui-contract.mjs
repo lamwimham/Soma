@@ -700,6 +700,17 @@ for (const key of [
   'ui.memory.scope.global',
   'ui.memory.scope.project',
   'ui.memory.scope.trip',
+  'ui.memory.kind',
+  'ui.memory.kind.fact',
+  'ui.memory.kind.preference',
+  'ui.memory.kind.knowledge',
+  'ui.memory.kind.profile',
+  'ui.memory.kind.constraint',
+  'ui.memory.kind.relationship',
+  'ui.memory.kind.past_trip_insight',
+  'ui.memory.kind.note',
+  'ui.memory.source_ref',
+  'ui.memory.source_ref_placeholder',
   'ui.memory.forget_scope',
   'ui.memory.last_used',
   'ui.memory.use_count',
@@ -717,11 +728,25 @@ for (const key of [
   assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
   assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
 }
-for (const command of ['memory_export', 'memory_forget']) {
+for (const command of ['memory_export', 'memory_forget', 'memory_scope_options']) {
   assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
   assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
   assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
 }
+assert.ok(
+  html.includes('id="memoryCaptureKind"') &&
+    html.includes('id="memoryCaptureSourceRef"') &&
+    html.includes('value="secret_ref"'),
+  'Memory capture must expose kind, source-reference, and secret_ref sensitivity controls',
+);
+assert.ok(
+  app.includes('memory_scope_options') &&
+    !app.includes('parseMemoryScopeValue') &&
+    app.includes('memoryScopeFromIndex') &&
+    app.includes('memoryScopes'),
+  'Memory scope options must be structured host data instead of client kind:id parsing',
+);
+
 assert.ok(
   html.includes('id="memoryExportBtn"') &&
     html.includes('id="memoryForgetBtn"') &&

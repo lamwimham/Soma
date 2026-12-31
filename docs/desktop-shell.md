@@ -58,8 +58,8 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   (process groups are killed and removal is audited). It is rejected while a turn is active. The
   app-bar selector reads the initial value from `bootstrap`. It does not manage approval sessions
   because the desktop has none.
-- `memory_search`, `memory_capture`, `memory_inspect`, `memory_delete`, `memory_candidates`,
-  `memory_confirm`, and `memory_dismiss` back the Memory pane (search, save, inspect, delete,
+- `memory_search`, `memory_scope_options`, `memory_capture`, `memory_inspect`, `memory_delete`,
+  `memory_candidates`, `memory_confirm`, and `memory_dismiss` back the Memory pane (search, save, inspect, delete,
   and review model-proposed candidates before they become active). `list_skills`, `refresh_skills`, and `skill_content`
   back the **Skills** drawer (discovery, refresh, on-demand inspection). `mcp_servers`,
   `mcp_config_error`, `mcp_connect`, `mcp_disconnect`, `mcp_reconnect`, `mcp_enable`,

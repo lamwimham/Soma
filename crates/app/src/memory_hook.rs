@@ -1,36 +1,49 @@
 //! 内置 `ContextAssemble` hook：按当前用户消息检索相关记忆并作为不可信背景注入。
 //!
-//! 仅在 `AgentLoopConfig::memory_context_enabled` 开启时由 `AgentLoop::with_dispatch` 注册；
+//! 仅在 `AgentLoopConfig::memory_recall_enabled` 开启时由 `AgentLoop::with_dispatch` 注册；
 //! 文本只通过 `insert_untrusted_context` 以 `<hook-context source="memory">` 进入 user 消息，
 //! 不触碰 system prompt、工具列表或技能摘要。检索失败与预算拒绝都保持原计划（fail-open）。
 
 use agent_core::hook::{HookContext, HookDenial, Interceptor, HOOK_FAILED};
+use std::sync::Arc;
+
 use agent_core::memory::{
-    MemoryMatch, MemoryQuery, MemoryScopeKind, MemoryStore, MAX_MEMORY_QUERY_LIMIT,
+    MemoryEmbedder, MemoryMatch, MemoryQuery, MemoryScopeKind, MemoryStore, MAX_MEMORY_QUERY_LIMIT,
 };
 use agent_core::model::{ModelMessage, ModelRole};
 use async_trait::async_trait;
 
 use crate::context::{insert_untrusted_context, is_background_message, ContextPlan};
-use crate::tools::MEMORY_QUERY_MAX_BYTES;
+use crate::memory::{
+    MemoryRetrievalService, MEMORY_CONTEXT_ITEM_BYTES, MEMORY_CONTEXT_MAX_BYTES,
+    MEMORY_QUERY_MAX_BYTES,
+};
 
 /// 注入内容的来源标签，稳定字符串。
 pub const MEMORY_CONTEXT_SOURCE: &str = "memory";
 
-const MAX_MEMORY_ITEM_BYTES: usize = 400;
-const MAX_MEMORY_CONTEXT_BYTES: usize = 2048;
 const HEADER: &str = "Relevant long-term memories for the current user message. They may be incomplete; the current message takes precedence.";
 
 /// 使用 Agent 自身 `MemoryStore` 检索当前输入相关记忆的内置 hook。
 pub struct MemoryContextHook<'a> {
     memory: &'a dyn MemoryStore,
+    embedder: Option<Arc<dyn MemoryEmbedder>>,
     limit: usize,
 }
 
 impl<'a> MemoryContextHook<'a> {
     pub fn new(memory: &'a dyn MemoryStore, limit: usize) -> Self {
+        Self::with_embedder(memory, None, limit)
+    }
+
+    pub fn with_embedder(
+        memory: &'a dyn MemoryStore,
+        embedder: Option<Arc<dyn MemoryEmbedder>>,
+        limit: usize,
+    ) -> Self {
         Self {
             memory,
+            embedder,
             limit: limit.clamp(1, MAX_MEMORY_QUERY_LIMIT),
         }
     }
@@ -54,9 +67,8 @@ impl Interceptor<ContextPlan> for MemoryContextHook<'_> {
             .map_err(|_| HookDenial::new(HOOK_FAILED, "memory context query is invalid"))?
             .with_scope(MemoryScopeKind::Global, None)
             .at(cx.now);
-        let matches = self
-            .memory
-            .search(&cx.scope.agent_did, &query)
+        let matches = MemoryRetrievalService::with_embedder(self.memory, self.embedder.as_deref())
+            .search(&cx.scope.agent_did, query)
             .await
             .map_err(|_| HookDenial::new(HOOK_FAILED, "memory search unavailable"))?;
         let text = format_matches(&matches, self.limit);
@@ -92,9 +104,9 @@ fn format_matches(matches: &[MemoryMatch], limit: usize) -> String {
         if content.is_empty() {
             continue;
         }
-        let content = bounded_content(&content, MAX_MEMORY_ITEM_BYTES);
+        let content = bounded_content(&content, MEMORY_CONTEXT_ITEM_BYTES);
         let line = format!("- [{}] {content}", hit.item.kind.as_str());
-        if text.len() + 1 + line.len() > MAX_MEMORY_CONTEXT_BYTES {
+        if text.len() + 1 + line.len() > MEMORY_CONTEXT_MAX_BYTES {
             break;
         }
         text.push('\n');

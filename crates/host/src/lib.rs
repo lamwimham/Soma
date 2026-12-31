@@ -34,7 +34,7 @@ use agent_app::authorization::{
 };
 use agent_app::hooks::Hooks;
 use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
-use agent_app::memory::{MemoryService, MemoryServiceError};
+use agent_app::memory::{MemoryDraft, MemoryRetrievalService, MemoryService, MemoryServiceError};
 use agent_app::skill::{
     LoadedSkill, SkillCatalog, SkillDiscoveryError, SkillLoadError, SkillResolveError, SkillRoot,
     SkillSource,
@@ -57,10 +57,7 @@ use agent_core::credentials::{CredentialError, CredentialProxy, CredentialRefere
 use agent_core::identity::{
     AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, QuestionId, TaskId, UserId,
 };
-use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryScopeKind,
-    MemorySensitivity,
-};
+use agent_core::memory::{MemoryId, MemoryItem, MemoryMatch, MemoryQuery, MemoryScopeKind};
 use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
 use agent_core::project::{
     Project, ProjectStatus, ProjectStore, ProjectStoreError, SessionAssignment, SessionFilter,
@@ -296,6 +293,13 @@ pub struct ModelCredential {
     pub reference: CredentialReference,
     pub proxy: Arc<dyn CredentialProxy>,
     pub model_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryScopeOption {
+    pub scope_kind: Option<MemoryScopeKind>,
+    pub scope_id: Option<String>,
+    pub name: Option<String>,
 }
 
 pub struct DesktopHost {
@@ -2084,45 +2088,16 @@ impl DesktopHost {
         Ok(())
     }
 
-    pub async fn capture_memory(
-        &self,
-        kind: MemoryKind,
-        content: String,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-    ) -> Result<MemoryItem, HostError> {
-        self.capture_memory_with_sensitivity(
-            kind,
-            content,
-            MemorySensitivity::Normal,
-            provenance,
-            source_ref,
-        )
-        .await
+    pub fn current_time(&self) -> Result<DateTime<Utc>, HostError> {
+        self.now()
     }
 
-    pub async fn capture_memory_with_sensitivity(
-        &self,
-        kind: MemoryKind,
-        content: String,
-        sensitivity: MemorySensitivity,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-    ) -> Result<MemoryItem, HostError> {
-        let now = self.now()?;
-        Ok(MemoryService::new(&self.store)
-            .capture_scoped_with_sensitivity(
-                self.config.agent_did.clone(),
-                MemoryScopeKind::Global,
-                None,
-                kind,
-                content,
-                sensitivity,
-                provenance,
-                source_ref,
-                now,
-            )
-            .await?)
+    pub async fn capture_memory(&self, mut draft: MemoryDraft) -> Result<MemoryItem, HostError> {
+        if draft.agent_did != self.config.agent_did {
+            return Err(HostError::Denied);
+        }
+        draft.now = self.now()?;
+        Ok(MemoryService::new(&self.store).capture(draft).await?)
     }
 
     pub async fn search_memory(
@@ -2132,9 +2107,46 @@ impl DesktopHost {
         if query.as_of.is_none() {
             query.as_of = Some(self.now()?);
         }
-        Ok(MemoryService::new(&self.store)
-            .search(&self.config.agent_did, query)
-            .await?)
+        Ok(MemoryRetrievalService::with_embedder(
+            &self.store,
+            self.config.loop_config.memory_embedder.as_deref(),
+        )
+        .search(&self.config.agent_did, query)
+        .await?)
+    }
+
+    pub async fn memory_scope_options(&self) -> Result<Vec<MemoryScopeOption>, HostError> {
+        let mut options = vec![
+            MemoryScopeOption {
+                scope_kind: None,
+                scope_id: None,
+                name: None,
+            },
+            MemoryScopeOption {
+                scope_kind: Some(MemoryScopeKind::Global),
+                scope_id: None,
+                name: None,
+            },
+        ];
+        for project in self.store.list_projects(&self.config.agent_did).await? {
+            options.push(MemoryScopeOption {
+                scope_kind: Some(MemoryScopeKind::Project),
+                scope_id: Some(Uuid::from(project.project_id).to_string()),
+                name: Some(project.name),
+            });
+        }
+        let trips = TripService::new(&self.store, &self.store)
+            .list_trips(&self.config.agent_did, MAX_TRIP_LIST_LIMIT)
+            .await
+            .map_err(|error| HostError::TripTool(trips::trip_service_error_code(error)))?;
+        for trip in trips {
+            options.push(MemoryScopeOption {
+                scope_kind: Some(MemoryScopeKind::Trip),
+                scope_id: Some(Uuid::from(trip.trip_id).to_string()),
+                name: Some(trip.title),
+            });
+        }
+        Ok(options)
     }
 
     pub async fn list_memory_candidates(&self, limit: usize) -> Result<Vec<MemoryItem>, HostError> {

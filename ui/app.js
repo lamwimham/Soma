@@ -80,6 +80,7 @@ const state = {
     memoryCandidates: [],
     memoryQuery: '',
     memoryScope: { kind: '', id: '' },
+    memoryScopes: [],
     memoryBusy: false,
     trips: [],
     selectedTripId: null,
@@ -3061,13 +3062,19 @@ const state = {
     }
   }
 
-  function parseMemoryScopeValue(value) {
-    const raw = String(value || '');
-    if (!raw) return { kind: '', id: '' };
-    if (raw === 'global') return { kind: 'global', id: '' };
-    const index = raw.indexOf(':');
-    if (index < 0) return { kind: '', id: '' };
-    return { kind: raw.slice(0, index), id: raw.slice(index + 1) };
+  function memoryScopeFromIndex(value) {
+    const option = state.memoryScopes[Number(value)];
+    if (!option) return { kind: '', id: '' };
+    return {
+      kind: option.scope_kind || '',
+      id: option.scope_id || '',
+    };
+  }
+
+  function memoryScopeOptionLabel(option) {
+    if (!option || !option.scope_kind) return text('ui.memory.scope.all');
+    const kindLabel = text(`ui.memory.scope.${option.scope_kind}`, option.scope_kind);
+    return option.scope_id && option.name ? `${kindLabel}: ${option.name}` : kindLabel;
   }
 
   function memoryScopeArgs() {
@@ -3095,42 +3102,34 @@ const state = {
   async function loadMemoryScopeOptions() {
     const select = $('memoryScopeFilter');
     if (!select) return;
-    const options = [
-      { value: '', label: text('ui.memory.scope.all') },
-      { value: 'global', label: text('ui.memory.scope.global') },
-    ];
+    let options = [];
     try {
-      const trips = await invoke('trips_list', { limit: 50 });
-      (Array.isArray(trips) ? trips : []).forEach((trip) => {
-        options.push({
-          value: `trip:${trip.trip_id}`,
-          label: `${text('ui.memory.scope.trip')}: ${trip.title}`,
-        });
-      });
+      options = await invoke('memory_scope_options');
     } catch (_) {
-      /* trips are optional scope options */
+      /* scope options fall back to the core defaults */
     }
-    try {
-      const overview = await invoke('projects_overview');
-      const projects = overview && Array.isArray(overview.projects) ? overview.projects : [];
-      projects.forEach((project) => {
-        options.push({
-          value: `project:${project.project_id}`,
-          label: `${text('ui.memory.scope.project')}: ${project.name}`,
-        });
-      });
-    } catch (_) {
-      /* projects are optional scope options */
+    if (!Array.isArray(options) || options.length === 0) {
+      options = [
+        { scope_kind: null, scope_id: null, name: null },
+        { scope_kind: 'global', scope_id: null, name: null },
+      ];
     }
-    const current = select.value || '';
+    const previous = state.memoryScope || { kind: '', id: '' };
+    state.memoryScopes = options;
     select.replaceChildren();
-    options.forEach((option) => {
-      const node = create('option', '', option.label);
-      node.value = option.value;
+    options.forEach((option, index) => {
+      const node = create('option', '', memoryScopeOptionLabel(option));
+      node.value = String(index);
       select.append(node);
     });
-    select.value = options.some((option) => option.value === current) ? current : '';
-    state.memoryScope = parseMemoryScopeValue(select.value);
+    const selected = options.findIndex(
+      (option) =>
+        (option.scope_kind || '') === (previous.kind || '') &&
+        (option.scope_id || '') === (previous.id || ''),
+    );
+    const index = selected >= 0 ? selected : 0;
+    select.value = String(index);
+    state.memoryScope = memoryScopeFromIndex(index);
   }
 
   function memoryScopeLabel(item) {
@@ -3365,13 +3364,26 @@ const state = {
     showMemoryError('');
     showMemoryStatus('');
     try {
+      const kind = $('memoryCaptureKind')?.value || 'fact';
       const sensitivity = $('memoryCaptureSensitivity').value || 'normal';
-      const created = await invoke('memory_capture', { content, sensitivity });
+      const sourceRefInput = $('memoryCaptureSourceRef');
+      const sourceRef = sourceRefInput ? sourceRefInput.value.trim() : '';
+      const scope = state.memoryScope || { kind: '', id: '' };
+      const created = await invoke('memory_capture', {
+        content,
+        kind,
+        scopeKind: scope.kind || null,
+        scopeId: scope.id || null,
+        sensitivity,
+        sourceRef: sourceRef || null,
+      });
       input.value = '';
+      if (sourceRefInput) sourceRefInput.value = '';
       if (state.memoryQuery) {
         const matches = await invoke('memory_search', {
           query: state.memoryQuery,
           limit: 20,
+          ...memoryScopeArgs(),
         });
         state.memoryItems = Array.isArray(matches) ? matches : [];
         renderMemoryList();
@@ -5044,7 +5056,7 @@ const state = {
       }
     });
     $('memoryScopeFilter').addEventListener('change', (event) => {
-      state.memoryScope = parseMemoryScopeValue(event.target.value);
+      state.memoryScope = memoryScopeFromIndex(event.target.value);
       resetMemoryForgetButton();
       renderMemoryCandidates();
       if (state.memoryQuery) loadMemories(state.memoryQuery);
