@@ -14,6 +14,25 @@ pub(crate) const INPUT_ACTION: &str = "terminal.input";
 pub(crate) const CLOSE_ACTION: &str = "terminal.close";
 pub(crate) const RESOURCE: &str = "workspace/terminal";
 
+/// 因权限模式收紧被宿主关闭的终端；保留归属供调用方写入 `terminal.close` 审计。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct ClosedTerminal {
+    pub(crate) scope: ConversationScope,
+    pub(crate) terminal_id: String,
+}
+
+/// 终端启动模式是否宽于新的权限模式；`WorkspaceWrite` 终端升级到 `FullAccess` 时保留。
+#[cfg(target_os = "macos")]
+fn exceeds_mode(launch: PermissionMode, target: PermissionMode) -> bool {
+    matches!(
+        (launch, target),
+        (
+            PermissionMode::FullAccess,
+            PermissionMode::WorkspaceWrite | PermissionMode::ReadOnly
+        ) | (PermissionMode::WorkspaceWrite, PermissionMode::ReadOnly)
+    )
+}
+
 pub const DEFAULT_COLS: u16 = 80;
 pub const DEFAULT_ROWS: u16 = 24;
 pub const MIN_COLS: u16 = 20;
@@ -335,6 +354,28 @@ impl TerminalRegistry {
         }
         Ok(true)
     }
+
+    /// 关闭启动模式宽于 `mode` 的会话并返回其归属；关闭路径与显式关闭一致（杀进程组）。
+    pub(crate) fn close_exceeding(&mut self, mode: PermissionMode) -> Vec<ClosedTerminal> {
+        let ids = self
+            .sessions
+            .iter()
+            .filter(|(_, session)| exceeds_mode(session.mode, mode))
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        let mut closed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(mut session) = self.sessions.remove(&id) {
+                let scope = session.scope.clone();
+                session.close();
+                closed.push(ClosedTerminal {
+                    scope,
+                    terminal_id: id,
+                });
+            }
+        }
+        closed
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -401,6 +442,10 @@ impl TerminalRegistry {
     ) -> Result<bool, TerminalError> {
         Err(TerminalError::Unavailable)
     }
+
+    pub(crate) fn close_exceeding(&mut self, _mode: PermissionMode) -> Vec<ClosedTerminal> {
+        Vec::new()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -436,6 +481,7 @@ struct SessionState {
 #[cfg(target_os = "macos")]
 struct TerminalSession {
     scope: ConversationScope,
+    mode: PermissionMode,
     pid: libc::pid_t,
     master: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
     output: std::sync::Arc<std::sync::Mutex<OutputBuffer>>,
@@ -652,6 +698,7 @@ impl TerminalSession {
 
         Ok(Self {
             scope: scope.clone(),
+            mode,
             pid,
             master: Arc::clone(&master),
             output,
@@ -829,5 +876,41 @@ mod tests {
         assert!(validate_input(&"x".repeat(MAX_INPUT_BYTES + 1)).is_err());
         assert!(normalize_id("019fb000-0000-7000-8000-000000000001").is_ok());
         assert!(normalize_id("bad").is_err());
+    }
+
+    #[test]
+    fn downgrade_closes_only_terminals_wider_than_the_new_mode() {
+        assert!(exceeds_mode(
+            PermissionMode::FullAccess,
+            PermissionMode::WorkspaceWrite
+        ));
+        assert!(exceeds_mode(
+            PermissionMode::FullAccess,
+            PermissionMode::ReadOnly
+        ));
+        assert!(exceeds_mode(
+            PermissionMode::WorkspaceWrite,
+            PermissionMode::ReadOnly
+        ));
+        assert!(!exceeds_mode(
+            PermissionMode::FullAccess,
+            PermissionMode::FullAccess
+        ));
+        assert!(!exceeds_mode(
+            PermissionMode::WorkspaceWrite,
+            PermissionMode::WorkspaceWrite
+        ));
+        assert!(!exceeds_mode(
+            PermissionMode::WorkspaceWrite,
+            PermissionMode::FullAccess
+        ));
+        assert!(!exceeds_mode(
+            PermissionMode::ReadOnly,
+            PermissionMode::ReadOnly
+        ));
+        assert!(!exceeds_mode(
+            PermissionMode::ReadOnly,
+            PermissionMode::FullAccess
+        ));
     }
 }

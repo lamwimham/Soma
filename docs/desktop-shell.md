@@ -45,15 +45,19 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
 - `terminal_open`, `terminal_read`, `terminal_input`, `terminal_resize`, and `terminal_close`
   implement Workbench interactive terminals: scoped PTY sessions rooted at the workspace folder,
   bounded output with cursor/truncation signals, workspace sandboxing in Workspace Write, policy
-  and audit for open/input/close metadata, and process-group cleanup; see
+  and audit for open/input/close metadata, and process-group cleanup. Switching to a stricter
+  permission mode closes terminals wider than the new mode, after which `terminal_read` /
+  `terminal_input` return `terminal_not_found` and the tab shows its closed state; see
   [terminal sessions](terminal.md).
 - `configure_provider` validates and stores first-run model configuration; see
   [Provider configuration](#provider-configuration). `use_development_provider` switches the
   current process to the local echo provider without overwriting saved configuration.
 - `set_permission_mode` persists the **Permissions** choice (`read_only`, `workspace_write`, or
-  `full_access`) in `settings.json`; it is rejected while a turn is active. The app-bar selector
-  reads the initial value from `bootstrap`. It does not manage approval sessions because the
-  desktop has none.
+  `full_access`) in `settings.json`, then calls `DesktopHost::set_permission_mode`, which updates
+  the shared mode handle and closes open terminals whose launch mode exceeds the new mode
+  (process groups are killed and removal is audited). It is rejected while a turn is active. The
+  app-bar selector reads the initial value from `bootstrap`. It does not manage approval sessions
+  because the desktop has none.
 - `memory_search`, `memory_capture`, `memory_inspect`, `memory_delete`, `memory_candidates`,
   `memory_confirm`, and `memory_dismiss` back the Memory pane (search, save, inspect, delete,
   and review model-proposed candidates before they become active). `list_skills`, `refresh_skills`, and `skill_content`

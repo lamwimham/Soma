@@ -266,7 +266,9 @@ and explains `ui.terminal.guide_read_only`. Tabs are multiple-instance resources
 backend terminal ID, persisted per session in `soma.dock.v2.<sessionId>` (including the numbered
 title), and closing a tab calls `terminal_close` to clean up the PTY process group. A persisted
 tab whose backend session is gone polls to `terminal_not_found`, switches to the closed state,
-and disables input.
+and disables input. The same closed state appears after a permission-mode downgrade closes a
+terminal that exceeds the new mode (Full Access -> Workspace Write/Read Only; any mode -> Read
+Only), while Workspace Write terminals remain usable when switching to Full Access.
 
 The terminal page shows the workspace folder, running/exited/closed status, exit code or signal,
 bounded literal output, a truncation note, a labeled input field (Enter sends a line), and an
@@ -566,7 +568,7 @@ New or extended Tauri commands:
 | `list_open_with_applications` | — | Lists installed `.app` bundles (Applications/System Applications/~/Applications), sorted, deduped and bounded. |
 | `configure_provider` | `input: { endpoint, model_name, provider_id?, api_key }` | Fresh `Bootstrap`; validates input and stores the secret in the local credential file, non-secrets in `provider.json`, then replaces the runtime. |
 | `use_development_provider` | — | Fresh `Bootstrap` with mode `development`; runtime-only. |
-| `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode and returns `Ok(())`; rejected while a turn is active. |
+| `set_permission_mode` | `mode: "read_only" \| "workspace_write" \| "full_access"` | Persists **Permissions** mode, closes open terminals whose launch mode exceeds the new mode, and returns `Ok(())`; rejected while a turn is active. |
 | `memory_search` | `query`, `limit?` | Matching agent-scoped `MemoryView` items, at most the requested limit. |
 | `memory_capture` | `content` | New `MemoryView` with fact kind, user-authored source, and the desktop reference. |
 | `memory_inspect` | `memoryId` | The inspected `MemoryView` (Tauri camelCase argument). |
