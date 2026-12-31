@@ -16,7 +16,7 @@ use agent_core::memory::{
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
-use agent_core::trip::{TripId, TripStatus, TripStore, TripStoreError};
+use agent_core::trip::{TripStore, TripStoreError};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::agent::AgentLoopConfig;
 use crate::memory::MemoryService;
 use crate::skill::{SkillLoadError, SkillSource};
+use crate::trip::{TripService, TripServiceError};
 
 pub(crate) const MEMORY_SEARCH: &str = "memory_search";
 pub(crate) const MEMORY_PROPOSE: &str = "memory_propose";
@@ -928,13 +929,18 @@ async fn validate_memory_trip(
     let Ok(trip_uuid) = Uuid::parse_str(trip_id) else {
         return Err(INVALID_ARGUMENTS);
     };
-    match trips
-        .get_trip(context.agent_did, TripId::from(trip_uuid))
+    match TripService::new(trips, context.memory)
+        .validate_memory_access(
+            context.agent_did,
+            agent_core::trip::TripId::from(trip_uuid),
+            require_mutable,
+        )
         .await
     {
-        Ok(trip) if require_mutable && trip.status == TripStatus::Archived => Err(TRIP_ARCHIVED),
-        Ok(_) => Ok(()),
-        Err(TripStoreError::NotFound) => Err(TRIP_NOT_FOUND),
+        Ok(()) => Ok(()),
+        Err(TripServiceError::TripArchived) => Err(TRIP_ARCHIVED),
+        Err(TripServiceError::Store(TripStoreError::NotFound)) => Err(TRIP_NOT_FOUND),
+        Err(TripServiceError::Validation(_)) => Err(INVALID_ARGUMENTS),
         Err(_) => Err(TOOL_FAILED),
     }
 }

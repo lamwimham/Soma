@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
+use agent_app::session_recall::SessionRecallService;
 use agent_core::conversation::{
     Admission, CompactionDraft, ConversationScope, ConversationStore, ConversationStoreError,
     TurnInput, TurnUpdate,
 };
 use agent_core::identity::AgentDid;
 use agent_core::project::{Project, ProjectStatus, ProjectStore, SessionRole};
+use agent_core::recall::SessionRecallStore;
 use agent_infra::local::{
     SessionHitKind, SessionSearchQuery, SqliteAgentStore, MAX_SESSION_SEARCH_LIMIT,
 };
@@ -371,4 +373,59 @@ async fn schema_v11_migration_backfills_existing_messages_and_checkpoints() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(version, 14);
+}
+
+#[tokio::test]
+async fn session_recall_service_uses_core_port_and_validates_queries() {
+    let db = Database::new();
+    let store = db.open();
+    let owner = did("did:example:agent");
+    let scope = new_scope(&owner);
+    let (user_id, _assistant_id) = add_turn(
+        &store,
+        &scope,
+        "Harbor ferry schedule",
+        "Ferry leaves at noon",
+        now(),
+    )
+    .await;
+    let service = SessionRecallService::new(&store);
+    let hits = service
+        .search(
+            &owner,
+            SessionSearchQuery {
+                text: "ferry".to_owned(),
+                limit: 5,
+                conversation_id: None,
+                project_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(hits.iter().any(|hit| hit.message_id == Some(user_id)));
+    let entry = service
+        .entry(&owner, scope.conversation_id, Some(user_id), None)
+        .await
+        .unwrap();
+    assert_eq!(entry.content, "Harbor ferry schedule");
+    assert_eq!(
+        service
+            .search(
+                &owner,
+                SessionSearchQuery {
+                    text: " ".to_owned(),
+                    limit: 0,
+                    conversation_id: None,
+                    project_id: None,
+                },
+            )
+            .await,
+        Err(ConversationStoreError::InvalidInput)
+    );
+    assert_eq!(
+        service
+            .entry(&owner, scope.conversation_id, None, None)
+            .await,
+        Err(ConversationStoreError::InvalidInput)
+    );
 }

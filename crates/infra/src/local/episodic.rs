@@ -1,7 +1,11 @@
 use std::cmp::Reverse;
 
 use agent_core::conversation::ConversationStoreError;
-use agent_core::identity::{AgentDid, ConversationId, ProjectId};
+use agent_core::identity::{AgentDid, ConversationId};
+use agent_core::recall::{
+    SessionEntry, SessionHitKind, SessionRecallStore, SessionSearchHit, SessionSearchQuery,
+};
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
@@ -9,55 +13,16 @@ use uuid::Uuid;
 use super::memory::fts_query;
 use super::SqliteAgentStore;
 
-pub const MAX_SESSION_SEARCH_LIMIT: usize = 20;
-const MAX_QUERY_BYTES: usize = 512;
 const MAX_SNIPPET_CHARS: usize = 240;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionHitKind {
-    Message,
-    Checkpoint,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionSearchQuery {
-    pub text: String,
-    pub limit: usize,
-    pub conversation_id: Option<ConversationId>,
-    pub project_id: Option<ProjectId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionSearchHit {
-    pub kind: SessionHitKind,
-    pub conversation_id: ConversationId,
-    pub message_id: Option<i64>,
-    pub checkpoint_id: Option<Uuid>,
-    pub role: Option<String>,
-    pub snippet: String,
-    pub created_at: DateTime<Utc>,
-    pub shadowed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionEntry {
-    pub kind: SessionHitKind,
-    pub conversation_id: ConversationId,
-    pub message_id: Option<i64>,
-    pub checkpoint_id: Option<Uuid>,
-    pub role: Option<String>,
-    pub content: String,
-    pub created_at: DateTime<Utc>,
-    pub shadowed: bool,
-}
-
-impl SqliteAgentStore {
-    pub async fn search_sessions(
+#[async_trait]
+impl SessionRecallStore for SqliteAgentStore {
+    async fn search_sessions(
         &self,
         agent_did: &AgentDid,
         query: SessionSearchQuery,
     ) -> Result<Vec<SessionSearchHit>, ConversationStoreError> {
-        validate_query(&query)?;
+        query.validate()?;
         let agent_did = agent_did.clone();
         self.read(
             || ConversationStoreError::Unavailable,
@@ -104,7 +69,7 @@ impl SqliteAgentStore {
         .await
     }
 
-    pub async fn session_entry(
+    async fn session_entry(
         &self,
         agent_did: &AgentDid,
         conversation_id: ConversationId,
@@ -194,17 +159,6 @@ impl SqliteAgentStore {
         )
         .await
     }
-}
-
-fn validate_query(query: &SessionSearchQuery) -> Result<(), ConversationStoreError> {
-    let text = query.text.trim();
-    if text.is_empty() || text.len() > MAX_QUERY_BYTES {
-        return Err(ConversationStoreError::InvalidInput);
-    }
-    if !(1..=MAX_SESSION_SEARCH_LIMIT).contains(&query.limit) {
-        return Err(ConversationStoreError::InvalidInput);
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

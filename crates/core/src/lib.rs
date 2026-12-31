@@ -9,6 +9,7 @@ pub mod model;
 pub mod project;
 pub mod question;
 pub mod question_batch;
+pub mod recall;
 pub mod security;
 pub mod skill;
 pub mod task;

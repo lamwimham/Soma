@@ -4,7 +4,7 @@
 //! 货币使用 ISO 4217 风格三字母代码。策略、审批与审计由宿主统一授权路径处理。
 
 use agent_app::agent::AgentLoopConfig;
-use agent_app::trip::{TripService, TripServiceError};
+use agent_app::trip::{TripOperation, TripOperationResult, TripService, TripServiceError};
 use agent_app::{
     local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
     TOOL_FAILED, TRIP_ARCHIVED, TRIP_NOT_FOUND, TRIP_RECORD_NOT_FOUND,
@@ -14,10 +14,11 @@ use agent_core::identity::AgentDid;
 use agent_core::model::ModelToolDefinition;
 use agent_core::skill::SkillMetadata;
 use agent_core::trip::{
-    validate_trip_booking_reference, validate_trip_currency, validate_trip_timezone, Trip,
-    TripBooking, TripBookingId, TripBookingKind, TripBookingStatus, TripEvent, TripEventKind,
-    TripId, TripItineraryItem, TripItineraryItemId, TripItineraryItemStatus, TripStoreError,
-    TripTask, TripTaskId, TripTaskStatus, TripTraveler, TripTravelerId, MAX_TRIP_LIST_LIMIT,
+    validate_trip_booking_reference, validate_trip_currency, validate_trip_input_text,
+    validate_trip_time_range, validate_trip_timezone, Trip, TripBooking, TripBookingId,
+    TripBookingKind, TripBookingStatus, TripEvent, TripEventKind, TripId, TripItineraryItem,
+    TripItineraryItemId, TripItineraryItemStatus, TripStoreError, TripTask, TripTaskId,
+    TripTaskStatus, TripTraveler, TripTravelerId, MAX_TRIP_EVENT_SUMMARY_BYTES,
     MAX_TRIP_NOTES_BYTES, MAX_TRIP_SHORT_BYTES, MAX_TRIP_TITLE_BYTES,
 };
 use agent_infra::local::SqliteAgentStore;
@@ -36,7 +37,6 @@ pub(crate) const TRIP_DOSSIER_RESOURCE: &str = "trip/dossier";
 
 const DEFAULT_LIST_LIMIT: usize = 20;
 const MAX_TOOL_LIST_LIMIT: usize = 50;
-const MAX_EVENT_SUMMARY_BYTES: usize = 1000;
 const MAX_POSITION: u32 = 100_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,7 +139,7 @@ pub(crate) fn trip_update_definition() -> ModelToolDefinition {
                 "relationship": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_SHORT_BYTES},
                 "notes": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_NOTES_BYTES},
                 "position": {"type": "integer", "minimum": 0, "maximum": MAX_POSITION},
-                "summary": {"type": "string", "minLength": 1, "maxLength": MAX_EVENT_SUMMARY_BYTES},
+                "summary": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_EVENT_SUMMARY_BYTES},
             },
         }),
     }
@@ -298,380 +298,24 @@ pub(crate) fn stable_error_code(code: &str) -> &'static str {
     }
 }
 
-#[derive(Clone)]
-enum TripOperation {
-    CreateTrip {
-        title: String,
-        destination: Option<String>,
-        starts_at: Option<DateTime<Utc>>,
-        ends_at: Option<DateTime<Utc>>,
-        timezone: Option<String>,
-    },
-    UpdateTrip {
-        trip_id: TripId,
-        title: Option<String>,
-        destination: Option<String>,
-        starts_at: Option<DateTime<Utc>>,
-        ends_at: Option<DateTime<Utc>>,
-        timezone: Option<String>,
-        status: Option<agent_core::trip::TripStatus>,
-    },
-    SaveTraveler {
-        trip_id: TripId,
-        traveler_id: Option<TripTravelerId>,
-        name: Option<String>,
-        relationship: Option<String>,
-        notes: Option<String>,
-    },
-    SaveItineraryItem {
-        trip_id: TripId,
-        item_id: Option<TripItineraryItemId>,
-        title: Option<String>,
-        starts_at: Option<DateTime<Utc>>,
-        ends_at: Option<DateTime<Utc>>,
-        location: Option<String>,
-        notes: Option<String>,
-        status: Option<TripItineraryItemStatus>,
-        position: Option<u32>,
-    },
-    SaveBooking {
-        trip_id: TripId,
-        booking_id: Option<TripBookingId>,
-        kind: Option<TripBookingKind>,
-        title: Option<String>,
-        provider: Option<String>,
-        confirmation_ref: Option<String>,
-        currency: Option<String>,
-        starts_at: Option<DateTime<Utc>>,
-        ends_at: Option<DateTime<Utc>>,
-        notes: Option<String>,
-        status: Option<TripBookingStatus>,
-    },
-    SaveTask {
-        trip_id: TripId,
-        task_id: Option<TripTaskId>,
-        title: Option<String>,
-        due_at: Option<DateTime<Utc>>,
-        notes: Option<String>,
-        status: Option<TripTaskStatus>,
-    },
-    AppendEvent {
-        trip_id: TripId,
-        kind: TripEventKind,
-        summary: String,
-        record_id: Option<Uuid>,
-    },
-}
-
 async fn execute_update(
     service: &TripService<'_>,
     agent_did: &AgentDid,
     now: DateTime<Utc>,
     operation: TripOperation,
 ) -> Result<Value, ToolOutcome> {
-    let agent_did = agent_did.clone();
-    match operation {
-        TripOperation::CreateTrip {
-            title,
-            destination,
-            starts_at,
-            ends_at,
-            timezone,
-        } => {
-            let trip = service
-                .create_trip_with_details(
-                    agent_did,
-                    title,
-                    destination,
-                    starts_at,
-                    ends_at,
-                    timezone,
-                    now,
-                )
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "trip": trip }))
-        }
-        TripOperation::UpdateTrip {
-            trip_id,
-            title,
-            destination,
-            starts_at,
-            ends_at,
-            timezone,
-            status,
-        } => {
-            let mut trip = service
-                .get_trip(&agent_did, trip_id)
-                .await
-                .map_err(trip_service_error)?;
-            if let Some(title) = title {
-                trip.title = title;
-            }
-            if let Some(destination) = destination {
-                trip.destination = Some(destination);
-            }
-            if let Some(starts_at) = starts_at {
-                trip.starts_at = Some(starts_at);
-            }
-            if let Some(ends_at) = ends_at {
-                trip.ends_at = Some(ends_at);
-            }
-            if let Some(timezone) = timezone {
-                trip.timezone = Some(timezone);
-            }
-            if let Some(status) = status {
-                trip.status = status;
-            }
-            let trip = service
-                .update_trip(trip, now)
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "trip": trip }))
-        }
-        TripOperation::SaveTraveler {
-            trip_id,
-            traveler_id,
-            name,
-            relationship,
-            notes,
-        } => {
-            let mut traveler = match traveler_id {
-                Some(traveler_id) => {
-                    let travelers = service
-                        .list_travelers(&agent_did, trip_id, MAX_TRIP_LIST_LIMIT)
-                        .await
-                        .map_err(trip_service_error)?;
-                    travelers
-                        .into_iter()
-                        .find(|traveler| traveler.traveler_id == traveler_id)
-                        .ok_or_else(|| tool_error(TRIP_RECORD_NOT_FOUND))?
-                }
-                None => TripTraveler::new(
-                    agent_did.clone(),
-                    trip_id,
-                    name.clone().ok_or_else(|| tool_error(INVALID_ARGUMENTS))?,
-                    now,
-                )
-                .map_err(|_| tool_error(INVALID_ARGUMENTS))?,
-            };
-            if let Some(name) = name {
-                if traveler_id.is_some() {
-                    traveler.name = name;
-                }
-            }
-            if let Some(relationship) = relationship {
-                traveler.relationship = Some(relationship);
-            }
-            if let Some(notes) = notes {
-                traveler.notes = Some(notes);
-            }
-            let traveler = service
-                .save_traveler(traveler, now)
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "traveler": traveler }))
-        }
-        TripOperation::SaveItineraryItem {
-            trip_id,
-            item_id,
-            title,
-            starts_at,
-            ends_at,
-            location,
-            notes,
-            status,
-            position,
-        } => {
-            let mut item = match item_id {
-                Some(item_id) => {
-                    let items = service
-                        .list_itinerary_items(&agent_did, trip_id, MAX_TRIP_LIST_LIMIT)
-                        .await
-                        .map_err(trip_service_error)?;
-                    items
-                        .into_iter()
-                        .find(|item| item.itinerary_item_id == item_id)
-                        .ok_or_else(|| tool_error(TRIP_RECORD_NOT_FOUND))?
-                }
-                None => TripItineraryItem::new(
-                    agent_did.clone(),
-                    trip_id,
-                    title.clone().ok_or_else(|| tool_error(INVALID_ARGUMENTS))?,
-                    position.unwrap_or(0),
-                    now,
-                )
-                .map_err(|_| tool_error(INVALID_ARGUMENTS))?,
-            };
-            if let Some(title) = title {
-                if item_id.is_some() {
-                    item.title = title;
-                }
-            }
-            if let Some(starts_at) = starts_at {
-                item.starts_at = Some(starts_at);
-            }
-            if let Some(ends_at) = ends_at {
-                item.ends_at = Some(ends_at);
-            }
-            if let Some(location) = location {
-                item.location = Some(location);
-            }
-            if let Some(notes) = notes {
-                item.notes = Some(notes);
-            }
-            if let Some(status) = status {
-                item.status = status;
-            }
-            if let Some(position) = position {
-                if item_id.is_some() {
-                    item.position = position;
-                }
-            }
-            let item = service
-                .save_itinerary_item(item, now)
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "itinerary_item": item }))
-        }
-        TripOperation::SaveBooking {
-            trip_id,
-            booking_id,
-            kind,
-            title,
-            provider,
-            confirmation_ref,
-            currency,
-            starts_at,
-            ends_at,
-            notes,
-            status,
-        } => {
-            let mut booking = match booking_id {
-                Some(booking_id) => {
-                    let bookings = service
-                        .list_bookings(&agent_did, trip_id, MAX_TRIP_LIST_LIMIT)
-                        .await
-                        .map_err(trip_service_error)?;
-                    bookings
-                        .into_iter()
-                        .find(|booking| booking.booking_id == booking_id)
-                        .ok_or_else(|| tool_error(TRIP_RECORD_NOT_FOUND))?
-                }
-                None => TripBooking::new(
-                    agent_did.clone(),
-                    trip_id,
-                    kind.ok_or_else(|| tool_error(INVALID_ARGUMENTS))?,
-                    title.clone().ok_or_else(|| tool_error(INVALID_ARGUMENTS))?,
-                    now,
-                )
-                .map_err(|_| tool_error(INVALID_ARGUMENTS))?,
-            };
-            if let Some(kind) = kind {
-                if booking_id.is_some() {
-                    booking.kind = kind;
-                }
-            }
-            if let Some(title) = title {
-                if booking_id.is_some() {
-                    booking.title = title;
-                }
-            }
-            if let Some(provider) = provider {
-                booking.provider = Some(provider);
-            }
-            if let Some(confirmation_ref) = confirmation_ref {
-                booking.confirmation_ref = Some(confirmation_ref);
-            }
-            if let Some(currency) = currency {
-                booking.currency = Some(currency);
-            }
-            if let Some(starts_at) = starts_at {
-                booking.starts_at = Some(starts_at);
-            }
-            if let Some(ends_at) = ends_at {
-                booking.ends_at = Some(ends_at);
-            }
-            if let Some(notes) = notes {
-                booking.notes = Some(notes);
-            }
-            if let Some(status) = status {
-                booking.status = status;
-            }
-            let booking = service
-                .save_booking(booking, now)
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "booking": booking }))
-        }
-        TripOperation::SaveTask {
-            trip_id,
-            task_id,
-            title,
-            due_at,
-            notes,
-            status,
-        } => {
-            let mut task = match task_id {
-                Some(task_id) => {
-                    let tasks = service
-                        .list_tasks(&agent_did, trip_id, MAX_TRIP_LIST_LIMIT)
-                        .await
-                        .map_err(trip_service_error)?;
-                    tasks
-                        .into_iter()
-                        .find(|task| task.task_id == task_id)
-                        .ok_or_else(|| tool_error(TRIP_RECORD_NOT_FOUND))?
-                }
-                None => TripTask::new(
-                    agent_did.clone(),
-                    trip_id,
-                    title.clone().ok_or_else(|| tool_error(INVALID_ARGUMENTS))?,
-                    now,
-                )
-                .map_err(|_| tool_error(INVALID_ARGUMENTS))?,
-            };
-            if let Some(title) = title {
-                if task_id.is_some() {
-                    task.title = title;
-                }
-            }
-            if let Some(due_at) = due_at {
-                task.due_at = Some(due_at);
-            }
-            if let Some(notes) = notes {
-                task.notes = Some(notes);
-            }
-            if let Some(status) = status {
-                task.status = status;
-            }
-            let task = service
-                .save_task(task, now)
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "task": task }))
-        }
-        TripOperation::AppendEvent {
-            trip_id,
-            kind,
-            summary,
-            record_id,
-        } => {
-            let payload = match record_id {
-                Some(record_id) => {
-                    json!({ "summary": summary, "record_id": record_id.to_string() })
-                }
-                None => json!({ "summary": summary }),
-            };
-            let event = TripEvent::new(agent_did, trip_id, kind, payload, now)
-                .map_err(|_| tool_error(INVALID_ARGUMENTS))?;
-            let event = service
-                .record_event(event)
-                .await
-                .map_err(trip_service_error)?;
-            Ok(json!({ "event": event }))
-        }
-    }
+    let result = service
+        .apply_operation(agent_did.clone(), now, operation)
+        .await
+        .map_err(trip_service_error)?;
+    Ok(match result {
+        TripOperationResult::Trip(trip) => json!({ "trip": trip }),
+        TripOperationResult::Traveler(traveler) => json!({ "traveler": traveler }),
+        TripOperationResult::ItineraryItem(item) => json!({ "itinerary_item": item }),
+        TripOperationResult::Booking(booking) => json!({ "booking": booking }),
+        TripOperationResult::Task(task) => json!({ "task": task }),
+        TripOperationResult::Event(event) => json!({ "event": event }),
+    })
 }
 
 fn parse_list_arguments(arguments: &Value) -> Result<usize, &'static str> {
@@ -731,7 +375,7 @@ fn parse_update_operation(arguments: &Value) -> Result<TripOperation, &'static s
             if let Some(timezone) = &timezone {
                 validate_trip_timezone(timezone).map_err(|_| INVALID_ARGUMENTS)?;
             }
-            validate_time_range(starts_at, ends_at, true)?;
+            validate_trip_time_range(starts_at, ends_at, true).map_err(|_| INVALID_ARGUMENTS)?;
             Ok(TripOperation::CreateTrip {
                 title,
                 destination,
@@ -774,7 +418,7 @@ fn parse_update_operation(arguments: &Value) -> Result<TripOperation, &'static s
             {
                 return Err(INVALID_ARGUMENTS);
             }
-            validate_time_range(starts_at, ends_at, false)?;
+            validate_trip_time_range(starts_at, ends_at, false).map_err(|_| INVALID_ARGUMENTS)?;
             Ok(TripOperation::UpdateTrip {
                 trip_id,
                 title,
@@ -857,7 +501,8 @@ fn parse_update_operation(arguments: &Value) -> Result<TripOperation, &'static s
             {
                 return Err(INVALID_ARGUMENTS);
             }
-            validate_time_range(starts_at, ends_at, item_id.is_none())?;
+            validate_trip_time_range(starts_at, ends_at, item_id.is_none())
+                .map_err(|_| INVALID_ARGUMENTS)?;
             Ok(TripOperation::SaveItineraryItem {
                 trip_id,
                 item_id: item_id.map(TripItineraryItemId::from),
@@ -922,7 +567,8 @@ fn parse_update_operation(arguments: &Value) -> Result<TripOperation, &'static s
             {
                 return Err(INVALID_ARGUMENTS);
             }
-            validate_time_range(starts_at, ends_at, booking_id.is_none())?;
+            validate_trip_time_range(starts_at, ends_at, booking_id.is_none())
+                .map_err(|_| INVALID_ARGUMENTS)?;
             Ok(TripOperation::SaveBooking {
                 trip_id,
                 booking_id: booking_id.map(TripBookingId::from),
@@ -984,7 +630,8 @@ fn parse_update_operation(arguments: &Value) -> Result<TripOperation, &'static s
             let trip_id = parse_required_trip_id(object)?;
             let kind =
                 parse_optional_enum(object, "kind", parse_event_kind)?.ok_or(INVALID_ARGUMENTS)?;
-            let summary = parse_required_text(object, "summary", MAX_EVENT_SUMMARY_BYTES, true)?;
+            let summary =
+                parse_required_text(object, "summary", MAX_TRIP_EVENT_SUMMARY_BYTES, true)?;
             let record_id = parse_optional_record_id(object, "record_id")?;
             Ok(TripOperation::AppendEvent {
                 trip_id,
@@ -1056,7 +703,7 @@ fn parse_required_text(
     match object.get(key) {
         Some(Value::String(value)) => {
             let value = value.trim();
-            validate_text(value, max_bytes, multiline)?;
+            validate_trip_input_text(value, max_bytes, multiline).map_err(|_| INVALID_ARGUMENTS)?;
             Ok(value.to_owned())
         }
         _ => Err(INVALID_ARGUMENTS),
@@ -1073,23 +720,11 @@ fn parse_optional_text(
         None => Ok(None),
         Some(Value::String(value)) => {
             let value = value.trim();
-            validate_text(value, max_bytes, multiline)?;
+            validate_trip_input_text(value, max_bytes, multiline).map_err(|_| INVALID_ARGUMENTS)?;
             Ok(Some(value.to_owned()))
         }
         Some(_) => Err(INVALID_ARGUMENTS),
     }
-}
-
-fn validate_text(value: &str, max_bytes: usize, multiline: bool) -> Result<(), &'static str> {
-    if value.is_empty() || value.len() > max_bytes {
-        return Err(INVALID_ARGUMENTS);
-    }
-    if value.chars().any(|character| {
-        character.is_control() && !(multiline && matches!(character, '\n' | '\r' | '\t'))
-    }) {
-        return Err(INVALID_ARGUMENTS);
-    }
-    Ok(())
 }
 
 fn parse_optional_u32(object: &Map<String, Value>, key: &str) -> Result<Option<u32>, &'static str> {
@@ -1116,18 +751,6 @@ fn parse_optional_enum<T>(
         None => Ok(None),
         Some(Value::String(value)) => parser(value).map(Some).ok_or(INVALID_ARGUMENTS),
         Some(_) => Err(INVALID_ARGUMENTS),
-    }
-}
-
-fn validate_time_range(
-    starts_at: Option<DateTime<Utc>>,
-    ends_at: Option<DateTime<Utc>>,
-    require_start: bool,
-) -> Result<(), &'static str> {
-    match (starts_at, ends_at) {
-        (Some(starts_at), Some(ends_at)) if starts_at >= ends_at => Err(INVALID_ARGUMENTS),
-        (None, Some(_)) if require_start => Err(INVALID_ARGUMENTS),
-        _ => Ok(()),
     }
 }
 
@@ -1197,6 +820,7 @@ pub(crate) fn trip_service_error_code(error: TripServiceError) -> &'static str {
         TripServiceError::Store(_) => TOOL_FAILED,
         TripServiceError::Memory(_) => TOOL_FAILED,
         TripServiceError::TripArchived => TRIP_ARCHIVED,
+        TripServiceError::RecordNotFound => TRIP_RECORD_NOT_FOUND,
     }
 }
 
@@ -1228,9 +852,8 @@ mod tests {
         let (path, store) = temp_store();
         let executor = TripExecutor::new(store, TripTool::List);
         let config = AgentLoopConfig::default();
-        let mut arguments = json!({"limit": 5});
+        let arguments = json!({"limit": 5});
         let invocation = executor.prepare(&arguments, &config).unwrap();
-        arguments = json!({"limit": 999});
         match local_payload::<TripInvocation>(&invocation, TRIP_LIST_TOOL).unwrap() {
             TripInvocation::List { limit } => assert_eq!(*limit, 5),
             _ => panic!("expected list invocation"),

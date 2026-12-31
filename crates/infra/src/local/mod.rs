@@ -14,8 +14,9 @@ mod memory_sync;
 mod project;
 mod question;
 mod question_batch;
-pub use episodic::{
-    SessionEntry, SessionHitKind, SessionSearchHit, SessionSearchQuery, MAX_SESSION_SEARCH_LIMIT,
+pub use agent_core::recall::{
+    SessionEntry, SessionHitKind, SessionRecallStore, SessionSearchHit, SessionSearchQuery,
+    MAX_SESSION_QUERY_BYTES, MAX_SESSION_SEARCH_LIMIT,
 };
 mod trip;
 

@@ -2,7 +2,10 @@
 //!
 //! 结果只作为不可信参考数据返回；不读取 provider reasoning、工具原始正文或系统提示词。
 
+use std::sync::Arc;
+
 use agent_app::agent::AgentLoopConfig;
+use agent_app::session_recall::SessionRecallService;
 use agent_app::{
     local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
     SESSION_ENTRY_NOT_FOUND, TOOL_FAILED,
@@ -10,11 +13,11 @@ use agent_app::{
 use agent_core::conversation::{ConversationStoreError, ToolOutcome};
 use agent_core::identity::{ConversationId, ProjectId};
 use agent_core::model::ModelToolDefinition;
-use agent_core::skill::SkillMetadata;
-use agent_infra::local::{
-    SessionEntry, SessionHitKind, SessionSearchHit, SessionSearchQuery, SqliteAgentStore,
-    MAX_SESSION_SEARCH_LIMIT,
+use agent_core::recall::{
+    SessionEntry, SessionHitKind, SessionRecallStore, SessionSearchHit, SessionSearchQuery,
+    MAX_SESSION_QUERY_BYTES, MAX_SESSION_SEARCH_LIMIT,
 };
+use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -25,7 +28,6 @@ pub(crate) const SESSION_READ_ACTION: &str = "session.read";
 pub(crate) const SESSION_HISTORY_RESOURCE: &str = "session/history";
 
 const DEFAULT_SEARCH_LIMIT: usize = 5;
-const MAX_QUERY_BYTES: usize = 512;
 const MAX_GET_CONTENT_BYTES: usize = 8192;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ pub(crate) fn session_search_definition() -> ModelToolDefinition {
             "additionalProperties": false,
             "required": ["query"],
             "properties": {
-                "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES},
+                "query": {"type": "string", "minLength": 1, "maxLength": MAX_SESSION_QUERY_BYTES},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SESSION_SEARCH_LIMIT},
                 "conversation_id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "project_id": {"type": "string", "minLength": 1, "maxLength": 64},
@@ -79,13 +81,16 @@ pub(crate) fn session_get_definition() -> ModelToolDefinition {
 }
 
 pub(crate) struct SessionRecallExecutor {
-    store: SqliteAgentStore,
+    store: Arc<dyn SessionRecallStore>,
     tool: SessionTool,
 }
 
 impl SessionRecallExecutor {
-    pub(crate) fn new(store: SqliteAgentStore, tool: SessionTool) -> Self {
-        Self { store, tool }
+    pub(crate) fn new(store: impl SessionRecallStore + 'static, tool: SessionTool) -> Self {
+        Self {
+            store: Arc::new(store),
+            tool,
+        }
     }
 }
 
@@ -112,7 +117,7 @@ fn parse_search(arguments: &Value) -> Result<SearchArguments, &'static str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .ok_or(INVALID_ARGUMENTS)?;
-    if text.is_empty() || text.len() > MAX_QUERY_BYTES {
+    if text.is_empty() || text.len() > MAX_SESSION_QUERY_BYTES {
         return Err(INVALID_ARGUMENTS);
     }
     let limit = match object.get("limit") {
@@ -219,10 +224,10 @@ impl ToolExecutor for SessionRecallExecutor {
         else {
             return tool_error(TOOL_FAILED);
         };
+        let service = SessionRecallService::new(self.store.as_ref());
         match invocation {
-            SessionRecallInvocation::Search(parsed) => match self
-                .store
-                .search_sessions(context.agent_did, parsed.query.clone())
+            SessionRecallInvocation::Search(parsed) => match service
+                .search(context.agent_did, parsed.query.clone())
                 .await
             {
                 Ok(hits) => ToolOutcome::Result {
@@ -233,9 +238,8 @@ impl ToolExecutor for SessionRecallExecutor {
                 Err(ConversationStoreError::InvalidInput) => tool_error(INVALID_ARGUMENTS),
                 Err(_) => tool_error(TOOL_FAILED),
             },
-            SessionRecallInvocation::Get(parsed) => match self
-                .store
-                .session_entry(
+            SessionRecallInvocation::Get(parsed) => match service
+                .entry(
                     context.agent_did,
                     parsed.conversation_id,
                     parsed.message_id,
@@ -309,6 +313,8 @@ fn tool_error(code: &str) -> ToolOutcome {
 mod tests {
     use std::path::PathBuf;
 
+    use agent_infra::local::SqliteAgentStore;
+
     use super::*;
 
     fn temp_store() -> (PathBuf, SqliteAgentStore) {
@@ -354,7 +360,7 @@ mod tests {
         for invalid in [
             json!({}),
             json!({"query": "  "}),
-            json!({"query": "a".repeat(MAX_QUERY_BYTES + 1)}),
+            json!({"query": "a".repeat(MAX_SESSION_QUERY_BYTES + 1)}),
             json!({"query": "Kyoto", "limit": 0}),
             json!({"query": "Kyoto", "limit": MAX_SESSION_SEARCH_LIMIT + 1}),
             json!({"query": "Kyoto", "limit": "5"}),
