@@ -6,6 +6,7 @@ use agent_core::memory::{
     MemoryScopeKind, MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
@@ -74,6 +75,8 @@ impl MemoryStore for SqliteAgentStore {
         let as_of = query.as_of;
         let scope_kind = query.scope_kind.map(MemoryScopeKind::as_str);
         let scope_id = query.scope_id.clone();
+        let status = query.status.unwrap_or(MemoryStatus::Active).as_str();
+        let kind = query.kind.map(|kind| kind.as_str());
         let fts = fts_query(&text);
         self.run(unavailable, move |connection| {
             // 先按 Agent 隔离，再通过状态与作用域过滤。FTS5 命中与字面子串取并集，
@@ -87,6 +90,8 @@ impl MemoryStore for SqliteAgentStore {
                 fts.as_deref(),
                 scope_kind,
                 scope_id.as_deref(),
+                status,
+                kind,
             )? {
                 if seen.contains(&id) {
                     continue;
@@ -104,7 +109,9 @@ impl MemoryStore for SqliteAgentStore {
                     continue;
                 };
                 let item = decode(&agent_did, &id, &record)?;
-                if item.status != MemoryStatus::Active {
+                if item.status.as_str() != status
+                    || kind.is_some_and(|kind| item.kind.as_str() != kind)
+                {
                     continue;
                 }
                 if as_of.is_some_and(|now| !item.is_valid_at(now)) {
@@ -119,6 +126,97 @@ impl MemoryStore for SqliteAgentStore {
                 }
             }
             Ok(matches)
+        })
+        .await
+    }
+
+    async fn load_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        model: &str,
+    ) -> Result<Option<Vec<f32>>, MemoryStoreError> {
+        let agent_did = agent_did.clone();
+        let model = model.to_owned();
+        self.run(unavailable, move |connection| {
+            let blob: Option<Vec<u8>> = connection
+                .query_row(
+                    "SELECT vector FROM memory_embeddings
+                     WHERE agent_did = ?1 AND memory_id = ?2 AND model = ?3",
+                    params![agent_did.as_str(), Uuid::from(memory_id).to_string(), model],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| unavailable())?;
+            let Some(blob) = blob else { return Ok(None) };
+            if blob.len() % 4 != 0 {
+                return Err(unavailable());
+            }
+            let (chunks, _) = blob.as_chunks::<4>();
+            let vector = chunks
+                .iter()
+                .map(|chunk| f32::from_le_bytes(*chunk))
+                .collect::<Vec<_>>();
+            if vector.iter().any(|value| !value.is_finite()) {
+                return Err(unavailable());
+            }
+            Ok(Some(vector))
+        })
+        .await
+    }
+
+    async fn save_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        model: &str,
+        vector: &[f32],
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError> {
+        if model.trim().is_empty()
+            || vector.is_empty()
+            || vector.iter().any(|value| !value.is_finite())
+        {
+            return Err(unavailable());
+        }
+        let agent_did = agent_did.clone();
+        let model = model.to_owned();
+        let bytes = vector
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>();
+        let memory_id = Uuid::from(memory_id).to_string();
+        self.run(unavailable, move |connection| {
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_items WHERE agent_did = ?1 AND memory_id = ?2)",
+                    params![agent_did.as_str(), memory_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| unavailable())?;
+            if !exists {
+                return Err(MemoryStoreError::NotFound);
+            }
+            connection
+                .execute(
+                    "INSERT INTO memory_embeddings
+                         (agent_did, memory_id, model, vector, updated_seconds, updated_nanos)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (agent_did, memory_id, model) DO UPDATE SET
+                         vector = excluded.vector,
+                         updated_seconds = excluded.updated_seconds,
+                         updated_nanos = excluded.updated_nanos",
+                    params![
+                        agent_did.as_str(),
+                        memory_id,
+                        model,
+                        bytes,
+                        now.timestamp(),
+                        now.timestamp_subsec_nanos(),
+                    ],
+                )
+                .map_err(|_| unavailable())?;
+            Ok(())
         })
         .await
     }
@@ -263,6 +361,7 @@ impl MemoryStore for SqliteAgentStore {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_candidate_ids(
     connection: &rusqlite::Connection,
     agent_did: &AgentDid,
@@ -270,16 +369,19 @@ fn search_candidate_ids(
     fts: Option<&str>,
     scope_kind: Option<&str>,
     scope_id: Option<&str>,
+    status: &str,
+    kind: Option<&str>,
 ) -> Result<Vec<String>, MemoryStoreError> {
-    let scope_filter = "AND (?4 IS NULL OR COALESCE(json_extract(m.record, '$.scope_kind'), 'global') = ?4)
+    let filter = "AND COALESCE(json_extract(m.record, '$.status'), 'active') = ?6
+           AND (?7 IS NULL OR COALESCE(json_extract(m.record, '$.kind'), 'fact') = ?7)
+           AND (?4 IS NULL OR COALESCE(json_extract(m.record, '$.scope_kind'), 'global') = ?4)
            AND (?4 IS NULL OR (?5 IS NULL AND json_extract(m.record, '$.scope_id') IS NULL) OR json_extract(m.record, '$.scope_id') = ?5)";
     let sql = if fts.is_some() {
         format!(
             "SELECT m.memory_id
              FROM memory_items m
              WHERE m.agent_did = ?1
-               AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
-               {scope_filter}
+               {filter}
                AND (
                    m.rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?2)
                    OR instr(
@@ -294,8 +396,7 @@ fn search_candidate_ids(
             "SELECT m.memory_id
              FROM memory_items m
              WHERE m.agent_did = ?1
-               AND COALESCE(json_extract(m.record, '$.status'), 'active') = 'active'
-               {scope_filter}
+               {filter}
                AND instr(
                    lower(COALESCE(json_extract(m.record, '$.content'), '')),
                    lower(?3)
@@ -307,14 +408,30 @@ fn search_candidate_ids(
     let mut ids = Vec::new();
     if let Some(fts) = fts {
         let mut rows = stmt
-            .query(params![agent_did.as_str(), fts, text, scope_kind, scope_id])
+            .query(params![
+                agent_did.as_str(),
+                fts,
+                text,
+                scope_kind,
+                scope_id,
+                status,
+                kind
+            ])
             .map_err(|_| unavailable())?;
         while let Some(row) = rows.next().map_err(|_| unavailable())? {
             ids.push(row.get(0).map_err(|_| unavailable())?);
         }
     } else {
         let mut rows = stmt
-            .query(params![agent_did.as_str(), "", text, scope_kind, scope_id])
+            .query(params![
+                agent_did.as_str(),
+                "",
+                text,
+                scope_kind,
+                scope_id,
+                status,
+                kind
+            ])
             .map_err(|_| unavailable())?;
         while let Some(row) = rows.next().map_err(|_| unavailable())? {
             ids.push(row.get(0).map_err(|_| unavailable())?);

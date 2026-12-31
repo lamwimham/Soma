@@ -8,8 +8,8 @@ use std::sync::Arc;
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::{AgentDid, TaskId};
 use agent_core::memory::{
-    redact_memory_content, MemoryItem, MemoryKind, MemoryMatch, MemoryQuery, MemoryScopeKind,
-    MemorySensitivity, MemoryStore,
+    redact_memory_content, MemoryEmbedder, MemoryId, MemoryItem, MemoryKind, MemoryMatch,
+    MemoryQuery, MemoryScopeKind, MemorySensitivity, MemoryStore, MemoryStoreError,
 };
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
@@ -27,6 +27,7 @@ use crate::skill::{SkillLoadError, SkillSource};
 pub(crate) const MEMORY_SEARCH: &str = "memory_search";
 pub(crate) const MEMORY_PROPOSE: &str = "memory_propose";
 pub(crate) const MEMORY_WRITE: &str = "memory_write";
+pub(crate) const MEMORY_GET: &str = "memory_get";
 pub(crate) const LOAD_SKILL: &str = "load_skill";
 
 pub const UNKNOWN_TOOL: &str = "unknown_tool";
@@ -71,6 +72,8 @@ pub const TRIP_RECORD_NOT_FOUND: &str = "trip_record_not_found";
 pub const TRIP_ARCHIVED: &str = "trip_archived";
 /// 会话回忆引用不存在或不属于当前 Agent。
 pub const SESSION_ENTRY_NOT_FOUND: &str = "session_entry_not_found";
+/// memory_get 引用的记忆不存在、不属于当前 Agent 或不是 active。
+pub const MEMORY_NOT_FOUND: &str = "memory_not_found";
 
 pub(crate) const MEMORY_QUERY_MAX_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;
@@ -81,6 +84,7 @@ pub(crate) enum BuiltinTool {
     MemorySearch,
     MemoryPropose,
     MemoryWrite,
+    MemoryGet,
     LoadSkill,
 }
 
@@ -118,6 +122,7 @@ pub enum Invocation {
         query: String,
         limit: usize,
         scope: Option<MemoryScopeTarget>,
+        kind: Option<MemoryKind>,
     },
     MemoryPropose {
         kind: MemoryKind,
@@ -131,12 +136,18 @@ pub enum Invocation {
         scope: MemoryScopeTarget,
         sensitivity: MemorySensitivity,
     },
+    MemoryGet {
+        memory_id: MemoryId,
+    },
     LoadSkill {
         id: SkillId,
         scope: Option<SkillScope>,
     },
     /// 外部执行器校验后的调用；参数保持 JSON，由执行器按自己的 schema 解释。
-    External { name: String, arguments: Value },
+    External {
+        name: String,
+        arguments: Value,
+    },
 }
 
 /// 已知工具名的注册执行器。校验与执行分离，循环在两个阶段之间完成授权。
@@ -281,6 +292,17 @@ impl ToolRegistry {
             .expect("built-in memory_write is valid");
         registry
             .register(
+                memory_get_definition(),
+                ActionId::try_from("memory.read".to_owned()).expect("stable action id"),
+                "memory/entry".to_owned(),
+                ToolEffect::ReadOnly,
+                Arc::new(BuiltinExecutor {
+                    tool: BuiltinTool::MemoryGet,
+                }),
+            )
+            .expect("built-in memory_get is valid");
+        registry
+            .register(
                 load_skill_definition(),
                 ActionId::try_from("skill.load".to_owned()).expect("stable action id"),
                 "skill/catalog".to_owned(),
@@ -392,6 +414,13 @@ pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition
                 },
                 "scope_kind": {"type": "string", "enum": ["global", "trip"]},
                 "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Trip ID when scope_kind is trip."},
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "fact", "preference", "knowledge", "profile", "constraint",
+                        "relationship", "past_trip_insight", "note",
+                    ],
+                },
             },
         }),
     }
@@ -415,6 +444,21 @@ pub(crate) fn memory_write_definition() -> ModelToolDefinition {
             you to remember something or confirms a fact; never store credentials or secrets."
                 .to_owned(),
         input_schema: memory_entry_schema(),
+    }
+}
+
+pub(crate) fn memory_get_definition() -> ModelToolDefinition {
+    ModelToolDefinition {
+        name: MEMORY_GET.to_owned(),
+        description: "Read one active retained memory entry by memory_id. Read-only; records last-used usage metadata. Returns bounded fields and untrusted content.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["memory_id"],
+            "properties": {
+                "memory_id": {"type": "string", "minLength": 1, "maxLength": 64},
+            },
+        }),
     }
 }
 
@@ -473,7 +517,10 @@ pub(crate) fn parse_arguments(
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
     match tool {
         BuiltinTool::MemorySearch => {
-            reject_unknown_keys(object, &["query", "limit", "scope_kind", "scope_id"])?;
+            reject_unknown_keys(
+                object,
+                &["query", "limit", "scope_kind", "scope_id", "kind"],
+            )?;
             let query = object
                 .get("query")
                 .and_then(Value::as_str)
@@ -493,10 +540,18 @@ pub(crate) fn parse_arguments(
                 }
             };
             let scope = parse_optional_memory_scope(object)?;
+            let kind = match object.get("kind") {
+                None => None,
+                Some(Value::String(value)) => {
+                    Some(MemoryKind::parse(value).ok_or(INVALID_ARGUMENTS)?)
+                }
+                Some(_) => return Err(INVALID_ARGUMENTS),
+            };
             Ok(Invocation::MemorySearch {
                 query: query.to_owned(),
                 limit,
                 scope,
+                kind,
             })
         }
         BuiltinTool::MemoryPropose => {
@@ -516,6 +571,20 @@ pub(crate) fn parse_arguments(
                 scope,
                 sensitivity,
             })
+        }
+        BuiltinTool::MemoryGet => {
+            reject_unknown_keys(object, &["memory_id"])?;
+            let value = object
+                .get("memory_id")
+                .and_then(Value::as_str)
+                .ok_or(INVALID_ARGUMENTS)?;
+            if value.trim() != value || value.is_empty() || value.len() > 64 {
+                return Err(INVALID_ARGUMENTS);
+            }
+            let memory_id = Uuid::parse_str(value)
+                .map(MemoryId::from)
+                .map_err(|_| INVALID_ARGUMENTS)?;
+            Ok(Invocation::MemoryGet { memory_id })
         }
         BuiltinTool::LoadSkill => {
             reject_unknown_keys(object, &["id", "scope"])?;
@@ -625,6 +694,7 @@ fn reject_unknown_keys(object: &Map<String, Value>, allowed: &[&str]) -> Result<
 /// 处理器可用的只读依赖；不包含授权或凭证，授权在调用前由循环完成。
 pub struct ToolContext<'a> {
     pub memory: &'a dyn MemoryStore,
+    pub memory_embedder: Option<Arc<dyn MemoryEmbedder>>,
     pub trips: Option<&'a dyn TripStore>,
     pub skills: &'a dyn SkillSource,
     pub agent_did: &'a AgentDid,
@@ -644,6 +714,7 @@ pub(crate) async fn execute(
             query,
             limit,
             scope,
+            kind,
         } => {
             if let Some(scope) = scope {
                 if scope.kind == MemoryScopeKind::Trip {
@@ -665,7 +736,13 @@ pub(crate) async fn execute(
             if let Some(scope) = scope {
                 query = query.with_scope(scope.kind, scope.id.clone());
             }
-            match context.memory.search(context.agent_did, &query).await {
+            if let Some(kind) = kind {
+                query = query.with_kind(*kind);
+            }
+            match MemoryService::new(context.memory)
+                .search_with_embedder(context.agent_did, query, context.memory_embedder.as_deref())
+                .await
+            {
                 Ok(matches) => ToolOutcome::Result {
                     value: memory_search_value(&matches),
                 },
@@ -735,6 +812,20 @@ pub(crate) async fn execute(
                 Ok(item) => ToolOutcome::Result {
                     value: memory_entry_value(&item),
                 },
+                Err(_) => error(TOOL_FAILED),
+            }
+        }
+        Invocation::MemoryGet { memory_id } => {
+            match MemoryService::new(context.memory)
+                .get_active(context.agent_did, *memory_id, context.now)
+                .await
+            {
+                Ok(item) => ToolOutcome::Result {
+                    value: memory_get_value(&item),
+                },
+                Err(crate::memory::MemoryServiceError::Store(MemoryStoreError::NotFound)) => {
+                    error(MEMORY_NOT_FOUND)
+                }
                 Err(_) => error(TOOL_FAILED),
             }
         }
@@ -823,11 +914,39 @@ pub(crate) fn memory_search_value(matches: &[MemoryMatch]) -> Value {
                 "valid_to": matched.item.valid_to,
                 "sensitivity": matched.item.sensitivity,
                 "redacted": matched.item.redacted || redacted_now,
+                "relevance": matched.relevance,
+                "last_used_at": matched.item.last_used_at,
+                "use_count": matched.item.use_count,
                 "updated_at": matched.item.updated_at,
             })
         })
         .collect::<Vec<_>>();
     json!({ "matches": matches })
+}
+
+pub(crate) fn memory_get_value(item: &MemoryItem) -> Value {
+    let (content, redacted_now) = redact_memory_content(&item.content);
+    json!({
+        "memory_id": item.memory_id,
+        "kind": item.kind,
+        "content": content,
+        "provenance": item.provenance,
+        "source_ref": item.source_ref,
+        "scope_kind": item.scope_kind,
+        "scope_id": item.scope_id,
+        "status": item.status,
+        "confidence": item.confidence,
+        "pinned": item.pinned,
+        "valid_from": item.valid_from,
+        "valid_to": item.valid_to,
+        "supersedes_id": item.supersedes_id,
+        "sensitivity": item.sensitivity,
+        "redacted": item.redacted || redacted_now,
+        "created_at": item.created_at,
+        "updated_at": item.updated_at,
+        "last_used_at": item.last_used_at,
+        "use_count": item.use_count,
+    })
 }
 
 pub(crate) fn memory_entry_value(item: &MemoryItem) -> Value {
@@ -877,6 +996,7 @@ mod tests {
                 query: "tea".to_owned(),
                 limit: config.max_memory_results,
                 scope: None,
+                kind: None,
             })
         );
         assert_eq!(
@@ -885,6 +1005,7 @@ mod tests {
                 query: "tea".to_owned(),
                 limit: 2,
                 scope: None,
+                kind: None,
             })
         );
         for invalid in [
@@ -924,6 +1045,7 @@ mod tests {
                     kind: MemoryScopeKind::Trip,
                     id: Some(trip_id.to_owned()),
                 }),
+                kind: None,
             })
         );
         assert_eq!(
@@ -1052,6 +1174,30 @@ mod tests {
     }
 
     #[test]
+    fn validates_memory_get_arguments() {
+        let config = config();
+        let id = uuid::Uuid::now_v7().to_string();
+        assert_eq!(
+            parse_arguments(BuiltinTool::MemoryGet, &json!({"memory_id": id}), &config),
+            Ok(Invocation::MemoryGet {
+                memory_id: agent_core::memory::MemoryId::from(uuid::Uuid::parse_str(&id).unwrap()),
+            })
+        );
+        for invalid in [
+            json!({}),
+            json!({"memory_id": "bad"}),
+            json!({"memory_id": "  "}),
+            json!({"memory_id": id, "extra": 1}),
+        ] {
+            assert_eq!(
+                parse_arguments(BuiltinTool::MemoryGet, &invalid, &config),
+                Err(INVALID_ARGUMENTS),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn validates_load_skill_arguments_against_the_schema() {
         let config = config();
         let tool = BuiltinTool::LoadSkill;
@@ -1089,6 +1235,7 @@ mod tests {
         assert!(registry.find("memory_search").is_some());
         assert!(registry.find("memory_propose").is_some());
         assert!(registry.find("memory_write").is_some());
+        assert!(registry.find("memory_get").is_some());
         assert!(registry.find("load_skill").is_some());
         assert!(registry.find("shell").is_none());
     }
@@ -1100,22 +1247,23 @@ mod tests {
             ..AgentLoopConfig::default()
         };
         let definitions = ToolRegistry::builtin(&config).definitions();
-        assert_eq!(definitions.len(), 4);
+        assert_eq!(definitions.len(), 5);
         assert_eq!(definitions[0].name, MEMORY_SEARCH);
         assert_eq!(definitions[1].name, MEMORY_PROPOSE);
         assert_eq!(definitions[2].name, MEMORY_WRITE);
-        assert_eq!(definitions[3].name, LOAD_SKILL);
+        assert_eq!(definitions[3].name, MEMORY_GET);
+        assert_eq!(definitions[4].name, LOAD_SKILL);
         assert_eq!(
             definitions[0].input_schema["properties"]["limit"]["maximum"],
             json!(7)
         );
         assert_eq!(definitions[0].input_schema["required"], json!(["query"]));
         assert_eq!(
-            definitions[3].input_schema["properties"]["scope"]["enum"],
+            definitions[4].input_schema["properties"]["scope"]["enum"],
             json!(["user", "project"])
         );
         assert_eq!(
-            definitions[3].input_schema["additionalProperties"],
+            definitions[4].input_schema["additionalProperties"],
             json!(false)
         );
     }
@@ -1146,16 +1294,19 @@ mod tests {
                 "confidence",
                 "content",
                 "kind",
+                "last_used_at",
                 "memory_id",
                 "pinned",
                 "provenance",
                 "redacted",
+                "relevance",
                 "scope_id",
                 "scope_kind",
                 "sensitivity",
                 "source_ref",
                 "status",
                 "updated_at",
+                "use_count",
                 "valid_to"
             ]
         );
@@ -1298,6 +1449,7 @@ mod tests {
                 MEMORY_SEARCH,
                 MEMORY_PROPOSE,
                 MEMORY_WRITE,
+                MEMORY_GET,
                 LOAD_SKILL,
                 "wasm/echo"
             ]
@@ -1311,7 +1463,7 @@ mod tests {
         assert!(registry.remove("wasm/echo"));
         assert!(!registry.remove("wasm/echo"));
         assert!(registry.find("wasm/echo").is_none());
-        assert_eq!(registry.definitions().len(), 4);
+        assert_eq!(registry.definitions().len(), 5);
     }
 
     #[test]

@@ -88,6 +88,24 @@ deletes matching entries or all entries for the active agent. The Memory pane pr
 labels. Export and forget never cross `agent_did` boundaries and never bypass local storage
 ownership.
 
+## Retrieval, usage feedback, and hybrid ranking
+
+`memory_get` is a read-only built-in tool (action `memory.read`, resource `memory/entry`) that
+reads one active, valid entry by `memory_id`, returns bounded fields with untrusted redacted
+content, and records `last_used_at`/`use_count` without changing `revision` or `updated_at`.
+Unknown, cross-agent, archived/candidate, or expired entries return `memory_not_found`.
+
+`MemoryQuery` supports optional `scope_kind`/`scope_id`, `kind`, `status` (default active), and
+validity at `as_of`. `memory_search` exposes optional scope/kind filters while active-only and
+candidate/archived/superseded/expired exclusions remain enforced.
+
+Hybrid retrieval is opt-in through `AgentLoopConfig.memory_embedder` (an `Arc<dyn MemoryEmbedder>`
+port defaulting to `None`). The local SQLite adapter stores per-entry vectors in the schema v12
+`memory_embeddings` table (cascade-deleted with the entry) and falls back to FTS5/literal search
+when no embedder is configured or embedding fails. When embeddings succeed, results rank by a
+weighted blend of lexical match, cosine similarity, confidence, recency, and pinning with stable
+tie-breaking; without embeddings the existing lexical ordering is preserved.
+
 ## Runtime context injection
 
 `ContextManager::with_memory_context` adds one user-role `<runtime-context>` message after any

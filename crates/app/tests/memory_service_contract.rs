@@ -2,8 +2,9 @@ use agent_app::memory::MemoryService;
 use agent_app::memory::MemoryServiceError;
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery, MemoryScopeKind,
-    MemorySensitivity, MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
+    MemoryEmbedder, MemoryEmbeddingError, MemoryId, MemoryItem, MemoryKind, MemoryMatch,
+    MemoryProvenance, MemoryQuery, MemoryScopeKind, MemorySensitivity, MemoryStatus, MemoryStore,
+    MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use async_trait::async_trait;
 use chrono::TimeDelta;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 struct FakeStore {
     items: Mutex<Vec<MemoryItem>>,
     calls: Mutex<Vec<AgentDid>>,
+    embeddings: Mutex<Vec<(AgentDid, MemoryId, String, Vec<f32>)>>,
 }
 
 #[async_trait]
@@ -63,7 +65,8 @@ impl MemoryStore for FakeStore {
                     }
                 };
                 &item.agent_did == agent_did
-                    && item.status == MemoryStatus::Active
+                    && item.status == query.status.unwrap_or(MemoryStatus::Active)
+                    && query.kind.is_none_or(|kind| item.kind == kind)
                     && item.content.contains(&query.text)
                     && scope_matches
             })
@@ -137,6 +140,44 @@ impl MemoryStore for FakeStore {
             !matches
         });
         Ok(before - items.len())
+    }
+
+    async fn load_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        model: &str,
+    ) -> Result<Option<Vec<f32>>, MemoryStoreError> {
+        Ok(self
+            .embeddings
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(agent, id, stored_model, _)| {
+                agent == agent_did && *id == memory_id && stored_model == model
+            })
+            .map(|(_, _, _, vector)| vector.clone()))
+    }
+
+    async fn save_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        model: &str,
+        vector: &[f32],
+        _now: chrono::DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError> {
+        let mut embeddings = self.embeddings.lock().unwrap();
+        embeddings.retain(|(agent, id, stored_model, _)| {
+            !(agent == agent_did && *id == memory_id && stored_model == model)
+        });
+        embeddings.push((
+            agent_did.clone(),
+            memory_id,
+            model.to_owned(),
+            vector.to_vec(),
+        ));
+        Ok(())
     }
 
     async fn delete(
@@ -567,5 +608,159 @@ async fn redacts_secrets_and_exports_or_forgets_memory_by_scope() {
         Err(MemoryServiceError::Item(
             agent_core::memory::MemoryItemError::InvalidScope
         ))
+    ));
+}
+
+#[derive(Debug)]
+struct MockEmbedder;
+
+#[async_trait]
+impl MemoryEmbedder for MockEmbedder {
+    fn model_id(&self) -> &str {
+        "mock"
+    }
+
+    async fn embed(&self, text: &str) -> Result<Vec<f32>, MemoryEmbeddingError> {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("plane") || lower.contains("flight") {
+            Ok(vec![1.0, 0.0])
+        } else if lower.contains("tea") {
+            Ok(vec![0.0, 1.0])
+        } else {
+            Ok(vec![0.5, 0.5])
+        }
+    }
+}
+
+#[derive(Debug)]
+struct BrokenEmbedder;
+
+#[async_trait]
+impl MemoryEmbedder for BrokenEmbedder {
+    fn model_id(&self) -> &str {
+        "broken"
+    }
+
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, MemoryEmbeddingError> {
+        Err(MemoryEmbeddingError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn hybrid_retrieval_falls_back_and_memory_get_records_usage_without_rewriting_entry() {
+    let store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(store.as_ref());
+    let owner = did("did:web:owner.example");
+    let other = did("did:web:other.example");
+    let now = Utc::now();
+    let flight = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers flights with aisle seats".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let tea = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers green tea".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let candidate = service
+        .propose(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers flights maybe".to_owned(),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let mut expired = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers flights last year".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    expired.valid_to = Some(now - TimeDelta::seconds(1));
+    store.upsert(expired).await.unwrap();
+
+    let query = MemoryQuery::new("plane".to_owned(), 5).unwrap().at(now);
+    assert!(service
+        .search_with_embedder(&owner, query.clone(), None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(service
+        .search_with_embedder(&owner, query.clone(), Some(&BrokenEmbedder))
+        .await
+        .unwrap()
+        .is_empty());
+    let hybrid = service
+        .search_with_embedder(&owner, query.clone(), Some(&MockEmbedder))
+        .await
+        .unwrap();
+    assert_eq!(hybrid[0].item.memory_id, flight.memory_id);
+    assert!(hybrid.iter().any(|hit| hit.item.memory_id == tea.memory_id));
+    assert!(!hybrid
+        .iter()
+        .any(|hit| hit.item.memory_id == candidate.memory_id
+            || hit.item.status != MemoryStatus::Active));
+    let lexical_with_kind = service
+        .search(&owner, query.clone().with_kind(MemoryKind::Fact))
+        .await
+        .unwrap();
+    assert!(lexical_with_kind.is_empty());
+    let candidate_hits = service
+        .search(
+            &owner,
+            MemoryQuery::new("flights".to_owned(), 5)
+                .unwrap()
+                .at(now)
+                .with_status(MemoryStatus::Candidate)
+                .with_kind(MemoryKind::Preference),
+        )
+        .await
+        .unwrap();
+    assert_eq!(candidate_hits.len(), 1);
+    assert_eq!(candidate_hits[0].item.memory_id, candidate.memory_id);
+
+    let revision = flight.revision;
+    let updated_at = flight.updated_at;
+    let first_get = service
+        .get_active(&owner, flight.memory_id, now + TimeDelta::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(first_get.use_count, 1);
+    assert_eq!(first_get.last_used_at, Some(now + TimeDelta::seconds(1)));
+    assert_eq!(first_get.revision, revision);
+    assert_eq!(first_get.updated_at, updated_at);
+    let second_get = service
+        .get_active(&owner, flight.memory_id, now + TimeDelta::seconds(2))
+        .await
+        .unwrap();
+    assert_eq!(second_get.use_count, 2);
+    assert_eq!(second_get.last_used_at, Some(now + TimeDelta::seconds(2)));
+    assert!(matches!(
+        service.get_active(&owner, candidate.memory_id, now).await,
+        Err(MemoryServiceError::Store(MemoryStoreError::NotFound))
+    ));
+    assert!(matches!(
+        service.get_active(&other, flight.memory_id, now).await,
+        Err(MemoryServiceError::Store(MemoryStoreError::NotFound))
     ));
 }

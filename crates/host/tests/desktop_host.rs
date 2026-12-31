@@ -7185,3 +7185,62 @@ async fn memory_sensitivity_redaction_export_and_forget_are_agent_scoped() {
         .await
         .is_ok());
 }
+
+#[tokio::test]
+async fn memory_get_tool_returns_active_entry_and_records_usage_feedback() {
+    let directory = TempDirectory::new("memory-get");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let item = {
+        let store = conversation_store(&directory);
+        let memory = agent_app::memory::MemoryService::new(&store);
+        memory
+            .capture(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Tea is preferred".to_owned(),
+                MemoryProvenance::UserAuthored,
+                Some("turn:1".to_owned()),
+                test_now(),
+            )
+            .await
+            .unwrap()
+    };
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(session_call(
+            "call-memory-get",
+            "memory_get",
+            json!({"memory_id": Uuid::from(item.memory_id).to_string()}),
+        ))),
+        Ok(tool_response(session_call(
+            "call-memory-get-missing",
+            "memory_get",
+            json!({"memory_id": Uuid::from_u128(404).to_string()}),
+        ))),
+        Ok(text_response("Read.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    let outcome = run_turn(
+        &host,
+        TurnInput::UserMessage("Recall my preference.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let entry = tool_result_value(&outcome, "call-memory-get");
+    assert_eq!(entry["content"], "Tea is preferred");
+    assert_eq!(entry["status"], "active");
+    assert_eq!(entry["use_count"], 1);
+    assert!(entry["last_used_at"].is_string());
+    assert_eq!(
+        tool_error_code(&outcome, "call-memory-get-missing"),
+        "memory_not_found"
+    );
+    drop(host);
+    let store = conversation_store(&directory);
+    let stored = store.get(&agent, item.memory_id).await.unwrap();
+    assert_eq!(stored.use_count, 1);
+    assert_eq!(stored.revision, item.revision);
+    assert_eq!(stored.updated_at, item.updated_at);
+}

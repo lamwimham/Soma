@@ -18,7 +18,7 @@ use agent_core::hook::{
     HOOK_FAILED, HOOK_INVALID_OUTPUT, HOOK_TIMEOUT, HOOK_UNAVAILABLE,
 };
 use agent_core::identity::DeviceId;
-use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
+use agent_core::memory::{MemoryEmbedder, MemoryStore, MAX_MEMORY_QUERY_LIMIT};
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelResponse, ModelStreamObserver,
     ModelToolCall,
@@ -77,6 +77,8 @@ pub struct AgentLoopConfig {
     pub memory_context_enabled: bool,
     /// 是否在模型中注入按时间确定性选择的 `<active-trip>` 背景段；桌面宿主开启。
     pub trip_context_enabled: bool,
+    /// 可选的本地混合检索 embedding 端口；默认 None 表示仅 FTS/字面检索。
+    pub memory_embedder: Option<Arc<dyn MemoryEmbedder>>,
 }
 
 impl Default for AgentLoopConfig {
@@ -104,6 +106,7 @@ impl Default for AgentLoopConfig {
             permission_mode: PermissionModeHandle::default(),
             memory_context_enabled: false,
             trip_context_enabled: false,
+            memory_embedder: None,
         }
     }
 }
@@ -1552,6 +1555,7 @@ impl<'a> AgentLoop<'a> {
                 Invocation::MemorySearch { .. }
                 | Invocation::MemoryPropose { .. }
                 | Invocation::MemoryWrite { .. }
+                | Invocation::MemoryGet { .. }
                 | Invocation::External { .. } => None,
             };
 
@@ -1614,6 +1618,7 @@ impl<'a> AgentLoop<'a> {
             }
             let context = ToolContext {
                 memory: self.memory,
+                memory_embedder: self.config.memory_embedder.clone(),
                 trips: self.trips,
                 skills: self.skills,
                 agent_did: &facts.scope.agent_did,

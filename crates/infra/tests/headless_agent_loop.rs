@@ -607,6 +607,30 @@ impl MemoryStore for TestMemory {
             .await
     }
 
+    async fn load_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: agent_core::memory::MemoryId,
+        model: &str,
+    ) -> Result<Option<Vec<f32>>, MemoryStoreError> {
+        self.store
+            .load_memory_embedding(agent_did, memory_id, model)
+            .await
+    }
+
+    async fn save_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: agent_core::memory::MemoryId,
+        model: &str,
+        vector: &[f32],
+        now: chrono::DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError> {
+        self.store
+            .save_memory_embedding(agent_did, memory_id, model, vector, now)
+            .await
+    }
+
     async fn delete(
         &self,
         agent_did: &AgentDid,
@@ -4901,6 +4925,30 @@ impl MemoryStore for FailingSearchMemory {
     ) -> Result<Vec<MemoryItem>, MemoryStoreError> {
         self.inner
             .list_in_scope(agent_did, scope_kind, scope_id, status, limit)
+            .await
+    }
+
+    async fn load_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: agent_core::memory::MemoryId,
+        model: &str,
+    ) -> Result<Option<Vec<f32>>, MemoryStoreError> {
+        self.inner
+            .load_memory_embedding(agent_did, memory_id, model)
+            .await
+    }
+
+    async fn save_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: agent_core::memory::MemoryId,
+        model: &str,
+        vector: &[f32],
+        now: chrono::DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError> {
+        self.inner
+            .save_memory_embedding(agent_did, memory_id, model, vector, now)
             .await
     }
 

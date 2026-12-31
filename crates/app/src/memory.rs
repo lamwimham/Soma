@@ -1,8 +1,10 @@
 use agent_core::identity::AgentDid;
+use std::collections::HashMap;
+
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryItemError, MemoryKind, MemoryMatch, MemoryProvenance, MemoryQuery,
-    MemoryQueryError, MemoryScopeKind, MemorySensitivity, MemoryStatus, MemoryStore,
-    MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
+    MemoryEmbedder, MemoryId, MemoryItem, MemoryItemError, MemoryKind, MemoryMatch,
+    MemoryProvenance, MemoryQuery, MemoryQueryError, MemoryScopeKind, MemorySensitivity,
+    MemoryStatus, MemoryStore, MemoryStoreError, MAX_MEMORY_QUERY_LIMIT,
 };
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -325,6 +327,135 @@ impl<'a> MemoryService<'a> {
             .collect())
     }
 
+    /// 精确读取一条 active 记忆并记录使用反馈；不改变 revision/updated_at。
+    pub async fn get_active(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        now: DateTime<Utc>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        let mut item = self.store.get(agent_did, memory_id).await?;
+        if item.status != MemoryStatus::Active || !item.is_valid_at(now) {
+            return Err(MemoryStoreError::NotFound.into());
+        }
+        item.sanitize_secrets();
+        item.last_used_at = Some(now);
+        item.use_count = item.use_count.saturating_add(1);
+        item.validate()?;
+        self.store.upsert(item.clone()).await?;
+        Ok(item)
+    }
+
+    /// 可选 embedding 的混合检索；embedder 缺失或失败时与纯关键词检索保持一致。
+    pub async fn search_with_embedder(
+        &self,
+        agent_did: &AgentDid,
+        query: MemoryQuery,
+        embedder: Option<&dyn MemoryEmbedder>,
+    ) -> Result<Vec<MemoryMatch>, MemoryServiceError> {
+        let lexical = self.search(agent_did, query.clone()).await?;
+        let Some(embedder) = embedder else {
+            return Ok(lexical);
+        };
+        let Ok(query_vector) = embedder.embed(&query.text).await else {
+            return Ok(lexical);
+        };
+        if query_vector.is_empty() || query_vector.iter().any(|value| !value.is_finite()) {
+            return Ok(lexical);
+        }
+        let status = query.status.unwrap_or(MemoryStatus::Active);
+        let mut candidates = match query.scope_kind {
+            None => {
+                self.store
+                    .list(agent_did, status, MAX_MEMORY_QUERY_LIMIT)
+                    .await?
+            }
+            Some(kind) => {
+                self.store
+                    .list_in_scope(
+                        agent_did,
+                        kind,
+                        query.scope_id.as_deref(),
+                        status,
+                        MAX_MEMORY_QUERY_LIMIT,
+                    )
+                    .await?
+            }
+        };
+        candidates.retain(|item| {
+            query.kind.is_none_or(|kind| item.kind == kind)
+                && query.as_of.is_none_or(|now| item.is_valid_at(now))
+        });
+
+        let mut entries: HashMap<MemoryId, (MemoryItem, f64, Option<f64>)> = HashMap::new();
+        for item in candidates {
+            entries.insert(item.memory_id, (item, 0.0, None));
+        }
+        for matched in &lexical {
+            let entry = entries
+                .entry(matched.item.memory_id)
+                .or_insert_with(|| (matched.item.clone(), 0.0, None));
+            entry.1 = 1.0;
+        }
+        let mut semantic_any = false;
+        let model = embedder.model_id();
+        for (item, _, semantic) in entries.values_mut() {
+            let vector = match self
+                .store
+                .load_memory_embedding(agent_did, item.memory_id, model)
+                .await
+            {
+                Ok(Some(vector)) => Some(vector),
+                _ => match embedder.embed(&item.content).await {
+                    Ok(vector) if !vector.is_empty() => {
+                        let _ = self
+                            .store
+                            .save_memory_embedding(
+                                agent_did,
+                                item.memory_id,
+                                model,
+                                &vector,
+                                query.as_of.unwrap_or(item.updated_at),
+                            )
+                            .await;
+                        Some(vector)
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(vector) = vector {
+                if let Some(score) = cosine_similarity(&query_vector, &vector) {
+                    *semantic = Some(score);
+                    semantic_any = true;
+                }
+            }
+        }
+        if !semantic_any {
+            return Ok(lexical);
+        }
+        let mut ranked = entries
+            .into_values()
+            .map(|(mut item, lexical, semantic)| {
+                item.sanitize_secrets();
+                let relevance = hybrid_score(&item, lexical, semantic.unwrap_or(0.0), query.as_of);
+                MemoryMatch { item, relevance }
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by(|left, right| {
+            right
+                .relevance
+                .total_cmp(&left.relevance)
+                .then_with(|| right.item.updated_at.cmp(&left.item.updated_at))
+                .then_with(|| {
+                    let left: uuid::Uuid = left.item.memory_id.into();
+                    let right: uuid::Uuid = right.item.memory_id.into();
+                    left.cmp(&right)
+                })
+        });
+        ranked.truncate(query.limit);
+        Ok(ranked)
+    }
+
     pub async fn list_candidates(
         &self,
         agent_did: &AgentDid,
@@ -426,6 +557,42 @@ impl<'a> MemoryService<'a> {
     ) -> Result<(), MemoryServiceError> {
         Ok(self.store.delete(agent_did, memory_id).await?)
     }
+}
+
+fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f64> {
+    if left.len() != right.len() || left.is_empty() {
+        return None;
+    }
+    let mut dot = 0.0f64;
+    let mut left_norm = 0.0f64;
+    let mut right_norm = 0.0f64;
+    for (a, b) in left.iter().zip(right) {
+        let a = f64::from(*a);
+        let b = f64::from(*b);
+        dot += a * b;
+        left_norm += a * a;
+        right_norm += b * b;
+    }
+    if left_norm == 0.0 || right_norm == 0.0 {
+        return Some(0.0);
+    }
+    Some(dot / (left_norm.sqrt() * right_norm.sqrt()))
+}
+
+fn hybrid_score(
+    item: &MemoryItem,
+    lexical: f64,
+    semantic: f64,
+    as_of: Option<DateTime<Utc>>,
+) -> f64 {
+    let semantic = semantic.clamp(0.0, 1.0);
+    let recency = as_of.map_or(1.0, |now| {
+        let age_days = (now - item.updated_at).num_seconds().max(0) as f64 / 86_400.0;
+        1.0 / (1.0 + age_days / 30.0)
+    });
+    let pinned = if item.pinned { 0.05 } else { 0.0 };
+    (0.55 * lexical + 0.30 * semantic + 0.05 * item.confidence + 0.05 * recency + pinned)
+        .clamp(0.0, 1.0)
 }
 
 fn redact_item(mut item: MemoryItem) -> MemoryItem {

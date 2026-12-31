@@ -206,6 +206,10 @@ pub struct MemoryItem {
     pub sensitivity: MemorySensitivity,
     #[serde(default)]
     pub redacted: bool,
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub use_count: u64,
 }
 
 fn default_confidence() -> f64 {
@@ -262,6 +266,8 @@ impl MemoryItem {
             revision: 0,
             sensitivity: MemorySensitivity::Normal,
             redacted: false,
+            last_used_at: None,
+            use_count: 0,
         };
         item.validate()?;
         Ok(item)
@@ -408,6 +414,10 @@ pub struct MemoryQuery {
     pub scope_kind: Option<MemoryScopeKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MemoryKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<MemoryStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -428,6 +438,8 @@ impl MemoryQuery {
             as_of: None,
             scope_kind: None,
             scope_id: None,
+            kind: None,
+            status: None,
         };
         query.validate()?;
         Ok(query)
@@ -441,6 +453,16 @@ impl MemoryQuery {
     pub fn with_scope(mut self, scope_kind: MemoryScopeKind, scope_id: Option<String>) -> Self {
         self.scope_kind = Some(scope_kind);
         self.scope_id = scope_id;
+        self
+    }
+
+    pub fn with_kind(mut self, kind: MemoryKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+
+    pub fn with_status(mut self, status: MemoryStatus) -> Self {
+        self.status = Some(status);
         self
     }
 
@@ -467,6 +489,21 @@ impl MemoryQuery {
 pub struct MemoryMatch {
     pub item: MemoryItem,
     pub relevance: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum MemoryEmbeddingError {
+    #[error("memory embedding is unavailable")]
+    Unavailable,
+    #[error("memory embedding input is invalid")]
+    InvalidInput,
+}
+
+/// 可替换的本地 embedding 端口；默认不配置，调用方必须显式注入并处理失败回退。
+#[async_trait]
+pub trait MemoryEmbedder: Send + Sync + std::fmt::Debug {
+    fn model_id(&self) -> &str;
+    async fn embed(&self, text: &str) -> Result<Vec<f32>, MemoryEmbeddingError>;
 }
 
 #[derive(Debug, Error)]
@@ -511,6 +548,20 @@ pub trait MemoryStore: Send + Sync {
         status: MemoryStatus,
         limit: usize,
     ) -> Result<Vec<MemoryItem>, MemoryStoreError>;
+    async fn load_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        model: &str,
+    ) -> Result<Option<Vec<f32>>, MemoryStoreError>;
+    async fn save_memory_embedding(
+        &self,
+        agent_did: &AgentDid,
+        memory_id: MemoryId,
+        model: &str,
+        vector: &[f32],
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError>;
     async fn delete(
         &self,
         agent_did: &AgentDid,

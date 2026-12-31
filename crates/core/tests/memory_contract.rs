@@ -200,6 +200,8 @@ fn query_scope_filter_is_validated_and_omitted_when_unset() {
             as_of: None,
             scope_kind: None,
             scope_id: Some("trip-1".to_owned()),
+            kind: None,
+            status: None,
         }
         .validate(),
         Err(MemoryQueryError::InvalidScope)
