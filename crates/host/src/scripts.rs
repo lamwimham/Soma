@@ -23,7 +23,9 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::process::Command;
 
-use crate::sandbox::{apply_environment, sandbox_profile, RunDirectory, SANDBOX_EXEC};
+use crate::sandbox::{
+    apply_environment, sandbox_profile, ProcessGroupGuard, RunDirectory, SANDBOX_EXEC,
+};
 use crate::workspace::{is_in_scripts_dir, validate_relative_path, WorkspaceResolver, SCRIPTS_DIR};
 
 pub(crate) const RUN_SCRIPT_TOOL: &str = "run_script";
@@ -496,26 +498,6 @@ fn resolve_script(root: &Path, relative: &str) -> Result<PathBuf, &'static str> 
         return Err(INVALID_ARGUMENTS);
     }
     Ok(canonical)
-}
-
-struct ProcessGroupGuard {
-    pgid: i32,
-}
-
-impl ProcessGroupGuard {
-    fn new(pgid: i32) -> Self {
-        Self { pgid }
-    }
-}
-
-impl Drop for ProcessGroupGuard {
-    fn drop(&mut self) {
-        // SAFETY: the child was spawned in its own process group; a negative pgid is only
-        // meaningful for that group and the kernel validates the id.
-        unsafe {
-            libc::kill(-self.pgid, libc::SIGKILL);
-        }
-    }
 }
 
 fn error(code: &'static str) -> ToolOutcome {

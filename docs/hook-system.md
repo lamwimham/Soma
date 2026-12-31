@@ -201,20 +201,37 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   user and local layers are never gated. A desktop confirmation UI is a follow-up.
 - **Handlers, phase 1**: `command` only. Phase 3 adds `http`. `prompt` and `agent` handlers are
   not planned: a hook exists to be deterministic.
-- **Wire format**: the handler reads one JSON object on stdin (`hook_event_name`, `session_id`,
-  `cwd`, plus event fields) and writes one JSON object on stdout. Exit code `0` passes, `2` denies
-  (stderr becomes the denial reason), anything else is a non-blocking error. Output is parsed
-  only when the hook is an `Interceptor` at a point that supports blocking.
+- **Wire format**: implemented by `agent_infra::hooks::CommandHandler`. The handler reads one
+  JSON object on stdin (`hook_event_name`, `session_id` = conversation id, `cwd` = workspace
+  root, plus projected event fields) and, at blocking points, must write one decision object on
+  stdout: `{"decision":"allow"}` or `{"decision":"deny","reason":"..."}`. Exit code `0` passes at
+  blocking points only with a valid decision object and passes at observer points regardless of
+  stdout; exit code `2` denies at blocking points with the trimmed, bounded stderr text as the
+  reason (ignored when empty); any other exit code, a signal, exit code `2` at an observer point,
+  or an unknown/missing event is a non-blocking `hook_failed`. Output is parsed only when the
+  hook is an `Interceptor` at a point that supports blocking.
 - **Payload projection**: user hooks receive a documented subset of the in-process payload, never
-  the full conversation history, system prompt, credentials, or approval evidence. `PreToolUse`
-  exposes tool name and arguments; `PostToolUse` exposes the tool result subject to the existing
-  redaction rules.
+  the full conversation history, system prompt, credentials, or approval evidence.
+  `UserPromptSubmit` carries the submitted prompt; `PreToolUse` exposes tool name and arguments;
+  `PostToolUse` exposes the tool name and bounded outcome summary subject to the existing
+  redaction rules; `Stop` exposes the stop reason and `model_rounds`/`tool_calls` counts. The host
+  wrapper (HOOK-09) builds the projection and passes the handler only this JSON object.
 - **Authorization**: every run is a policy action (`hook.run`, resource = event name + handler
   kind) with an audit record carrying subject, decision, target, result, and duration. Undeclared
   network access is denied. Commands run under the same sandbox as `run_script`.
-- **Limits**: default timeout 30 s, configurable per entry and capped; stdout and stderr are size
-  bounded; a timed-out hook is killed. A denied `PreToolUse` becomes a tool error result with
-  code `hook_denied`; the model sees the error, the turn does not crash.
+- **Limits**: default timeout 30 s, configurable per entry and capped at 120 s; stdout and stderr
+  are each capped at 8 KiB (exceeding either is `hook_invalid_output`) and denial reasons are
+  bounded to 512 bytes. Commands run in their own process group; a timeout (`hook_timeout`) or
+  cancellation (`hook_failed`) kills the whole group so no descendant survives. A missing binary,
+  unavailable sandbox, or `Read Only` mode returns `hook_unavailable` without spawning. A denied
+  `PreToolUse` becomes a tool error result with code `hook_denied`; the model sees the error, the
+  turn does not crash.
+- **Execution parity**: command hooks reuse the same sandbox helpers as workspace scripts and the
+  terminal, now shared in `agent_infra::sandbox` (Seatbelt profile, restricted environment,
+  per-run directory, process-group guard). `Workspace Write` runs them under the Seatbelt profile
+  that confines file access to the workspace and run directory while allowing outbound network;
+  `Full Access` runs directly; on platforms without the sandbox, `Workspace Write` returns
+  `hook_unavailable`.
 - **Injection rules**: text returned by a hook is tagged untrusted and appended only to the
   untrusted-context section of the assembled request. It is never concatenated into
   `instructions`, tool policy, or skill summaries.
