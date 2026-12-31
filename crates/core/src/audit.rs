@@ -122,12 +122,14 @@ pub enum AuditExecutionOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum AuditHookHandlerKind {
     Command,
+    Http,
 }
 
 impl AuditHookHandlerKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Command => "command",
+            Self::Http => "http",
         }
     }
 }
@@ -238,14 +240,16 @@ pub enum AuditEventBody {
         capability_kind: String,
         name: String,
     },
-    /// 用户 hook 的单次运行结果：事件、处理器种类、结果、稳定码与耗时。
-    /// 不记录命令、参数、标准输出或拒绝理由文本。
+    /// 用户与插件 hook 的单次运行结果：事件、处理器种类、结果、稳定码与耗时。
+    /// `http` 处理器额外记录目标 HTTPS 端点；不记录命令、参数、请求/响应正文或拒绝理由文本。
     HookOutcome {
         event: HookPoint,
         handler: AuditHookHandlerKind,
         outcome: HookRunOutcome,
         code: AuditCode,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<String>,
     },
 }
 
@@ -710,6 +714,7 @@ mod tests {
                     outcome: HookRunOutcome::Denied,
                     code: AuditCode::new("hook_denied").unwrap(),
                     duration_ms: 12,
+                    destination: None,
                 },
                 "hook_outcome",
             ),
@@ -717,6 +722,43 @@ mod tests {
         for (body, kind) in cases {
             assert_eq!(body.kind(), kind);
         }
+        let command = AuditEventBody::HookOutcome {
+            event: HookPoint::PreToolUse,
+            handler: AuditHookHandlerKind::Command,
+            outcome: HookRunOutcome::Ok,
+            code: AuditCode::new("ok").unwrap(),
+            duration_ms: 4,
+            destination: None,
+        };
+        assert!(serde_json::to_value(&command).unwrap()["details"]
+            .get("destination")
+            .is_none());
+        let http = AuditEventBody::HookOutcome {
+            event: HookPoint::PreToolUse,
+            handler: AuditHookHandlerKind::Http,
+            outcome: HookRunOutcome::Denied,
+            code: AuditCode::new("hook_denied").unwrap(),
+            duration_ms: 7,
+            destination: Some("https://api.example.test/hooks".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(&http).unwrap()["details"]["destination"],
+            "https://api.example.test/hooks"
+        );
+        assert_eq!(
+            serde_json::from_value::<AuditEventBody>(serde_json::json!({
+                "kind": "hook_outcome",
+                "details": {
+                    "event": "pre_tool_use",
+                    "handler": "command",
+                    "outcome": "ok",
+                    "code": "ok",
+                    "duration_ms": 4
+                }
+            }))
+            .unwrap(),
+            command
+        );
     }
 }
 

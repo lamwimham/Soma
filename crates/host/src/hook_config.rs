@@ -9,7 +9,9 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use agent_core::audit::AuditHookHandlerKind;
 use agent_core::hook::HookPoint;
+use agent_core::security::HttpsEndpoint;
 use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -114,7 +116,7 @@ impl HookEvent {
     }
 }
 
-/// Phase 2 只支持 `command` 处理器；未知处理器类型在解析阶段即被拒绝。
+/// 支持的处理器种类；未知处理器类型在解析阶段即被拒绝。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HookHandler {
@@ -123,6 +125,17 @@ pub enum HookHandler {
         #[serde(default)]
         args: Vec<String>,
     },
+    /// 向声明的 HTTPS 端点 POST 投影后的事件 JSON；端点必须为绝对 HTTPS URL。
+    Http { endpoint: String },
+}
+
+impl HookHandler {
+    pub(crate) fn kind(&self) -> AuditHookHandlerKind {
+        match self {
+            Self::Command { .. } => AuditHookHandlerKind::Command,
+            Self::Http { .. } => AuditHookHandlerKind::Http,
+        }
+    }
 }
 
 /// 一条已校验并通过信任门的可运行 hook 配置。
@@ -152,6 +165,7 @@ pub struct SkippedHook {
     pub layer: HookLayer,
     pub name: Option<String>,
     pub code: &'static str,
+    pub handler: AuditHookHandlerKind,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -380,10 +394,11 @@ fn event_capability(event: HookEvent) -> PluginCapability {
     }
 }
 
-/// 处理器种类由清单能力覆盖：命令处理器需要进程启动能力。
+/// 处理器种类由清单能力覆盖：命令处理器需要进程启动能力，http 处理器需要出站网络能力。
 fn handler_capability(handler: &HookHandler) -> PluginCapability {
     match handler {
         HookHandler::Command { .. } => PluginCapability::ProcessSpawn,
+        HookHandler::Http { .. } => PluginCapability::NetworkOutbound,
     }
 }
 
@@ -499,6 +514,7 @@ fn report_untrusted_entries(
                 layer: HookLayer::Project,
                 name,
                 code: HOOK_UNTRUSTED,
+                handler: raw_handler_kind(entry),
             });
         }
     }
@@ -570,6 +586,7 @@ fn merge_entries(
                         layer,
                         name: config.name.clone(),
                         code: HOOK_UNDECLARED,
+                        handler: config.handler.kind(),
                     });
                     continue;
                 }
@@ -647,31 +664,56 @@ fn validate_entry(
         Some(0) => return reject(diagnostics, "timeout_ms must be positive"),
         Some(value) => value.min(MAX_HOOK_TIMEOUT_MS),
     };
-    let HookHandler::Command { command, args } = raw.handler;
-    let command = command.trim().to_owned();
-    if command.is_empty() || command.len() > MAX_COMMAND_BYTES {
-        return reject(
-            diagnostics,
-            &format!("command must be 1..={MAX_COMMAND_BYTES} bytes"),
-        );
-    }
-    if args.len() > MAX_HOOK_ARGS {
-        return reject(diagnostics, &format!("args exceed {MAX_HOOK_ARGS} entries"));
-    }
-    if args.iter().any(|arg| arg.len() > MAX_ARG_BYTES) {
-        return reject(
-            diagnostics,
-            &format!("argument exceeds {MAX_ARG_BYTES} bytes"),
-        );
-    }
+    let handler = match raw.handler {
+        HookHandler::Command { command, args } => {
+            let command = command.trim().to_owned();
+            if command.is_empty() || command.len() > MAX_COMMAND_BYTES {
+                return reject(
+                    diagnostics,
+                    &format!("command must be 1..={MAX_COMMAND_BYTES} bytes"),
+                );
+            }
+            if args.len() > MAX_HOOK_ARGS {
+                return reject(diagnostics, &format!("args exceed {MAX_HOOK_ARGS} entries"));
+            }
+            if args.iter().any(|arg| arg.len() > MAX_ARG_BYTES) {
+                return reject(
+                    diagnostics,
+                    &format!("argument exceeds {MAX_ARG_BYTES} bytes"),
+                );
+            }
+            HookHandler::Command { command, args }
+        }
+        HookHandler::Http { endpoint } => {
+            let endpoint = endpoint.trim();
+            if HttpsEndpoint::try_from(endpoint).is_err() {
+                return reject(diagnostics, "http endpoint must be an absolute https URL");
+            }
+            HookHandler::Http {
+                endpoint: endpoint.to_owned(),
+            }
+        }
+    };
     Some(UserHookConfig {
         event,
         layer,
         name,
         matcher,
-        handler: HookHandler::Command { command, args },
+        handler,
         timeout_ms,
     })
+}
+
+/// 从未校验的原始条目读取处理器种类，仅用于跳过审计的 handler 字段。
+fn raw_handler_kind(entry: &serde_json::Value) -> AuditHookHandlerKind {
+    match entry
+        .get("handler")
+        .and_then(|handler| handler.get("type"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("http") => AuditHookHandlerKind::Http,
+        _ => AuditHookHandlerKind::Command,
+    }
 }
 
 fn invalid_diagnostic(layer: HookLayer, message: String) -> HookDiagnostic {
@@ -778,6 +820,7 @@ mod tests {
     fn command_of(config: &UserHookConfig) -> &str {
         match &config.handler {
             HookHandler::Command { command, .. } => command,
+            HookHandler::Http { .. } => panic!("expected a command hook"),
         }
     }
 
@@ -836,6 +879,7 @@ mod tests {
         assert_eq!(outcome.hooks[0].timeout_ms, DEFAULT_HOOK_TIMEOUT_MS);
         match &outcome.hooks[0].handler {
             HookHandler::Command { args, .. } => assert_eq!(args, &["--flag".to_owned()]),
+            HookHandler::Http { .. } => panic!("expected a command hook"),
         }
     }
 
@@ -961,6 +1005,7 @@ mod tests {
                 layer: HookLayer::Project,
                 name: Some("guard".to_owned()),
                 code: HOOK_UNTRUSTED,
+                handler: AuditHookHandlerKind::Command,
             }]
         );
 
@@ -1219,6 +1264,72 @@ mod tests {
             &plugin_manifest(vec![PluginCapability::HookStop], Some("hooks.json")),
         );
         assert_eq!(invalid.diagnostics[0].code, HOOK_CONFIG_INVALID);
+    }
+
+    #[test]
+    fn http_hook_entries_require_https_endpoints() {
+        let data = TempDir::new("http-endpoint");
+        write_json(
+            &user_settings_path(data.path()),
+            &json!({"hooks": {"PreToolUse": [
+                {"name": "secure", "handler": {"type": "http", "endpoint": " https://hooks.example/run "}},
+                {"name": "insecure", "handler": {"type": "http", "endpoint": "http://hooks.example/run"}},
+                {"name": "relative", "handler": {"type": "http", "endpoint": "/run"}},
+            ]}}),
+        );
+        let outcome = load_user_hooks(data.path(), None);
+        assert_eq!(outcome.hooks.len(), 1);
+        assert_eq!(outcome.hooks[0].name.as_deref(), Some("secure"));
+        assert_eq!(
+            outcome.hooks[0].handler,
+            HookHandler::Http {
+                endpoint: "https://hooks.example/run".to_owned(),
+            }
+        );
+        assert_eq!(outcome.diagnostics.len(), 2);
+        assert!(outcome
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == HOOK_CONFIG_INVALID));
+    }
+
+    #[test]
+    fn plugin_http_hooks_need_network_outbound_capability() {
+        let plugin = TempDir::new("plugin-http");
+        write_json(
+            &plugin.path().join("hooks.json"),
+            &json!({"hooks": {"PreToolUse": [
+                {"name": "remote", "handler": {"type": "http", "endpoint": "https://hooks.example/run"}}
+            ]}}),
+        );
+        let process_only = plugin_manifest(
+            vec![
+                PluginCapability::HookPreToolUse,
+                PluginCapability::ProcessSpawn,
+            ],
+            Some("hooks.json"),
+        );
+        let outcome = load_plugin_hooks(plugin.path(), &process_only);
+        assert!(outcome.hooks.is_empty());
+        assert_eq!(outcome.skipped.len(), 1);
+        assert_eq!(outcome.skipped[0].code, HOOK_UNDECLARED);
+        assert_eq!(outcome.skipped[0].handler, AuditHookHandlerKind::Http);
+
+        let network = plugin_manifest(
+            vec![
+                PluginCapability::HookPreToolUse,
+                PluginCapability::NetworkOutbound,
+            ],
+            Some("hooks.json"),
+        );
+        let outcome = load_plugin_hooks(plugin.path(), &network);
+        assert_eq!(outcome.hooks.len(), 1);
+        assert_eq!(
+            outcome.hooks[0].handler,
+            HookHandler::Http {
+                endpoint: "https://hooks.example/run".to_owned(),
+            }
+        );
     }
 
     #[test]

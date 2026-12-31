@@ -1,9 +1,9 @@
 # Hook system
 
-Status: **Accepted** — the kernel, registry, built-in hooks, user hook configuration and command
-handler, host registration with policy and audit, the per-turn summary UI, and manifest-declared
-plugin hooks (HOOK-01 through HOOK-11) are implemented. Remaining Phase 3 items (the `http`
-handler and the blocking `Stop` decision) remain tracked in
+Status: **Accepted** — the kernel, registry, built-in hooks, user hook configuration with
+`command` and `http` handlers, host registration with policy and audit, the per-turn summary UI,
+and manifest-declared plugin hooks (HOOK-01 through HOOK-12) are implemented. The remaining
+Phase 3 decision is the blocking `Stop` hook (HOOK-13), tracked in
 [hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone **Hook
 System**.
 
@@ -203,7 +203,9 @@ Phase 1 ships one real consumer of `ContextAssemble`:
 - **Schema and merge**: `hooks.<Event>[]` where the phase-2 events are `UserPromptSubmit`,
   `PreToolUse`, `PostToolUse`, and `Stop`; unknown event names or handler types are rejected with
   a diagnostic. Each entry has an optional `name` (unique per event after merge), optional
-  `matcher`, `handler { "type": "command", "command": "..." , "args": [...] }`, and optional
+  `matcher`, `handler` as either
+  `{ "type": "command", "command": "...", "args": [...] }` or
+  `{ "type": "http", "endpoint": "https://..." }` (an absolute HTTPS URL), and optional
   `timeout_ms` (default 30 000, capped at 120 000; zero is invalid). Layers concatenate
   user → project → local: a named entry replaces the same name from a lower layer in place, and
   unnamed entries append in layer order. An optional `matcher` filters tool-event hooks
@@ -219,8 +221,9 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   invalidates the record, and untrusted entries are skipped and reported with `hook_untrusted`.
   `confirm_project_trust` and `revoke_project_trust` are the host-level confirmation API; the
   user and local layers are never gated. A desktop confirmation UI is a follow-up.
-- **Handlers, phase 1**: `command` only. Phase 3 adds `http`. `prompt` and `agent` handlers are
-  not planned: a hook exists to be deterministic.
+- **Handlers**: `command` runs a declared executable under the same sandbox as `run_script`;
+  `http` POSTs the projected event JSON to a declared HTTPS endpoint. `prompt` and `agent`
+  handlers are not planned: a hook exists to be deterministic.
 - **Wire format**: implemented by `agent_infra::hooks::CommandHandler`. The handler reads one
   JSON object on stdin (`hook_event_name`, `session_id` = conversation id, `cwd` = workspace
   root, plus projected event fields) and, at blocking points, must write one decision object on
@@ -229,7 +232,15 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   stdout; exit code `2` denies at blocking points with the trimmed, bounded stderr text as the
   reason (ignored when empty); any other exit code, a signal, exit code `2` at an observer point,
   or an unknown/missing event is a non-blocking `hook_failed`. Output is parsed only when the
-  hook is an `Interceptor` at a point that supports blocking.
+  hook is an `Interceptor` at a point that supports blocking. The `http` handler
+  (`agent_infra::hooks::HttpHandler`) POSTs the same projected JSON with
+  `Content-Type: application/json`, never follows redirects, and disables environment proxies;
+  a 2xx response is read up to 8 KiB and, at blocking points, must be one decision object
+  (`{"decision":"allow"}` or `{"decision":"deny","reason":"..."}`; reached reasons are bounded
+  to 512 bytes); observer points accept any 2xx without parsing the body. Non-2xx (including
+  unfollowed 3xx), transport failure, or cancellation is `hook_failed`; exceeding the timeout is
+  `hook_timeout`; an oversized or invalid body is `hook_invalid_output`. Request and response
+  bodies are never logged or audited.
 - **Payload projection**: user hooks receive a documented subset of the in-process payload, never
   the full conversation history, system prompt, credentials, or approval evidence. Every payload
   carries `hook_event_name`, `session_id` (conversation id), and `cwd` (the resolved workspace
@@ -239,13 +250,19 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   counts. The host wrapper (HOOK-09) builds the projection and passes the handler only this JSON
   object.
 - **Authorization**: every run is a policy action (`hook.run`, resource = `<point>/<handler kind>`
-  such as `pre_tool_use/command`; same L2 class and grant path as `workspace.script`), evaluated
-  and recorded before any process spawns; a policy denial spawns nothing. Decisions, approvals,
-  and grants write the existing audit records, and each run appends a `hook_outcome` audit event
-  with event, handler kind, outcome, stable code, and duration (never the command, arguments,
-  output, or denial text). Hooks skipped by the trust gate are recorded as `hook_outcome` with
-  outcome `skipped`, code `hook_untrusted`, and duration 0. Commands run under the same sandbox
-  as `run_script`.
+  such as `pre_tool_use/command` or `pre_tool_use/http`; L2 with the same approval and grant
+  path as `workspace.script`), evaluated and recorded before any process spawns or any
+  connection opens; a policy denial does neither. A `command` action binds
+  `ActionDestination::Local`; an `http` action binds `ActionDestination::Https(endpoint)`, so the
+  policy must name that exact endpoint in a `hook.run` rule (the desktop default policy has no
+  endpoint rule, so outbound hook requests fail closed) and the L2 grant is issued before the
+  request. Decisions, approvals, and grants write the existing audit records, and each run
+  appends a `hook_outcome` audit event with event, handler kind, outcome, stable code, duration,
+  and, for `http`, the destination endpoint (never the command, arguments, request/response
+  body, output, or denial text). Hooks skipped by the trust gate are recorded as `hook_outcome`
+  with outcome `skipped`, code `hook_untrusted`, and duration 0; plugin entries refused for
+  missing capabilities use code `hook_undeclared`. Commands run under the same sandbox as
+  `run_script`.
 - **Host registration**: `DesktopHost::run_turn` snapshots the user hook configuration at the
   start of each turn for the conversation's workspace root plus the data directory, so settings
   edits take effect on the next turn without reopening the host. Trusted hooks register after
@@ -257,7 +274,7 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   path, canonicalized containment check). Each entry must be covered by the manifest's
   capabilities: the event needs its `hook_user_prompt_submit` / `hook_pre_tool_use` /
   `hook_post_tool_use` / `hook_stop` capability, and the handler kind needs `process_spawn`
-  (`command`) or, when added, `network_outbound` (`http`). Entries not covered are refused at
+  (`command`) or `network_outbound` (`http`). Entries not covered are refused at
   registration: nothing spawns, a diagnostic is emitted, and the host records a `hook_outcome`
   audit event with outcome `skipped`, code `hook_undeclared`, and duration 0. Plugins are
   provided to the host as `PluginHookSource { directory, manifest }` values
@@ -266,13 +283,15 @@ Phase 1 ships one real consumer of `ContextAssemble`:
   audit, and sandbox. `DesktopHost::replace_plugin_hooks` replaces the source list, so a
   disabled or removed plugin stops contributing hooks on the next turn. Plugin admission and
   manifest trust stay with the existing plugin trust model; there is no second trust gate.
-- **Limits**: default timeout 30 s, configurable per entry and capped at 120 s; stdout and stderr
-  are each capped at 8 KiB (exceeding either is `hook_invalid_output`) and denial reasons are
-  bounded to 512 bytes. Commands run in their own process group; a timeout (`hook_timeout`) or
-  cancellation (`hook_failed`) kills the whole group so no descendant survives. A missing binary,
-  unavailable sandbox, or `Read Only` mode returns `hook_unavailable` without spawning. A denied
-  `PreToolUse` becomes a tool error result with code `hook_denied`; the model sees the error, the
-  turn does not crash.
+- **Limits**: default timeout 30 s, configurable per entry and capped at 120 s; command stdout
+  and stderr are each capped at 8 KiB and `http` response bodies at 8 KiB (exceeding any is
+  `hook_invalid_output`) and denial reasons are bounded to 512 bytes. Commands run in their own
+  process group; a timeout (`hook_timeout`) or cancellation (`hook_failed`) kills the whole
+  group so no descendant survives, and a timed-out or cancelled `http` request is dropped. A
+  missing binary, unavailable sandbox, or `Read Only` mode returns `hook_unavailable` without
+  spawning; `http` hooks do not require a workspace or command sandbox and rely on policy,
+  approval, and the destination binding. A denied `PreToolUse` becomes a tool error result with
+  code `hook_denied`; the model sees the error, the turn does not crash.
 - **Execution parity**: command hooks reuse the same sandbox helpers as workspace scripts and the
   terminal, now shared in `agent_infra::sandbox` (Seatbelt profile, restricted environment,
   per-run directory, process-group guard). `Workspace Write` runs them under the Seatbelt profile
@@ -324,7 +343,8 @@ table or schema migration.
 | 1 — built-ins | Audit observer records a `PostToolUse` run; context injection appends tagged segments and is removed when disabled; `MemoryContextHook` injects bounded search hits into one tagged user message only when enabled, leaves system prompt/tools/skills unchanged, and fails open (`hook_failed`) on store errors; budget hook denies `PreModelCall` with `hook_denied`; old-data compatibility (existing conversations unchanged) |
 | 2 — user hooks | Config merge precedence (user < project < local); matcher filtering; exit-code and JSON protocol including invalid output; timeout kills the process; stdout size bound; policy denial runs nothing and audits the decision; allowed run audits outcome and duration; untrusted project hook skipped and audited, then runs after trust; denied tool call produces `hook_denied` tool result; sandbox escape attempt denied; hook output cannot alter tool arguments or enter system prompt |
 | 2 — UI | Turn payload fixture pins `hook_runs` field names (with and without `decision_code`); denied-turn error keeps collected runs; conversation fixture renders a collapsed `Hooks · N` summary, expands to rows with outcome/name/source/duration/decision code, shows the attention marker and text outcome words for denied/failed runs, and keeps the summary on a failed turn without assistant steps; existing rendering tests unchanged |
-| 3 — plugins | `agent-plugin-sdk` fixtures pin the optional `hooks` reference and `hook_*` capability wire names, legacy manifests stay valid; plugin hooks load only when the file stays inside the plugin directory and every entry is covered by `hook_*` plus `process_spawn` capabilities; undeclared event or handler is skipped with `hook_undeclared` and spawns nothing; plugin hook runs deny/allow tools through the same `hook.run` policy, grant, and audit path with source `plugin`; replacing the plugin sources unregisters removed plugin hooks on the next turn; `http` handler requires outbound capability and grant (HOOK-12) |
+| 3 — plugins | `agent-plugin-sdk` fixtures pin the optional `hooks` reference and `hook_*` capability wire names, legacy manifests stay valid; plugin hooks load only when the file stays inside the plugin directory and every entry is covered by `hook_*` plus `process_spawn` or `network_outbound` capabilities; undeclared event or handler is skipped with `hook_undeclared` and spawns nothing; plugin hook runs deny/allow tools through the same `hook.run` policy, grant, and audit path with source `plugin`; replacing the plugin sources unregisters removed plugin hooks on the next turn; `http` entries validate as absolute HTTPS endpoints |
+| 3 — http | `HttpHandler` loopback-server tests cover POST of the projected JSON, allow/deny decision bodies, non-2xx and unfollowed redirect to `hook_failed` with a single request, timeout to `hook_timeout`, cancellation, oversized/invalid bodies to `hook_invalid_output`, and observer points accepting empty 2xx bodies; policy contract pins `hook.run` HTTPS rules to exact destinations; host tests cover policy denial with zero connections and audit (destination, handler kind, code, duration), plus approved request with grant issuance/use and `hook_failed` audit |
 
 ## Rollout
 

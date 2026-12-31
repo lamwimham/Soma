@@ -110,6 +110,7 @@ struct Rule {
 enum ActionClass {
     Local,
     Script,
+    Hook,
     Model,
     WasmRead,
     WasmOutbound,
@@ -135,8 +136,10 @@ impl ActionClass {
             | "workspace.glob"
             | "workspace.grep"
             | "question.ask" => Self::Local,
-            "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close"
-            | "hook.run" => Self::Script,
+            "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
+                Self::Script
+            }
+            "hook.run" => Self::Hook,
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,
@@ -155,7 +158,9 @@ impl ActionClass {
     fn risk(&self) -> RiskLevel {
         match self {
             Self::Local | Self::WasmRead => RiskLevel::L1,
-            Self::Script | Self::Model | Self::WasmOutbound | Self::Mcp => RiskLevel::L2,
+            Self::Script | Self::Hook | Self::Model | Self::WasmOutbound | Self::Mcp => {
+                RiskLevel::L2
+            }
             Self::UserOperated => RiskLevel::L3,
         }
     }
@@ -164,6 +169,8 @@ impl ActionClass {
         matches!(
             (self, destination),
             (Self::Local | Self::Script | Self::WasmRead, ActionDestination::Local)
+                // hook.run 的 command 处理器走本地，http 处理器绑定声明的 HTTPS 端点。
+                | (Self::Hook, ActionDestination::Local | ActionDestination::Https(_))
                 | (Self::Model | Self::WasmOutbound, ActionDestination::Https(_))
                 // stdio MCP servers run locally; HTTP MCP servers stay bound to their HTTPS endpoint.
                 | (Self::Mcp, ActionDestination::Https(_) | ActionDestination::Local)

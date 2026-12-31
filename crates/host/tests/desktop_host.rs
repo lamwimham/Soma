@@ -6737,3 +6737,201 @@ async fn removed_plugin_hook_unregisters_on_reload() {
     let records = audit_records(&directory, &clock, &agent);
     assert_eq!(hook_outcomes(&records).len(), 1);
 }
+
+fn http_hook(name: &str, endpoint: &str) -> serde_json::Value {
+    json!({
+        "name": name,
+        "handler": {"type": "http", "endpoint": endpoint}
+    })
+}
+
+fn audit_hook_outcomes(
+    records: &[agent_core::audit::AuditRecord],
+) -> Vec<(
+    agent_core::hook::HookPoint,
+    agent_core::audit::AuditHookHandlerKind,
+    agent_core::hook::HookOutcome,
+    String,
+    Option<String>,
+)> {
+    records
+        .iter()
+        .filter_map(|record| match &record.event.body {
+            agent_core::audit::AuditEventBody::HookOutcome {
+                event,
+                handler,
+                outcome,
+                code,
+                destination,
+                ..
+            } => Some((
+                *event,
+                *handler,
+                *outcome,
+                code.as_str().to_owned(),
+                destination.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn user_http_hook_requires_matching_policy_destination_and_sends_nothing() {
+    let directory = TempDirectory::new("hook-http-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = format!("https://127.0.0.1:{port}/hook");
+    write_user_settings(
+        &directory,
+        json!({"PreToolUse": [http_hook("remote-guard", &endpoint)]}),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_denied".to_owned()
+        }
+    );
+    let record = outcome
+        .hook_runs
+        .iter()
+        .find(|run| run.name == "remote-guard")
+        .expect("http hook run record");
+    assert_eq!(record.source, agent_core::hook::HookSource::User);
+    assert_eq!(record.outcome, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(record.decision_code.as_deref(), Some("hook_denied"));
+    assert!(outcome.reply.is_some());
+    assert!(
+        listener.accept().is_err(),
+        "policy denial must not open a connection"
+    );
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        hook_policy_decisions(&records),
+        vec![(
+            agent_core::security::PolicyDecision::Deny,
+            agent_core::security::PolicyReason::DestinationNotAllowed,
+        )]
+    );
+    assert!(records.iter().all(|record| !matches!(
+        record.event.body,
+        agent_core::audit::AuditEventBody::GrantUsed { .. }
+    )));
+    assert_eq!(
+        audit_hook_outcomes(&records),
+        vec![(
+            agent_core::hook::HookPoint::PreToolUse,
+            agent_core::audit::AuditHookHandlerKind::Http,
+            agent_core::hook::HookOutcome::Denied,
+            "hook_denied".to_owned(),
+            Some(endpoint),
+        )]
+    );
+}
+
+#[tokio::test]
+async fn user_http_hook_with_policy_rule_authorizes_grant_and_audits_failed_request() {
+    let directory = TempDirectory::new("hook-http-allowed");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = format!("https://127.0.0.1:{port}/hook");
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    drop(stream);
+                    return 1u32;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => return 0,
+            }
+        }
+        0
+    });
+    write_user_settings(
+        &directory,
+        json!({"PreToolUse": [http_hook("remote-guard", &endpoint)]}),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    config.policy_document = Some(POLICY.replace(
+        "\"rules\": [",
+        &format!(
+            "\"rules\": [\n    {{\"action_id\": \"hook.run\", \"destination\": \"{endpoint}\", \"max_data_scope\": \"agent_private\"}},"
+        ),
+    ));
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_failed".to_owned()
+        }
+    );
+    let record = outcome
+        .hook_runs
+        .iter()
+        .find(|run| run.name == "remote-guard")
+        .expect("http hook run record");
+    assert_eq!(record.outcome, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(record.decision_code.as_deref(), Some("hook_failed"));
+    assert_eq!(
+        server.join().unwrap(),
+        1,
+        "approved http hook opens exactly one connection"
+    );
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        hook_policy_decisions(&records),
+        vec![(
+            agent_core::security::PolicyDecision::RequireApproval,
+            agent_core::security::PolicyReason::ApprovalRequiredByPolicy,
+        )]
+    );
+    assert!(records.iter().any(|record| matches!(
+        record.event.body,
+        agent_core::audit::AuditEventBody::GrantUsed { .. }
+    )));
+    let outcomes = audit_hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::audit::AuditHookHandlerKind::Http);
+    assert_eq!(outcomes[0].2, agent_core::hook::HookOutcome::Failed);
+    assert_eq!(outcomes[0].3, "hook_failed");
+    assert_eq!(outcomes[0].4.as_deref(), Some(endpoint.as_str()));
+}
