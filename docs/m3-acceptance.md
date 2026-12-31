@@ -7,7 +7,7 @@ MVP.** Post-MVP follow-ups are recorded separately below.
 
 - Bounded model/tool loop with `memory_search`, `load_skill`, sandboxed Wasm tools, outbound
   Wasm network tools, and MCP tools (`mcp/<server>/<tool>`) through one shared
-  `authorize_action` path (policy, L2 approval, single-use grants, decision/approval/grant/outcome
+  `EffectGuard::authorize` guarded-effect path (policy, L2 approval, single-use grants, decision/approval/grant/outcome
   audit, dispatch records).
 - MCP configured server lifecycle: explicit config, state machine
   (`configured/connecting/ready/needs_auth/failed/disabled`), HTTP (JSON/SSE) and stdio transports,
@@ -31,7 +31,7 @@ MVP.** Post-MVP follow-ups are recorded separately below.
 | Repeated model and tool rounds are bounded; cancellation stops further dispatch | `crates/app/tests/headless_agent_loop.rs` and `crates/host/tests/desktop_host.rs` loop/dispatch suites; `crates/core/src/security` grant tests for single use. |
 | Interrupted external call has an explicit unknown outcome on restart; unresolved requests await explicit resolution | `crates/host/tests/desktop_host.rs` restart/retry and dispatch tests; `crates/infra/tests/` attempt recovery suites; desktop IPC `dispatches` / `resolve_dispatch` (crates/host dispatches/resolve tests, src-tauri commands). |
 | MCP catalog change / disconnect, source change, malformed server output, timeout, resource exhaustion, restart during a call | `crates/infra/tests/mcp_lifecycle.rs` (stale tools removed on reconnect, malformed catalogs, failure recovery), `mcp_tool_call.rs` (timeout/disconnect/malformed output), `mcp_skills.rs` (version/digest change clears cache and fails closed), `mcp_capabilities.rs` (unknown/unadvertised reads, oversized/malformed content), `crates/host/tests/desktop_host.rs` (disconnect removes tools, reconnect requires fresh approval), Wasm limit tests in `crates/infra/tests/`. |
-| M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer`/`authorize_action` shared by model transport, tool calls and `mcp.read`; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
+| M1 policy and grant implementations are the exact paths used | Host `PolicyAuthorizer` and `guard::EffectGuard` shared by model transport, tool calls, `mcp.read`, terminals, and user hooks; `PolicyDecision`/grant store from `agent-core`/`agent-infra` (no parallel authorization path). |
 | Desktop real-model MCP invocation and automatic approval | `docs/desktop-acceptance.md`: a configured desktop `mcp.json` stdio server connected through the MCP drawer, the real provider invoked `mcp/echo/echo`, and MCP reads execute with automatic app-signed approval evidence and no approval card. Earlier interactive-approval/deny evidence is historical after the 2026-12-27 removal. |
 | Local macOS MVP coverage | **Complete**: signed macOS 14+ Apple silicon app and DMG; desktop acceptance recorded A0–A8, B1/B2, C1/C2, E1, streaming, MCP tool invocation, MCP read/prompt/remote-Skill, Stop/trajectory-stats, and MCP lifecycle/config-error checks. Windows x64, notarization, and MCP connection editing are post-MVP and not required for #41. |
 

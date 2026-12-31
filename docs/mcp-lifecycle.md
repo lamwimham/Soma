@@ -169,7 +169,7 @@ fail closed as `unknown_tool` before authorization or any server call.
 
 `PolicyAuthorizer` resolves each tool's destination from the host's registration map (HTTP endpoint
 or `Local` for stdio) instead of deriving it from Wasm plugin metadata; the existing shared
-`authorize_action` path applies policy, L2 approval, single-use grant consumption, audit and dispatch
+shared guarded-effect path (`guard::EffectGuard::authorize`) applies policy, L2 approval, single-use grant consumption, audit and dispatch
 recording for MCP tools unchanged. Host tests cover a model-selected MCP call authorized through the
 gateway (executed once, same call ID, redacted output, no credential sentinel in provider requests,
 tool results, errors or audit), policy denial without any server call, and disconnect removing the
@@ -205,7 +205,7 @@ loading and caching, per-server isolation, unlisted paths, digest mismatch, and 
 `mcp_read_remote_skill_file`. Each first checks the capability against the ready server's catalog
 (unknown/unready → fail closed, unlisted Skill paths fail before authorization) and then builds an
 `mcp.read` action with resource `mcp/<server>`, the same destination mapping as tools, and parameters
-`{kind, name, arguments}`; it runs through the shared `authorize_action` path (policy, L2 approval,
+`{kind, name, arguments}`; it runs through the shared shared guarded-effect path (`guard::EffectGuard::authorize`) (policy, L2 approval,
 single-use grant, decision/approval/grant audit). Denied or invalid requests never reach the MCP
 transport. These reads are not tools: they never enter `ToolRegistry`, never change the model tool
 inventory, and grant no authority. `AgentMcpContext` reference views carry server id/name/version

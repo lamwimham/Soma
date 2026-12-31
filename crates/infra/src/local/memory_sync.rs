@@ -20,7 +20,7 @@ impl MemorySyncStore for SqliteAgentStore {
     ) -> Result<MemorySyncState, MemoryStoreError> {
         let agent_did = agent_did.clone();
         let device_id = device_id.to_owned();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let state: Option<(i64, i64)> = connection
                 .query_row(
                     "SELECT last_change_seq, last_pull_cursor FROM memory_sync_state
@@ -49,7 +49,7 @@ impl MemorySyncStore for SqliteAgentStore {
     ) -> Result<Vec<MemorySyncChange>, MemoryStoreError> {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut stmt = connection
                 .prepare_cached(
                     "SELECT seq, memory_id, revision, origin_device_id, changed_at, deleted, record
@@ -138,7 +138,7 @@ impl MemorySyncStore for SqliteAgentStore {
         validate_limit(limit)?;
         let agent_did = agent_did.clone();
         let device_id = device_id.to_owned();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut stmt = connection
                 .prepare_cached(
                     "SELECT envelope_id, document_id, ciphertext
@@ -206,7 +206,7 @@ impl MemorySyncStore for SqliteAgentStore {
     ) -> Result<Option<MemorySyncDocument>, MemoryStoreError> {
         let agent_did = agent_did.clone();
         let id = Uuid::from(memory_id).to_string();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let record: Option<String> = connection
                 .query_row(
                     "SELECT record FROM memory_items WHERE agent_did = ?1 AND memory_id = ?2",

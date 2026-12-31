@@ -18,7 +18,7 @@ const PROJECT_COLUMNS: &str =
 impl ProjectStore for SqliteAgentStore {
     async fn list_projects(&self, agent_did: &AgentDid) -> Result<Vec<Project>, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             list_projects_in(connection, &agent_did)
         })
         .await
@@ -30,7 +30,7 @@ impl ProjectStore for SqliteAgentStore {
         project_id: ProjectId,
     ) -> Result<Project, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             get_project(connection, &agent_did, project_id)
         })
         .await
@@ -200,7 +200,7 @@ impl ProjectStore for SqliteAgentStore {
         scope: &ConversationScope,
     ) -> Result<Option<SessionAssignment>, ProjectStoreError> {
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let row = connection
                 .query_row(
                     "SELECT project_id, role FROM conversations
@@ -234,7 +234,7 @@ impl ProjectStore for SqliteAgentStore {
         scope: &ConversationScope,
     ) -> Result<SessionWorkspace, ProjectStoreError> {
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             // 以单行派生表驱动 LEFT JOIN：无会话记录时仍返回一行 Inbox Lead。
             connection
                 .query_row(
@@ -284,7 +284,7 @@ impl ProjectStore for SqliteAgentStore {
         filter: SessionFilter,
     ) -> Result<Vec<SessionSummary>, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut sessions = Vec::new();
             let (sql, values): (&str, Vec<String>) = match filter {
                 SessionFilter::Inbox => (
@@ -333,7 +333,7 @@ impl ProjectStore for SqliteAgentStore {
         agent_did: &AgentDid,
     ) -> Result<Option<Project>, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             default_project(connection, &agent_did)
         })
         .await
@@ -360,8 +360,9 @@ impl SqliteAgentStore {
         &self,
         agent_did: &AgentDid,
     ) -> Result<Vec<Project>, ProjectStoreError> {
-        let connection = self.connection.lock().map_err(|_| unavailable())?;
-        list_projects_in(&connection, agent_did)
+        self.read_blocking(unavailable, |connection| {
+            list_projects_in(connection, agent_did)
+        })
     }
 
     /// 同步读取默认项目：宿主启动阶段用于排除当前默认项目的重叠校验。
@@ -369,8 +370,9 @@ impl SqliteAgentStore {
         &self,
         agent_did: &AgentDid,
     ) -> Result<Option<Project>, ProjectStoreError> {
-        let connection = self.connection.lock().map_err(|_| unavailable())?;
-        default_project(&connection, agent_did)
+        self.read_blocking(unavailable, |connection| {
+            default_project(connection, agent_did)
+        })
     }
 
     /// 同步版本：宿主启动时在异步运行时之外确保默认项目存在并绑定工作区。

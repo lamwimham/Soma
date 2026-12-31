@@ -40,7 +40,7 @@ impl ConversationStore for SqliteAgentStore {
 
     async fn latest_execution(&self, scope: &ConversationScope) -> Result<Execution, StoreError> {
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             latest(connection, &Keys::from(&scope))?.ok_or(StoreError::NotFound)
         })
         .await
@@ -73,7 +73,7 @@ impl ConversationStore for SqliteAgentStore {
             return Err(StoreError::InvalidInput);
         }
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let last = before.map_or(i64::MAX, |id| id.saturating_sub(1));
             history(connection, &Keys::from(&scope), last, limit)
         })
@@ -85,7 +85,7 @@ impl ConversationStore for SqliteAgentStore {
         scope: &ConversationScope,
     ) -> Result<Option<CompactionCheckpoint>, StoreError> {
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             latest_checkpoint(connection, &Keys::from(&scope))
         })
         .await
@@ -100,7 +100,7 @@ impl ConversationStore for SqliteAgentStore {
             return Err(StoreError::InvalidInput);
         }
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             load_active_history(connection, &Keys::from(&scope), limit)
         })
         .await

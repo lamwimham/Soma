@@ -6870,6 +6870,88 @@ async fn user_hook_allow_keeps_tool_arguments_and_audits_duration() {
 }
 
 #[tokio::test]
+async fn pre_tool_command_hook_rechecks_pinned_workspace_before_spawn() {
+    let directory = TempDirectory::new("hook-workspace-drift");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let marker = directory.path().join("hook-spawned");
+    write_user_settings(
+        &directory,
+        json!({
+            "PreToolUse": [command_hook(
+                "guard",
+                "/bin/sh",
+                vec![
+                    "-c",
+                    "touch \"$0\"; printf '{\"decision\":\"allow\"}'",
+                    marker.to_str().unwrap(),
+                ],
+                None,
+            )]
+        }),
+    );
+    let default_workspace = directory.path().join("workspace");
+    let project_a = directory.path().join("project-a");
+    std::fs::create_dir_all(&default_workspace).unwrap();
+    std::fs::create_dir_all(&project_a).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(default_workspace.clone());
+    let (provider, mut started) = PausedScriptProvider::new(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Done.")),
+    ]);
+    let host_clock = Arc::clone(&clock);
+    let host = Arc::new(
+        DesktopHost::open(
+            config,
+            Some(provider.clone()),
+            Arc::new(move || host_clock.now()),
+        )
+        .unwrap(),
+    );
+    let alpha = create_project(&host, "Alpha", Some(project_a)).await;
+    let scope_inbox = scope_with(807);
+
+    let task = {
+        let host = Arc::clone(&host);
+        let scope = scope_inbox.clone();
+        tokio::spawn(async move {
+            run_turn_confirmed_for(
+                &host,
+                &scope,
+                TurnInput::UserMessage("Search.".to_owned()),
+                ConfirmedProject(None),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
+        .await
+        .expect("model request should start")
+        .expect("started signal");
+    host.assign_session(&scope_inbox, Some(alpha.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    provider.release();
+    let outcome = task.await.unwrap().unwrap();
+    assert_eq!(
+        tool_error_code(&outcome, "call-1"),
+        "hook_unavailable",
+        "drifted pinned workspace must deny the command hook before spawn"
+    );
+    assert!(!marker.exists(), "drifted hook must not spawn a process");
+    assert!(!default_workspace.join("hook-spawned").exists());
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Failed);
+    assert_eq!(outcomes[0].2, "hook_unavailable");
+}
+
+#[tokio::test]
 async fn user_hook_extra_output_fields_cannot_mutate_tool_arguments() {
     let directory = TempDirectory::new("hook-invalid-extra");
     let clock = Clock::new();

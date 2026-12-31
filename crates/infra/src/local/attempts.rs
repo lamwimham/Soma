@@ -118,7 +118,7 @@ impl DispatchJournal for SqliteAgentStore {
         let agent = scope.agent_did.as_str().to_owned();
         let conversation = Uuid::from(scope.conversation_id).to_string();
         let execution = Uuid::from(execution_id).to_string();
-        self.run(
+        self.read(
             || ConversationStoreError::Unavailable,
             move |connection| {
                 let mut statement = connection

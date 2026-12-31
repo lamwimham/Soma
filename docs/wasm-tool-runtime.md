@@ -1,7 +1,6 @@
 # Wasm tool runtime
 
-`agent-infra::wasm` is the sandboxed runtime for M3 Wasm tools. It is the first slice of #37 and
-is not yet wired into the tool registry or the security gateway.
+`agent-infra::wasm` is the sandboxed runtime for M3 Wasm tools. It is wired into the host tool registry and shared guarded-effect pipeline through `WasmToolSetup` / `HostWasmExecutor` when the host `wasm-plugins` feature is enabled.
 
 ## Build feature
 

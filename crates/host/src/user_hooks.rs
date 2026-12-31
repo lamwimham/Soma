@@ -19,20 +19,20 @@ use agent_core::hook::{
     HookContext, HookDenial, HookError, HookOutcome, HookSource, Interceptor, Observer,
     HOOK_DENIED, HOOK_FAILED, HOOK_UNAVAILABLE,
 };
-use agent_core::identity::{AgentDid, DeviceId, TaskId, UserId};
 use agent_core::security::grants::GrantStore;
 use agent_core::security::policy::LocalPolicy;
 use agent_core::security::{
-    ActionContext, ActionDestination, ActionFacts, ActionId, ActionProposal, ActionResource,
-    ActionTarget, DataScope, HttpsEndpoint, PermissionMode, PreparedAction,
+    ActionDestination, DataScope, HttpsEndpoint, PermissionMode, PreparedAction,
 };
 use agent_infra::hooks::{CommandHandler, HandlerDecision, HttpHandler};
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::guard::{prepare_policy_action, EffectGuard, HostActionIdentity, HostActionRequest};
 use crate::hook_config::{HookEvent, HookHandler, HookLayer, SkippedHook, UserHookConfig};
-use crate::{authorize_action, ActionApprover, HostError};
+use crate::workspace::WorkspaceBinding;
+use crate::{ActionApprover, HostError};
 
 /// 用户 hook 的策略动作标识。
 pub(crate) const HOOK_RUN_ACTION: &str = "hook.run";
@@ -43,17 +43,13 @@ pub(crate) const PLUGIN_HOOK_PRIORITY: i32 = 200;
 /// 成功运行写入审计的稳定结果码。
 const HOOK_OK_CODE: &str = "ok";
 
-/// 每回合固定一次的宿主上下文：策略、审计、授权、工作区与权限模式快照。
+/// 每回合固定一次的宿主上下文：受守卫效果管线、动作身份、工作区与权限模式快照。
 pub(crate) struct UserHookRuntime<'a> {
-    policy: &'a LocalPolicy,
-    audit: &'a dyn AuditSink,
-    grants: &'a dyn GrantStore,
-    approver: &'a dyn ActionApprover,
-    owner: UserId,
-    agent_did: AgentDid,
-    device: DeviceId,
+    guard: EffectGuard<'a>,
+    identity: HostActionIdentity,
     request_id: Uuid,
     workspace: Option<PathBuf>,
+    workspace_binding: Option<WorkspaceBinding>,
     permission_mode: PermissionMode,
 }
 
@@ -64,23 +60,20 @@ impl<'a> UserHookRuntime<'a> {
         audit: &'a dyn AuditSink,
         grants: &'a dyn GrantStore,
         approver: &'a dyn ActionApprover,
-        owner: UserId,
-        agent_did: AgentDid,
-        device: DeviceId,
+        owner: agent_core::identity::UserId,
+        agent_did: agent_core::identity::AgentDid,
+        device: agent_core::identity::DeviceId,
         request_id: Uuid,
         workspace: Option<PathBuf>,
+        workspace_binding: Option<WorkspaceBinding>,
         permission_mode: PermissionMode,
     ) -> Self {
         Self {
-            policy,
-            audit,
-            grants,
-            approver,
-            owner,
-            agent_did,
-            device,
+            guard: EffectGuard::new(policy, audit, grants, approver),
+            identity: HostActionIdentity::new(owner, agent_did, device),
             request_id,
             workspace,
+            workspace_binding,
             permission_mode,
         }
     }
@@ -221,18 +214,9 @@ impl<'a> UserHook<'a> {
         let action = self
             .prepare_action(event)
             .map_err(|message| HookDenial::new(HOOK_FAILED, message))?;
-        let (outcome, code, denial) = match authorize_action(
-            self.runtime.policy,
-            self.runtime.audit,
-            self.runtime.grants,
-            self.runtime.approver,
-            &action,
-            None,
-            true,
-        )
-        .await
+        let (outcome, code, denial) = match self.runtime.guard.authorize(&action, None, true).await
         {
-            Ok(_) => self.run_handler(cx, &payload).await,
+            Ok(_) => self.run_handler(cx, event, &payload).await,
             Err(
                 AuthorizationError::Denied
                 | AuthorizationError::Expired
@@ -268,23 +252,42 @@ impl<'a> UserHook<'a> {
     async fn run_handler(
         &self,
         cx: &HookContext<'_>,
+        event: HookEvent,
         payload: &Value,
     ) -> (HookOutcome, &'static str, Option<HookDenial>) {
         let timeout = Duration::from_millis(self.config.timeout_ms);
         let output = match &self.config.handler {
             HookHandler::Command { command, args } => {
-                let workspace = match &self.runtime.workspace {
-                    Some(workspace) => workspace.clone(),
-                    None => {
-                        return (
-                            HookOutcome::Failed,
-                            HOOK_UNAVAILABLE,
-                            Some(HookDenial::new(
+                // 可阻断点的命令 hook 在启动前复检回合固定的归属与根；漂移时拒绝启动进程。
+                let revalidate =
+                    matches!(event, HookEvent::PreToolUse | HookEvent::UserPromptSubmit);
+                let workspace = match (&self.runtime.workspace_binding, revalidate) {
+                    (Some(binding), true) => match binding.resolve_root(cx.scope).await {
+                        Ok(root) => root,
+                        Err(_) => {
+                            return (
+                                HookOutcome::Failed,
                                 HOOK_UNAVAILABLE,
-                                "hook workspace is unavailable",
-                            )),
-                        )
-                    }
+                                Some(HookDenial::new(
+                                    HOOK_UNAVAILABLE,
+                                    "hook workspace is unavailable",
+                                )),
+                            )
+                        }
+                    },
+                    _ => match &self.runtime.workspace {
+                        Some(workspace) => workspace.clone(),
+                        None => {
+                            return (
+                                HookOutcome::Failed,
+                                HOOK_UNAVAILABLE,
+                                Some(HookDenial::new(
+                                    HOOK_UNAVAILABLE,
+                                    "hook workspace is unavailable",
+                                )),
+                            )
+                        }
+                    },
                 };
                 CommandHandler::new(
                     command.clone(),
@@ -323,48 +326,27 @@ impl<'a> UserHook<'a> {
     }
 
     fn prepare_action(&self, event: HookEvent) -> Result<PreparedAction, &'static str> {
-        let policy_revision = self
-            .runtime
-            .policy
-            .revision()
-            .ok_or("hook policy is unavailable")?;
-        let action_id =
-            ActionId::try_from(HOOK_RUN_ACTION.to_owned()).map_err(|_| "invalid hook action")?;
         let kind = self.handler_kind();
         let destination = self.destination()?;
-        let resource = ActionResource::new(
-            self.runtime.agent_did.clone(),
-            format!("{}/{}", event.hook_point().as_str(), kind.as_str()),
-        )
-        .map_err(|_| "invalid hook action resource")?;
-        let facts = ActionFacts {
-            action_id: action_id.clone(),
-            context: ActionContext {
-                owner: self.runtime.owner,
-                agent_did: self.runtime.agent_did.clone(),
-                device: self.runtime.device,
-                task: TaskId::from(Uuid::now_v7()),
+        prepare_policy_action(
+            self.runtime.guard.policy(),
+            &self.runtime.identity,
+            HostActionRequest {
+                task: agent_core::identity::TaskId::from(Uuid::now_v7()),
                 request_id: self.runtime.request_id,
-                attempt_id: Uuid::now_v7(),
-            },
-            target: ActionTarget {
-                resource,
-                data_scope: DataScope::AgentPrivate,
+                action_id: HOOK_RUN_ACTION,
+                resource: format!("{}/{}", event.hook_point().as_str(), kind.as_str()),
                 destination,
+                data_scope: DataScope::AgentPrivate,
                 plugin: None,
+                parameters: json!({
+                    "event": event.hook_point().as_str(),
+                    "handler": kind.as_str(),
+                    "name": self.name,
+                }),
             },
-            policy_revision,
-        };
-        let proposal: ActionProposal =
-            serde_json::from_value(json!({ "action_id": HOOK_RUN_ACTION }))
-                .map_err(|_| "invalid hook action proposal")?;
-        let parameters = json!({
-            "event": event.hook_point().as_str(),
-            "handler": kind.as_str(),
-            "name": self.name,
-        });
-        agent_app::security::prepare_action(proposal, facts, parameters)
-            .map_err(|_| "hook action could not be prepared")
+        )
+        .map_err(|_| "hook action could not be prepared")
     }
 
     fn record_audit(
@@ -374,26 +356,25 @@ impl<'a> UserHook<'a> {
         outcome: HookOutcome,
         code: &str,
         duration_ms: u64,
-    ) -> Result<(), agent_core::audit::AuditStoreError> {
-        let code =
-            AuditCode::new(code).map_err(|_| agent_core::audit::AuditStoreError::InvalidEvent)?;
+    ) -> Result<(), ()> {
         let destination = match &self.config.handler {
             HookHandler::Command { .. } => None,
             HookHandler::Http { endpoint } => Some(endpoint.clone()),
         };
-        let draft = AuditEventDraft {
-            subject: AuditSubject::for_action(action),
-            correlation: AuditCorrelation::for_action(action),
-            body: AuditEventBody::HookOutcome {
-                event: event.hook_point(),
-                handler: self.handler_kind(),
-                outcome,
-                code,
-                duration_ms,
-                destination,
-            },
-        };
-        self.runtime.audit.append(draft).map(|_| ())
+        self.runtime
+            .guard
+            .record_event(
+                action,
+                AuditEventBody::HookOutcome {
+                    event: event.hook_point(),
+                    handler: self.handler_kind(),
+                    outcome,
+                    code: agent_core::audit::AuditCode::new(code).map_err(|_| ())?,
+                    duration_ms,
+                    destination,
+                },
+            )
+            .map_err(|_| ())
     }
 }
 
@@ -594,7 +575,7 @@ mod tests {
     use agent_core::audit::{AuditRecord, AuditStoreError};
     use agent_core::conversation::ExecutionStop;
     use agent_core::hook::HookSource;
-    use agent_core::identity::ExecutionId;
+    use agent_core::identity::{AgentDid, DeviceId, ExecutionId, UserId};
     use agent_core::security::approval::{ApprovalError, VerifiedApproval};
     use agent_core::security::grants::{GrantAccess, GrantError, GrantId, GrantIssuance};
     use agent_core::security::policy::PolicyEvaluation;
@@ -754,6 +735,7 @@ mod tests {
             DeviceId::from(Uuid::from_u128(2)),
             Uuid::from_u128(3),
             None,
+            None,
             PermissionMode::FullAccess,
         ));
         let configs = [
@@ -792,6 +774,7 @@ mod tests {
             AgentDid::try_from("did:web:agent.example".to_owned()).unwrap(),
             DeviceId::from(Uuid::from_u128(2)),
             Uuid::from_u128(3),
+            None,
             None,
             PermissionMode::FullAccess,
         ));
