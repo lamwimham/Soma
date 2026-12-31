@@ -1508,7 +1508,7 @@ mod tests {
             .count();
         // 输入消息与最后一组始终保留，被丢弃的只会是中间历史。
         assert_eq!(user_messages, 2);
-        assert_eq!(plan.request.tools.len(), 4);
+        assert_eq!(plan.request.tools.len(), 5);
         assert!(serde_json::to_vec(&plan.request).unwrap().len() <= baseline_size - 250);
     }
 
