@@ -2,10 +2,9 @@
 
 Status: **Accepted** — the kernel, registry, built-in hooks, user hook configuration with
 `command` and `http` handlers, host registration with policy and audit, the per-turn summary UI,
-and manifest-declared plugin hooks (HOOK-01 through HOOK-12) are implemented. The remaining
-Phase 3 decision is the blocking `Stop` hook (HOOK-13), tracked in
-[hook-implementation-plan.md](hook-implementation-plan.md) and the GitHub milestone **Hook
-System**.
+and manifest-declared plugin hooks (HOOK-01 through HOOK-12) are implemented. HOOK-13 closed the
+blocking `Stop` decision gate on 2026-12-31 with a **not planned** decision; `Stop` stays an
+observer (see [Blocking `Stop` decision](#blocking-stop-decision)).
 
 ## Problem
 
@@ -57,10 +56,29 @@ in-process hooks but replaces onion closures with a fold over typed values, and 
 | `PreToolUse` | In `dispatch_batch`, after `tool.prepare` and authorization, before execution | Interceptor | Deny with a stable code |
 | `PostToolUse` | After a tool result is committed | Observer | Record, notify, write back |
 | `PreCompact` / `PostCompact` | Around `compact_context` | Observer | Record, persist summaries |
-| `Stop` | In `stop_outcome`, before the execution is committed | Observer (blocking variant deferred) | Record, notify |
+| `Stop` | In `stop_outcome`, before the execution is committed | Observer (blocking variant not planned, see below) | Record, notify |
 
 Out of scope for the first set: per-token streaming events, subagent lifecycle (no subagents in
 the loop yet), MCP-specific events, and worktree or file-watcher events.
+
+## Blocking `Stop` decision
+
+Recorded 2026-12-31 (HOOK-13, issue #259): **not planned** — `Stop` stays an observer.
+
+The decision gate required a concrete use case before turning `Stop` into an interceptor that
+could deny a stop, inject a bounded reason as a tagged reference message, and continue the turn.
+No use case was accepted: there is no in-repo consumer and no user request, and user hooks
+already attach to `Stop` as observers for record and notify automation. Turning `Stop` into an
+interceptor would also have to define what "continue" means after terminal outcomes other than
+normal completion (`Failed`, `Cancelled`, `TimedOut`, `Denied`), where continuing contradicts the
+recorded stop reason; and it would add a new continuation path beside the existing loop guards
+(tool-call guard, model-round and compaction bounds) without an observed need. `Stop` therefore
+keeps `StopEvent { reason, model_rounds, tool_calls, duration_ms }`, runs in `stop_outcome`
+before the execution is committed, and never changes the turn outcome or the committed
+execution.
+
+If a concrete completion-gate use case appears later, it can be proposed as a new design decision;
+nothing in the current contract prevents adding an interceptor variant then.
 
 ## Contract
 
@@ -126,9 +144,10 @@ pub trait Observer<T>: Send + Sync {
 - `PreCompact` / `PostCompact` are observer-only around `compact_context`: the pre event carries
   `trigger_round` and `CompactionOutcome::Started`; the post event carries the same
   `trigger_round` and the final outcome (`Compacted`, `Skipped`, `Failed`, `Denied`, `Cancelled`,
-  `TimedOut`). `Stop` is observer-only and runs in `stop_outcome` before the stop is committed
-  with `StopEvent { reason, model_rounds, tool_calls, duration_ms }`. Observer failures record
-  `Failed` and never change the turn outcome. Existing model-request and tool-outcome
+  `TimedOut`). `Stop` is observer-only (blocking `Stop` is not planned, see above) and runs in
+  `stop_outcome` before the stop is committed with `StopEvent { reason, model_rounds, tool_calls,
+  duration_ms }`. Observer failures record `Failed` and never change the turn outcome. Existing
+  model-request and tool-outcome
   authorization and audit remain in `PolicyAuthorizer` (`authorize_model_request`,
   `record_tool_outcome`); they are not migrated into replaceable hooks, because a replaceable
   hook must never be the only thing recording a policy decision.
@@ -354,8 +373,9 @@ table or schema migration.
    points land here as no-op instrumentation.
 2. **User hooks**: configuration loading and merge, `command` adapter, policy/grant/audit
    wrapper, sandbox, `HookRun` events and the per-turn summary in the UI.
-3. **Plugins and broader events**: manifest-declared hooks, `http` handler, blocking `Stop`,
-   remaining points as real consumers appear.
+3. **Plugins and broader events**: manifest-declared hooks, `http` handler, remaining points as
+   real consumers appear. Blocking `Stop` was evaluated in HOOK-13 and not planned (see
+   [Blocking `Stop` decision](#blocking-stop-decision)).
 
 ## Alternatives considered
 
@@ -372,8 +392,8 @@ table or schema migration.
 
 ## Open questions
 
-- Resolved: `Stop` stays observe-only in phase 2; blocking `Stop` is deferred to HOOK-13 behind an
-  explicit decision gate.
+- Resolved (2026-12-31): `Stop` stays observe-only; blocking `Stop` is not planned (see
+  [Blocking `Stop` decision](#blocking-stop-decision)).
 - Should `ContextAssemble` hooks later be allowed to drop segments as well as append? Phase 1 is
   append-only; dropping stays deferred until a concrete use case exists.
 - Resolved for phase 2: the whole project-layer shared settings file is content-hash trust-gated
