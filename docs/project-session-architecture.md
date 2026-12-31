@@ -111,6 +111,19 @@ Schema v5 adds:
 `ProjectStore` lives in `agent-core`; SQLite implements it in `agent-infra`. Existing
 `ConversationStore` and `MemoryStore` contracts remain unchanged for this slice.
 
+Project merge and delete are atomic at the store boundary. `merge_projects` delegates the
+mutation to `ProjectStore::merge_project`, which in one `BEGIN IMMEDIATE` SQLite transaction
+validates source and target, moves all source Sessions to the target preserving role, cancels
+the source's pending and undelivered questions (including open question batches), and archives
+the source with the updated timestamp. Any failure rolls the entire merge back: Sessions stay in
+the source, questions stay open, and the source stays active. A Session assigned concurrently
+either commits before the merge and moves with the source Sessions, or observes the archived
+source and is rejected with `archived`; no Session is left assigned to an archived Project.
+`ProjectStore::delete_project` cancels the Project's questions, detaches its Sessions to Inbox,
+and deletes the record in the same transaction, and archiving a Project cancels its pending
+questions in the same update transaction. The host keeps its existing validation order and error
+mapping and performs no partial multi-step mutation itself.
+
 Project binding is host-mediated: create/update validates explicit existing folders or allocates
 the managed per-Project directory, checks overlap against every Project for the Agent (including
 the default Project), and never deletes workspace files when a Project is deleted. `ToolContext`
