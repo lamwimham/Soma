@@ -18,7 +18,7 @@ pub use episodic::{
 mod trip;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 
 #[derive(Clone)]
 pub struct SqliteAgentStore {
@@ -71,6 +71,7 @@ impl SqliteAgentStore {
                     include_str!("schema.v9.sql"),
                     include_str!("schema.v10.sql"),
                     include_str!("schema.v11.sql"),
+                    include_str!("schema.v12.sql"),
                 ];
                 for migration in &migrations[version as usize - 1..] {
                     tx.execute_batch(migration)

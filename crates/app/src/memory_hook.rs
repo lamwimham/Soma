@@ -303,6 +303,26 @@ mod tests {
             Err(MemoryStoreError::Storage("unused".to_owned()))
         }
 
+        async fn load_memory_embedding(
+            &self,
+            _agent_did: &AgentDid,
+            _memory_id: MemoryId,
+            _model: &str,
+        ) -> Result<Option<Vec<f32>>, MemoryStoreError> {
+            Ok(None)
+        }
+
+        async fn save_memory_embedding(
+            &self,
+            _agent_did: &AgentDid,
+            _memory_id: MemoryId,
+            _model: &str,
+            _vector: &[f32],
+            _now: chrono::DateTime<Utc>,
+        ) -> Result<(), MemoryStoreError> {
+            Err(MemoryStoreError::Storage("unused".to_owned()))
+        }
+
         async fn delete(
             &self,
             _agent_did: &AgentDid,

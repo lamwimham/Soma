@@ -325,6 +325,7 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool.memory_search",
     "ui.conversation.tool.memory_propose",
     "ui.conversation.tool.memory_write",
+    "ui.conversation.tool.memory_get",
     "ui.conversation.tool.trip_list",
     "ui.conversation.tool.trip_get",
     "ui.conversation.tool.trip_update",
@@ -3163,6 +3164,7 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
             }
             "memory_propose" => translator.translate("tool.memory_proposed", &[]),
             "memory_write" => translator.translate("tool.memory_written", &[]),
+            "memory_get" => translator.translate("tool.memory_loaded", &[]),
             "trip_list" => {
                 let count = value
                     .get("trips")
