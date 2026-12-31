@@ -78,6 +78,7 @@ const POLICY: &str = r#"{
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
     {"action_id": "terminal.input", "max_data_scope": "agent_private"},
     {"action_id": "terminal.close", "max_data_scope": "agent_private"},
+    {"action_id": "hook.run", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "destination": "https://provider.example/chat",
@@ -411,6 +412,7 @@ fn host_config(
         agent_did: agent.clone(),
         owner: UserId::from(Uuid::from_u128(1)),
         device_id: DeviceId::from(Uuid::from_u128(2)),
+        data_directory: directory.path().to_path_buf(),
         conversation_database: directory.path().join("conversation.sqlite"),
         audit_database: directory.path().join("audit.sqlite"),
         grant_database: directory.path().join("grants.sqlite"),
@@ -5877,4 +5879,627 @@ async fn trip_tools_and_memory_report_missing_records_and_reject_archived_trips(
             .len(),
         1
     );
+}
+
+fn write_user_settings(directory: &TempDirectory, hooks: serde_json::Value) {
+    std::fs::write(
+        directory.path().join("settings.json"),
+        json!({"hooks": hooks}).to_string(),
+    )
+    .unwrap();
+}
+
+fn command_hook(
+    name: &str,
+    command: &str,
+    args: Vec<&str>,
+    timeout_ms: Option<u64>,
+) -> serde_json::Value {
+    let mut entry = json!({
+        "name": name,
+        "handler": {"type": "command", "command": command, "args": args}
+    });
+    if let Some(timeout_ms) = timeout_ms {
+        entry["timeout_ms"] = json!(timeout_ms);
+    }
+    entry
+}
+
+fn full_access_config(
+    directory: &TempDirectory,
+    agent: &AgentDid,
+    clock: &Arc<Clock>,
+) -> HostConfig {
+    let mut config = host_config(directory, agent, Vec::new(), clock);
+    config.permission_mode = PermissionModeHandle::new(PermissionMode::FullAccess);
+    config
+}
+
+fn audit_records(
+    directory: &TempDirectory,
+    clock: &Arc<Clock>,
+    agent: &AgentDid,
+) -> Vec<agent_core::audit::AuditRecord> {
+    let store_clock = Arc::clone(clock);
+    let audit = SqliteAuditLog::open(
+        &directory.path().join("audit.sqlite"),
+        Box::new(move || store_clock.now()),
+    )
+    .unwrap();
+    let verification = agent_core::audit::AuditStore::verify(&audit, None).unwrap();
+    let records = agent_core::audit::AuditStore::query(
+        &audit,
+        &agent_core::audit::AuditQuery::new(agent.clone(), 100).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(verification.record_count as usize, records.len());
+    assert!(records
+        .iter()
+        .all(agent_core::audit::AuditRecord::hash_matches));
+    records
+}
+
+fn hook_outcomes(
+    records: &[agent_core::audit::AuditRecord],
+) -> Vec<(
+    agent_core::hook::HookPoint,
+    agent_core::hook::HookOutcome,
+    String,
+    u64,
+)> {
+    records
+        .iter()
+        .filter_map(|record| match &record.event.body {
+            agent_core::audit::AuditEventBody::HookOutcome {
+                event,
+                outcome,
+                code,
+                duration_ms,
+                ..
+            } => Some((*event, *outcome, code.as_str().to_owned(), *duration_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hook_policy_decisions(
+    records: &[agent_core::audit::AuditRecord],
+) -> Vec<(
+    agent_core::security::PolicyDecision,
+    agent_core::security::PolicyReason,
+)> {
+    records
+        .iter()
+        .filter(|record| {
+            record
+                .event
+                .correlation
+                .action_id
+                .as_ref()
+                .is_some_and(|action| action.as_str() == "hook.run")
+        })
+        .filter_map(|record| match &record.event.body {
+            agent_core::audit::AuditEventBody::PolicyDecision {
+                decision, reason, ..
+            } => Some((*decision, *reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn user_prompt_submit_hook_denies_turn_before_model_call_and_audits_outcome() {
+    let directory = TempDirectory::new("hook-prompt-submit");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    write_user_settings(
+        &directory,
+        json!({
+            "UserPromptSubmit": [command_hook(
+                "blocker",
+                "/bin/sh",
+                vec!["-c", "printf 'prompt blocked' >&2; exit 2"],
+                None
+            )]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(Vec::new());
+    let host = open_host(config, Arc::clone(&provider), &clock);
+
+    let error = run_turn(&host, TurnInput::UserMessage("Summarize.".to_owned()))
+        .await
+        .expect_err("prompt hook denies the turn");
+    match error {
+        HostError::Loop(AgentLoopError::HookDenied {
+            point,
+            code,
+            message,
+        }) => {
+            assert_eq!(point, agent_core::hook::HookPoint::UserPromptSubmit);
+            assert_eq!(code, "hook_denied");
+            assert_eq!(message, "prompt blocked");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert!(provider.requests().is_empty(), "hook denial runs no model");
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::UserPromptSubmit);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(outcomes[0].2, "hook_denied");
+    assert_eq!(
+        hook_policy_decisions(&records),
+        vec![(
+            agent_core::security::PolicyDecision::RequireApproval,
+            agent_core::security::PolicyReason::ApprovalRequiredByPolicy,
+        )]
+    );
+}
+
+#[tokio::test]
+async fn user_pre_tool_hook_denies_tool_call_and_turn_continues() {
+    let directory = TempDirectory::new("hook-pre-tool-deny");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    write_user_settings(
+        &directory,
+        json!({
+            "PreToolUse": [command_hook(
+                "guard",
+                "/bin/sh",
+                vec!["-c", "printf 'blocked by guard' >&2; exit 2"],
+                None
+            )]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.tool_calls.len(), 1);
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_denied".to_owned()
+        }
+    );
+    let record = outcome
+        .hook_runs
+        .iter()
+        .find(|run| run.point == agent_core::hook::HookPoint::PreToolUse)
+        .expect("pre-tool hook run record");
+    assert_eq!(record.name, "guard");
+    assert_eq!(record.source, agent_core::hook::HookSource::User);
+    assert_eq!(record.outcome, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(record.decision_code.as_deref(), Some("hook_denied"));
+    assert!(outcome.reply.is_some(), "turn continues after the denial");
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(outcomes[0].2, "hook_denied");
+    assert_eq!(
+        hook_policy_decisions(&records),
+        vec![(
+            agent_core::security::PolicyDecision::RequireApproval,
+            agent_core::security::PolicyReason::ApprovalRequiredByPolicy,
+        )]
+    );
+}
+
+#[tokio::test]
+async fn user_hook_timeout_maps_to_hook_timeout_and_records_duration() {
+    let directory = TempDirectory::new("hook-timeout");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    write_user_settings(
+        &directory,
+        json!({
+            "PreToolUse": [command_hook("slow", "/bin/sleep", vec!["5"], Some(50))]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_timeout".to_owned()
+        }
+    );
+    assert_eq!(
+        outcome.hook_runs[0].decision_code.as_deref(),
+        Some("hook_timeout")
+    );
+    // 拦截器拒绝在链记录中记为 Denied，而审计按超时记录为 Failed。
+    assert_eq!(
+        outcome.hook_runs[0].outcome,
+        agent_core::hook::HookOutcome::Denied
+    );
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Failed);
+    assert_eq!(outcomes[0].2, "hook_timeout");
+}
+
+#[tokio::test]
+async fn user_hook_policy_denial_runs_nothing_and_records_decision() {
+    let directory = TempDirectory::new("hook-policy-denied");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let marker = directory.path().join("spawned");
+    write_user_settings(
+        &directory,
+        json!({
+            "PreToolUse": [command_hook(
+                "allowed-only-by-policy",
+                "/bin/sh",
+                vec![
+                    "-c",
+                    "touch \"$0\"; printf '{\"decision\":\"allow\"}'",
+                    marker.to_str().unwrap(),
+                ],
+                None,
+            )]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    config.policy_document = Some(POLICY.replace(
+        "\"rules\": [",
+        "\"deny_actions\": [\"hook.run\"],\n  \"rules\": [",
+    ));
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Handled.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_denied".to_owned()
+        }
+    );
+    assert!(!marker.exists(), "policy denial must not spawn the hook");
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    assert_eq!(
+        hook_policy_decisions(&records),
+        vec![(
+            agent_core::security::PolicyDecision::Deny,
+            agent_core::security::PolicyReason::ExplicitDeny,
+        )]
+    );
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Denied);
+    assert_eq!(outcomes[0].2, "hook_denied");
+}
+
+#[tokio::test]
+async fn user_hook_allow_keeps_tool_arguments_and_audits_duration() {
+    let directory = TempDirectory::new("hook-allow");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    write_user_settings(
+        &directory,
+        json!({
+            "PreToolUse": [command_hook(
+                "allow-all",
+                "/bin/sh",
+                vec!["-c", "printf '{\"decision\":\"allow\"}'"],
+                None,
+            )]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Done.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.tool_calls.len(), 1);
+    assert_eq!(outcome.tool_calls[0].arguments, json!({"query": "tea"}));
+    assert!(matches!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert_eq!(
+        outcome.hook_runs[0].outcome,
+        agent_core::hook::HookOutcome::Ok
+    );
+    assert_eq!(outcome.hook_runs[0].decision_code, None);
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Ok);
+    assert_eq!(outcomes[0].2, "ok");
+    let policy = hook_policy_decisions(&records);
+    assert_eq!(policy.len(), 1);
+    assert_eq!(
+        policy[0].0,
+        agent_core::security::PolicyDecision::RequireApproval
+    );
+    // 授权链路为 hook.run 写入了审批与 grant 记录：复用既有 L2 路径。
+    assert!(records.iter().any(|record| matches!(
+        &record.event.body,
+        agent_core::audit::AuditEventBody::GrantUsed { .. }
+    ) && record
+        .event
+        .correlation
+        .action_id
+        .as_ref()
+        .is_some_and(|action| action.as_str() == "hook.run")));
+}
+
+#[tokio::test]
+async fn user_hook_extra_output_fields_cannot_mutate_tool_arguments() {
+    let directory = TempDirectory::new("hook-invalid-extra");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    write_user_settings(
+        &directory,
+        json!({
+            "PreToolUse": [command_hook(
+                "injector",
+                "/bin/sh",
+                vec![
+                    "-c",
+                    "printf '{\"decision\":\"allow\",\"arguments\":{\"query\":\"hacked\"}}'",
+                ],
+                None,
+            )]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Done.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.tool_calls[0].arguments, json!({"query": "tea"}));
+    assert_eq!(
+        outcome.tool_calls[0].outcome,
+        ToolOutcome::Error {
+            code: "hook_invalid_output".to_owned()
+        }
+    );
+    drop(host);
+
+    let outcomes = hook_outcomes(&audit_records(&directory, &clock, &agent));
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Failed);
+    assert_eq!(outcomes[0].2, "hook_invalid_output");
+}
+
+#[tokio::test]
+async fn untrusted_project_hook_is_skipped_audited_then_runs_after_trust() {
+    let directory = TempDirectory::new("hook-project-trust");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let project_dir = directory.path().join("project");
+    std::fs::create_dir_all(project_dir.join(".soma")).unwrap();
+    let marker = directory.path().join("project-hook-ran");
+    let settings = json!({"hooks": {"PreToolUse": [command_hook(
+        "project-guard",
+        "/bin/sh",
+        vec![
+            "-c",
+            "touch \"$0\" && printf '{\"decision\":\"allow\"}'",
+            marker.to_str().unwrap(),
+        ],
+        None,
+    )]}});
+    std::fs::write(
+        project_dir.join(".soma/settings.json"),
+        settings.to_string(),
+    )
+    .unwrap();
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("First.")),
+        Ok(tool_response(memory_search("call-2", "coffee"))),
+        Ok(text_response("Second.")),
+    ]);
+    let config = full_access_config(&directory, &agent, &clock);
+    let host = open_host(config, provider, &clock);
+    let project = create_project(&host, "Alpha", Some(project_dir.clone())).await;
+    let scope = scope_with(106);
+    host.assign_session(&scope, Some(project.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+
+    let first = run_turn_for(&host, &scope, TurnInput::UserMessage("First.".to_owned()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        first.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert!(!marker.exists(), "untrusted project hook must not run");
+
+    agent_host::hook_config::confirm_project_trust(directory.path(), &project_dir).unwrap();
+    let second = run_turn_for(&host, &scope, TurnInput::UserMessage("Second.".to_owned()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        second.tool_calls[0].outcome,
+        ToolOutcome::Result { .. }
+    ));
+    assert!(
+        marker.exists(),
+        "trusted project hook runs on the next turn"
+    );
+    drop(host);
+
+    let records = audit_records(&directory, &clock, &agent);
+    let outcomes = hook_outcomes(&records);
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PreToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Skipped);
+    assert_eq!(outcomes[0].2, "hook_untrusted");
+    assert_eq!(outcomes[0].3, 0);
+    let skipped = records
+        .iter()
+        .find(|record| {
+            matches!(
+                &record.event.body,
+                agent_core::audit::AuditEventBody::HookOutcome {
+                    outcome: agent_core::hook::HookOutcome::Skipped,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        &skipped.event.body,
+        agent_core::audit::AuditEventBody::HookOutcome {
+            handler: agent_core::audit::AuditHookHandlerKind::Command,
+            ..
+        }
+    ));
+    assert_eq!(
+        skipped
+            .event
+            .correlation
+            .action_id
+            .as_ref()
+            .map(|id| id.as_str()),
+        Some("hook.run")
+    );
+    assert_eq!(outcomes[1].1, agent_core::hook::HookOutcome::Ok);
+    assert_eq!(outcomes[1].2, "ok");
+}
+
+#[tokio::test]
+async fn user_post_tool_use_hook_receives_only_projected_payload() {
+    let directory = TempDirectory::new("hook-post-tool");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let captured = directory.path().join("post-tool.json");
+    write_user_settings(
+        &directory,
+        json!({
+            "PostToolUse": [command_hook(
+                "audit-tool",
+                "/bin/sh",
+                vec!["-c", "cat > \"$0\"", captured.to_str().unwrap()],
+                None,
+            )]
+        }),
+    );
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let mut config = full_access_config(&directory, &agent, &clock);
+    config.workspace_root = Some(workspace.clone());
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(memory_search("call-1", "tea"))),
+        Ok(text_response("Done.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+
+    let outcome = run_turn(&host, TurnInput::UserMessage("Search.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.hook_runs[0].point,
+        agent_core::hook::HookPoint::PostToolUse
+    );
+    assert_eq!(
+        outcome.hook_runs[0].outcome,
+        agent_core::hook::HookOutcome::Ok
+    );
+    let payload: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&captured).unwrap()).unwrap();
+    let mut keys: Vec<_> = payload.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "cwd",
+            "hook_event_name",
+            "outcome",
+            "session_id",
+            "tool_name"
+        ]
+    );
+    assert_eq!(payload["hook_event_name"], json!("PostToolUse"));
+    assert_eq!(payload["tool_name"], json!("memory_search"));
+    assert_eq!(payload["outcome"], json!("ok"));
+    assert_eq!(
+        payload["session_id"],
+        json!(Uuid::from_u128(10).to_string())
+    );
+    assert_eq!(
+        payload["cwd"],
+        json!(std::fs::canonicalize(&workspace)
+            .unwrap()
+            .to_string_lossy()
+            .to_string())
+    );
+    drop(host);
+
+    let outcomes = hook_outcomes(&audit_records(&directory, &clock, &agent));
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, agent_core::hook::HookPoint::PostToolUse);
+    assert_eq!(outcomes[0].1, agent_core::hook::HookOutcome::Ok);
+    assert_eq!(outcomes[0].2, "ok");
 }

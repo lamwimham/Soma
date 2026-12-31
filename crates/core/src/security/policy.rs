@@ -135,9 +135,8 @@ impl ActionClass {
             | "workspace.glob"
             | "workspace.grep"
             | "question.ask" => Self::Local,
-            "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
-                Self::Script
-            }
+            "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close"
+            | "hook.run" => Self::Script,
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,

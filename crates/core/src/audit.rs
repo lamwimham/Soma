@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::hook::{HookOutcome as HookRunOutcome, HookPoint};
 use crate::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
 use crate::security::grants::GrantId;
 use crate::security::{ActionId, PolicyDecision, PolicyReason, PreparedAction};
@@ -114,6 +115,21 @@ pub enum AuditExecutionOutcome {
     Cancelled,
     TimedOut,
     Unknown,
+}
+
+/// 用户 hook 的处理器种类；审计只记录种类，不记录命令、参数或输出。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditHookHandlerKind {
+    Command,
+}
+
+impl AuditHookHandlerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+        }
+    }
 }
 
 /// 事件主体：只记录 ERD 的标识引用。设备或任务在纯本地事件中可以为空。
@@ -222,6 +238,15 @@ pub enum AuditEventBody {
         capability_kind: String,
         name: String,
     },
+    /// 用户 hook 的单次运行结果：事件、处理器种类、结果、稳定码与耗时。
+    /// 不记录命令、参数、标准输出或拒绝理由文本。
+    HookOutcome {
+        event: HookPoint,
+        handler: AuditHookHandlerKind,
+        outcome: HookRunOutcome,
+        code: AuditCode,
+        duration_ms: u64,
+    },
 }
 
 impl AuditEventBody {
@@ -238,6 +263,7 @@ impl AuditEventBody {
             Self::ExecutionOutcome { .. } => "execution_outcome",
             Self::PolicyChanged { .. } => "policy_changed",
             Self::McpCapability { .. } => "mcp_capability",
+            Self::HookOutcome { .. } => "hook_outcome",
         }
     }
 
@@ -676,6 +702,16 @@ mod tests {
                     credential_id: Some(Uuid::from_u128(9)),
                 },
                 "credential_outcome",
+            ),
+            (
+                AuditEventBody::HookOutcome {
+                    event: HookPoint::PreToolUse,
+                    handler: AuditHookHandlerKind::Command,
+                    outcome: HookRunOutcome::Denied,
+                    code: AuditCode::new("hook_denied").unwrap(),
+                    duration_ms: 12,
+                },
+                "hook_outcome",
             ),
         ];
         for (body, kind) in cases {

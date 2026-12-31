@@ -6,9 +6,10 @@ use std::sync::Arc;
 use agent_core::audit::{
     AuditApprovalOutcome, AuditCheckpoint, AuditCheckpointStatus, AuditCode, AuditCorrelation,
     AuditCredentialOutcome, AuditEvent, AuditEventBody, AuditEventDraft, AuditExecutionOutcome,
-    AuditIntegrity, AuditQuery, AuditRecord, AuditSink, AuditStore, AuditStoreError, AuditSubject,
-    GENESIS_PREVIOUS_HASH,
+    AuditHookHandlerKind, AuditIntegrity, AuditQuery, AuditRecord, AuditSink, AuditStore,
+    AuditStoreError, AuditSubject, GENESIS_PREVIOUS_HASH,
 };
+use agent_core::hook::{HookOutcome as HookRunOutcome, HookPoint};
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, ExecutionId, TaskId, UserId};
 use agent_core::security::grants::GrantId;
 use agent_core::security::{ActionId, PolicyDecision, PolicyReason};
@@ -610,4 +611,63 @@ fn empty_log_verifies_against_the_genesis_checkpoint() {
     assert_eq!(verification.head_hash, GENESIS_PREVIOUS_HASH);
     assert_eq!(verification.checkpoint, AuditCheckpointStatus::Matched);
     assert!(Path::new(&database.path()).exists());
+}
+
+#[test]
+fn reads_records_with_hook_outcome_events_beside_older_kinds() {
+    // 审计表以 TEXT 保存 kind；新增 hook_outcome 不需要迁移，旧记录与新记录重开后都能读取。
+    let database = Database::new();
+    let clock = Clock::new();
+    let agent_did = agent();
+    let request = Uuid::from_u128(201);
+    {
+        let store = open(&database, &clock);
+        store
+            .append(draft(&agent_did, request, policy_decision()))
+            .unwrap();
+        store
+            .append(draft(
+                &agent_did,
+                request,
+                AuditEventBody::HookOutcome {
+                    event: HookPoint::PreToolUse,
+                    handler: AuditHookHandlerKind::Command,
+                    outcome: HookRunOutcome::Denied,
+                    code: AuditCode::new("hook_denied").unwrap(),
+                    duration_ms: 12,
+                },
+            ))
+            .unwrap();
+    }
+
+    let connection = raw_connection(&database);
+    let stored_kinds: Vec<String> = connection
+        .prepare("SELECT kind FROM audit_record ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(stored_kinds, vec!["policy_decision", "hook_outcome"]);
+    drop(connection);
+
+    let store = open(&database, &clock);
+    let records = store
+        .query(&AuditQuery::new(agent_did, 10).unwrap())
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].event.body.kind(), "policy_decision");
+    assert_eq!(records[1].event.body.kind(), "hook_outcome");
+    assert!(matches!(
+        &records[1].event.body,
+        AuditEventBody::HookOutcome {
+            event: HookPoint::PreToolUse,
+            handler: AuditHookHandlerKind::Command,
+            outcome: HookRunOutcome::Denied,
+            code,
+            duration_ms: 12,
+        } if code.as_str() == "hook_denied"
+    ));
+    assert!(records.iter().all(AuditRecord::hash_matches));
+    assert_eq!(store.verify(None).unwrap().record_count, 2);
 }
