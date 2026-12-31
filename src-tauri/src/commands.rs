@@ -317,6 +317,8 @@ const UI_KEYS: &[&str] = &[
     "ui.conversation.tool.trip_list",
     "ui.conversation.tool.trip_get",
     "ui.conversation.tool.trip_update",
+    "ui.conversation.tool.session_search",
+    "ui.conversation.tool.session_get",
     "ui.conversation.tool.load_skill",
     "ui.conversation.tool.workspace_read",
     "ui.conversation.tool.workspace_list",
@@ -3096,6 +3098,14 @@ fn tool_summary(translator: &Translator, name: &str, outcome: &ToolOutcome) -> S
             }
             "trip_get" => translator.translate("tool.trip_loaded", &[]),
             "trip_update" => translator.translate("tool.trip_updated", &[]),
+            "session_search" => {
+                let count = value
+                    .get("matches")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(0, Vec::len);
+                translator.translate("tool.session_matches", &[("count", &count.to_string())])
+            }
+            "session_get" => translator.translate("tool.session_loaded", &[]),
             "load_skill" => {
                 let id = value
                     .get("id")

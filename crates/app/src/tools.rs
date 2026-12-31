@@ -68,6 +68,8 @@ pub const TRIP_NOT_FOUND: &str = "trip_not_found";
 pub const TRIP_RECORD_NOT_FOUND: &str = "trip_record_not_found";
 /// 已归档行程是只读的，拒绝子记录、事件与记忆写入。
 pub const TRIP_ARCHIVED: &str = "trip_archived";
+/// 会话回忆引用不存在或不属于当前 Agent。
+pub const SESSION_ENTRY_NOT_FOUND: &str = "session_entry_not_found";
 
 pub(crate) const MEMORY_QUERY_MAX_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;

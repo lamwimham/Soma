@@ -109,6 +109,13 @@ Memory and conversation storage share the [local database lifecycle](architectur
 Schema v9 is additive: `memory_items` is retained, existing records are backfilled into
 `memory_fts`, and migration runs atomically with schema version advancement.
 
+## Episodic recall
+
+Committed conversation messages and compaction checkpoints have a separate FTS5 index and
+read-only `session_search` / `session_get` tools (schema v11, action `session.read`). See
+[episodic recall](episodic-recall.md). Long-term memory tools and profile injection remain
+unchanged; recalled history is untrusted data.
+
 ## Deferred phases
 
 - **Phase 2:** structured Trip Dossier tables, domain/store/service, trip-scoped memory

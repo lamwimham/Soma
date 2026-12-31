@@ -73,7 +73,7 @@ impl MemoryStore for SqliteAgentStore {
         let as_of = query.as_of;
         let scope_kind = query.scope_kind.map(MemoryScopeKind::as_str);
         let scope_id = query.scope_id.clone();
-        let fts = build_fts_query(&text);
+        let fts = fts_query(&text);
         self.run(unavailable, move |connection| {
             // 先按 Agent 隔离，再通过状态与作用域过滤。FTS5 命中与字面子串取并集，
             // 兼容中文子串、标点和百分号等非词项查询，最后按更新时间与 ID 稳定排序。
@@ -289,7 +289,7 @@ fn search_candidate_ids(
 
 /// 将查询文本转换为安全的 FTS5 词项查询；引号避免 OR/AND/NEAR 被当作操作符，
 /// 无法提取词项时退回字面子串匹配。
-fn build_fts_query(text: &str) -> Option<String> {
+pub(super) fn fts_query(text: &str) -> Option<String> {
     let terms = text
         .split_whitespace()
         .map(|token| {

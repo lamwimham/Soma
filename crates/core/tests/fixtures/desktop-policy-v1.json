@@ -12,6 +12,7 @@
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
     {"action_id": "trip.read", "max_data_scope": "agent_private"},
     {"action_id": "trip.write", "max_data_scope": "agent_private"},
+    {"action_id": "session.read", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.list", "max_data_scope": "agent_private"},
     {"action_id": "workspace.read", "max_data_scope": "agent_private"},

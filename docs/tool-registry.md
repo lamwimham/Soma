@@ -39,7 +39,10 @@
   typed operations (`create_trip`, `update_trip`, child saves, `append_event`) with bounded
   RFC3339/timezone/currency/reference validation. All trip calls are audited through the M1
   gateway; missing policy rules deny before execution. See
-  [local memory contract](memory-contract.md) and [trip dossier](trip-dossier.md). `ToolContext` carries the target
+  [local memory contract](memory-contract.md) and [trip dossier](trip-dossier.md).
+- Host registers read-only `session_search` and `session_get` under action `session.read` /
+  resource `session/history` for bounded episodic recall over committed conversation messages and
+  compaction checkpoints; see [episodic recall](episodic-recall.md). `ToolContext` carries the target
   `ConversationScope`; when `HostConfig.workspace_root` is set, the desktop host registers
   `write_file` with action `workspace.write` and macOS `run_script` with action
   `workspace.script`. `write_file` accepts script extensions only under the workspace `scripts/`

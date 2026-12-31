@@ -60,12 +60,13 @@ use uuid::Uuid;
 
 const POLICY: &str = r#"{
   "schema_version": 1,
-  "revision": 12,
+  "revision": 13,
   "rules": [
     {"action_id": "memory.read", "max_data_scope": "agent_private"},
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
     {"action_id": "trip.read", "max_data_scope": "agent_private"},
     {"action_id": "trip.write", "max_data_scope": "agent_private"},
+    {"action_id": "session.read", "max_data_scope": "agent_private"},
     {"action_id": "skill.load", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
     {"action_id": "workspace.list", "max_data_scope": "agent_private"},
@@ -389,6 +390,14 @@ async fn seed_active_trip(
     let task = TripTask::new(agent.clone(), trip.trip_id, "Buy JR pass", now).unwrap();
     let task = service.save_task(task, now).await.unwrap();
     (trip, task, booking)
+}
+
+fn session_call(call_id: &str, name: &str, arguments: serde_json::Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: call_id.to_owned(),
+        name: name.to_owned(),
+        arguments,
+    }
 }
 
 fn scope() -> ConversationScope {
@@ -6982,4 +6991,133 @@ async fn host_trip_ui_api_lists_dossier_and_reuses_typed_update_validation() {
         .await,
         Err(HostError::TripTool("trip_not_found"))
     ));
+}
+
+#[tokio::test]
+async fn session_recall_tools_search_read_and_reject_unknown_or_policy_denied_calls() {
+    let directory = TempDirectory::new("session-recall");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let scope = scope();
+    let user_id;
+    {
+        let store = conversation_store(&directory);
+        let execution = match store
+            .admit(
+                &scope,
+                Uuid::now_v7(),
+                TurnInput::UserMessage("Plan Kyoto temples".to_owned()),
+                test_now(),
+            )
+            .await
+            .unwrap()
+        {
+            Admission::Started(execution) => execution,
+            Admission::Existing(_) => panic!("fresh request should start"),
+        };
+        store
+            .commit(
+                &scope,
+                execution.execution_id,
+                execution.revision,
+                agent_core::conversation::TurnUpdate::Complete {
+                    reply: "Kyoto has many temples".to_owned(),
+                    reasoning: Some("PRIVATE_REASONING_DO_NOT_INDEX".to_owned()),
+                },
+                test_now(),
+            )
+            .await
+            .unwrap();
+        let history = store.history(&scope, None, 10).await.unwrap();
+        user_id = history
+            .iter()
+            .find(|message| {
+                message.execution_id == execution.execution_id
+                    && matches!(message.body, agent_core::conversation::MessageBody::User(_))
+            })
+            .unwrap()
+            .message_id;
+    }
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(session_call(
+            "call-session-search",
+            "session_search",
+            json!({"query": "Kyoto", "limit": 5}),
+        ))),
+        Ok(tool_response(session_call(
+            "call-session-get",
+            "session_get",
+            json!({"conversation_id": Uuid::from(scope.conversation_id).to_string(), "message_id": user_id}),
+        ))),
+        Ok(tool_response(session_call(
+            "call-session-missing",
+            "session_get",
+            json!({"conversation_id": Uuid::from(scope.conversation_id).to_string(), "message_id": 999999}),
+        ))),
+        Ok(tool_response(session_call(
+            "call-session-reasoning",
+            "session_search",
+            json!({"query": "PRIVATE_REASONING_DO_NOT_INDEX"}),
+        ))),
+        Ok(text_response("Recalled.")),
+    ]);
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.max_model_rounds = 10;
+    let host = open_host(config, Arc::clone(&provider), &clock);
+    let outcome = run_turn_for(
+        &host,
+        &scope,
+        TurnInput::UserMessage("Recall earlier context.".to_owned()),
+    )
+    .await
+    .unwrap();
+    let search = tool_result_value(&outcome, "call-session-search");
+    let matches = search["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 2);
+    assert!(matches.iter().any(|hit| hit["message_id"] == json!(user_id)
+        && hit["role"] == "user"
+        && hit["snippet"].as_str().unwrap().contains("Kyoto")));
+    let entry = tool_result_value(&outcome, "call-session-get");
+    assert_eq!(entry["entry"]["content"], "Plan Kyoto temples");
+    assert_eq!(entry["entry"]["kind"], "message");
+    assert_eq!(
+        tool_error_code(&outcome, "call-session-missing"),
+        "session_entry_not_found"
+    );
+    let reasoning = tool_result_value(&outcome, "call-session-reasoning");
+    assert!(reasoning["matches"].as_array().unwrap().is_empty());
+    let request = &provider.requests()[0];
+    assert!(request
+        .tools
+        .iter()
+        .any(|tool| tool.name == "session_search"));
+    assert!(request.tools.iter().any(|tool| tool.name == "session_get"));
+    drop(host);
+
+    // 缺少 session.read 规则时在访问存储前拒绝。
+    let denied_directory = TempDirectory::new("session-recall-denied");
+    let denied_provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(session_call(
+            "call-session-denied",
+            "session_search",
+            json!({"query": "Kyoto"}),
+        ))),
+        Ok(text_response("Denied.")),
+    ]);
+    let mut denied_config = host_config(&denied_directory, &agent, Vec::new(), &clock);
+    denied_config.policy_document = Some(POLICY.replace(
+        "    {\"action_id\": \"session.read\", \"max_data_scope\": \"agent_private\"},\n",
+        "",
+    ));
+    let denied_host = open_host(denied_config, denied_provider, &clock);
+    let denied = run_turn(
+        &denied_host,
+        TurnInput::UserMessage("Try recall.".to_owned()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tool_error_code(&denied, "call-session-denied"),
+        "permission_denied"
+    );
 }
