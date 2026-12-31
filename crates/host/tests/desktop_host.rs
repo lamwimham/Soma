@@ -6935,3 +6935,51 @@ async fn user_http_hook_with_policy_rule_authorizes_grant_and_audits_failed_requ
     assert_eq!(outcomes[0].3, "hook_failed");
     assert_eq!(outcomes[0].4.as_deref(), Some(endpoint.as_str()));
 }
+
+#[tokio::test]
+async fn host_trip_ui_api_lists_dossier_and_reuses_typed_update_validation() {
+    let directory = TempDirectory::new("trip-ui-api");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let (trip, task, _booking) = seed_active_trip(&directory, &agent).await;
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        ScriptedProvider::scripted(Vec::new()),
+        &clock,
+    );
+    let trips = host.list_trips(10).await.unwrap();
+    assert_eq!(trips.len(), 1);
+    assert_eq!(trips[0].trip_id, trip.trip_id);
+    let dossier = host.trip_dossier(trip.trip_id, 10).await.unwrap();
+    assert_eq!(dossier.trip, trip);
+    assert_eq!(dossier.tasks.len(), 1);
+    assert_eq!(dossier.bookings.len(), 1);
+    let updated = host
+        .apply_trip_update(json!({
+            "operation": "save_task",
+            "trip_id": trip.trip_id.to_string(),
+            "record_id": task.task_id.to_string(),
+            "status": "done"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(updated["task"]["status"], "done");
+    assert!(matches!(
+        host.apply_trip_update(json!({
+            "operation": "create_trip",
+            "title": "Bad",
+            "timezone": "Mars/Olympus Mons"
+        }))
+        .await,
+        Err(HostError::TripTool("invalid_arguments"))
+    ));
+    assert!(matches!(
+        host.apply_trip_update(json!({
+            "operation": "save_task",
+            "trip_id": Uuid::from_u128(404).to_string(),
+            "title": "Missing"
+        }))
+        .await,
+        Err(HostError::TripTool("trip_not_found"))
+    ));
+}

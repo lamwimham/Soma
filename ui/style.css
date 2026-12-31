@@ -1279,6 +1279,15 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 }
 .field input::placeholder, .memory-form input::placeholder { color: var(--caption); }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.trip-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin-bottom: 8px; }
+.trip-create-form, .trip-section { border: 0.5px solid var(--border-l3); border-radius: var(--radius-md); background: var(--bg-layer-1); padding: 12px; margin: 0 0 12px; }
+.trip-section-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.trip-empty { padding: 10px 2px; color: var(--ink-3); font-size: 12px; line-height: 18px; }
+.trip-item-meta { margin: 4px 0 0; color: var(--ink-2); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.trip-inline-form { margin-top: 8px; padding-top: 8px; border-top: 0.5px solid var(--border-l3); }
+.trip-dossier .memory-item { margin-bottom: 8px; }
+.trip-dossier .memory-item:last-child { margin-bottom: 0; }
+@media (max-width: 720px) { .trip-grid { grid-template-columns: 1fr; } }
 .memory-candidates { margin: 0 0 16px; padding: 12px; border: 0.5px solid rgba(65, 118, 230, 0.25); border-radius: var(--radius-md); background: var(--blue-soft); }
 .memory-candidates-title { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--ink); }
 .memory-candidates-note { margin: 0 0 10px; font-size: 12px; line-height: 18px; color: var(--ink-2); }

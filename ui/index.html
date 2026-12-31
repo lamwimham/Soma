@@ -136,6 +136,7 @@
         <nav class="cc-nav" aria-label="Control Center sections" data-i18n-aria-label="ui.control.sections">
           <input class="cc-filter" id="controlFilter" type="search" placeholder="Filter settings" data-i18n-placeholder="ui.control.filter" aria-label="Filter settings" data-i18n-aria-label="ui.control.filter">
           <button class="cc-nav-btn" type="button" data-control-section="projects" data-i18n="ui.control.nav.projects">Projects</button>
+          <button class="cc-nav-btn" type="button" data-control-section="trips" data-i18n="ui.control.nav.trips">Trips</button>
           <button class="cc-nav-btn" type="button" data-control-section="memory" data-i18n="ui.control.nav.memory">Memory</button>
           <button class="cc-nav-btn" type="button" data-control-section="skills" data-i18n="ui.control.nav.skills">Skills</button>
           <button class="cc-nav-btn" type="button" data-control-section="connections" data-i18n="ui.control.nav.connections">Connections</button>
@@ -155,6 +156,38 @@
               <p class="memory-status" id="projectsStatus" role="status" hidden></p>
               <p class="memory-error" id="projectsError" role="alert" hidden></p>
               <div class="projects-control-list" id="projectsControlList"></div>
+            </div>
+          </section>
+
+          <section class="cc-pane" data-control-pane="trips" hidden>
+            <p class="eyebrow" data-i18n="ui.trips.eyebrow">Travel planning</p>
+            <h2 data-i18n="ui.trips.title">Trips</h2>
+            <p class="cc-sub" data-i18n="ui.trips.subtitle">Open a trip dossier, update itinerary, bookings, and tasks.</p>
+            <div class="drawer-body trips-body">
+              <div class="skills-toolbar">
+                <button class="skill-refresh" id="tripNewBtn" type="button" data-i18n="ui.trips.new">New trip</button>
+              </div>
+              <p class="memory-status" id="tripStatus" role="status" hidden></p>
+              <p class="memory-error" id="tripError" role="alert" hidden></p>
+              <form class="trip-create-form" id="tripCreateForm" autocomplete="off" hidden>
+                <h3 class="trip-section-title" data-i18n="ui.trips.create_title">Create trip</h3>
+                <div class="trip-grid">
+                  <label class="field"><span data-i18n="ui.trips.title_label">Title</span><input id="tripCreateTitle" type="text" maxlength="200" required></label>
+                  <label class="field"><span data-i18n="ui.trips.destination">Destination</span><input id="tripCreateDestination" type="text" maxlength="200"></label>
+                  <label class="field"><span data-i18n="ui.trips.starts_at">Starts</span><input id="tripCreateStarts" type="datetime-local"></label>
+                  <label class="field"><span data-i18n="ui.trips.ends_at">Ends</span><input id="tripCreateEnds" type="datetime-local"></label>
+                  <label class="field"><span data-i18n="ui.trips.timezone">Time zone</span><input id="tripCreateTimezone" type="text" maxlength="64" placeholder="Asia/Tokyo"></label>
+                </div>
+                <div class="memory-actions">
+                  <button class="memory-submit" type="submit" data-i18n="ui.trips.save">Save</button>
+                  <button class="memory-action" id="tripCreateCancel" type="button" data-i18n="action.cancel">Cancel</button>
+                </div>
+              </form>
+              <label class="field">
+                <span data-i18n="ui.trips.select">Trip</span>
+                <select id="tripSelect" aria-label="Trip selector" data-i18n-aria-label="a11y.trip_select"></select>
+              </label>
+              <div class="trip-dossier" id="tripDossier" aria-label="Trip dossier" data-i18n-aria-label="a11y.trip_dossier"></div>
             </div>
           </section>
 

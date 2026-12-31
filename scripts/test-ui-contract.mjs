@@ -572,6 +572,84 @@ for (const key of [
   assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
   assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
 }
+// Trip Dossier UI (#277).
+for (const key of [
+  'ui.control.nav.trips',
+  'ui.trips.eyebrow',
+  'ui.trips.title',
+  'ui.trips.subtitle',
+  'ui.trips.new',
+  'ui.trips.select',
+  'ui.trips.none',
+  'ui.trips.create_title',
+  'ui.trips.save',
+  'ui.trips.saved',
+  'ui.trips.title_label',
+  'ui.trips.destination',
+  'ui.trips.timezone',
+  'ui.trips.starts_at',
+  'ui.trips.ends_at',
+  'ui.trips.status',
+  'ui.trips.status.planning',
+  'ui.trips.status.active',
+  'ui.trips.status.completed',
+  'ui.trips.status.archived',
+  'ui.trips.details',
+  'ui.trips.travelers',
+  'ui.trips.travelers_empty',
+  'ui.trips.traveler_name',
+  'ui.trips.traveler_relationship',
+  'ui.trips.add_traveler',
+  'ui.trips.itinerary',
+  'ui.trips.itinerary_empty',
+  'ui.trips.item_title',
+  'ui.trips.location',
+  'ui.trips.notes',
+  'ui.trips.position',
+  'ui.trips.add_item',
+  'ui.trips.edit',
+  'ui.trips.item_status.planned',
+  'ui.trips.item_status.confirmed',
+  'ui.trips.item_status.cancelled',
+  'ui.trips.bookings',
+  'ui.trips.bookings_empty',
+  'ui.trips.booking_kind',
+  'ui.trips.booking_title',
+  'ui.trips.provider',
+  'ui.trips.confirmation_ref',
+  'ui.trips.currency',
+  'ui.trips.add_booking',
+  'ui.trips.booking_kind.flight',
+  'ui.trips.booking_kind.lodging',
+  'ui.trips.booking_kind.train',
+  'ui.trips.booking_kind.car',
+  'ui.trips.booking_kind.activity',
+  'ui.trips.booking_kind.other',
+  'ui.trips.booking_status.planned',
+  'ui.trips.booking_status.confirmed',
+  'ui.trips.booking_status.cancelled',
+  'ui.trips.tasks',
+  'ui.trips.tasks_empty',
+  'ui.trips.task_title',
+  'ui.trips.due_at',
+  'ui.trips.add_task',
+  'ui.trips.complete',
+  'ui.trips.reopen',
+  'ui.trips.task_status.open',
+  'ui.trips.task_status.done',
+  'ui.trips.task_status.cancelled',
+  'ui.trips.events',
+  'ui.trips.events_empty',
+  'ui.trips.unscheduled',
+  'a11y.trip_select',
+  'a11y.trip_dossier',
+  'error.trip_not_found',
+  'error.trip_record_not_found',
+  'error.trip_archived',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
 assert.ok(commands.includes('pub hook_runs: Vec<HookRunRecord>'), 'TurnView must carry hook_runs');
 assert.ok(commands.includes('hook_runs: outcome.hook_runs'), 'completed turns must expose TurnOutcome.hook_runs');
 assert.ok(commands.includes('AgentLoopError::HookDenied { hook_runs, .. }) => hook_runs.clone()'), 'denied turns must keep collected hook runs');
@@ -579,3 +657,15 @@ assert.ok(app.includes('turn.hook_runs') && app.includes('hookRuns'), 'app.js mu
 assert.ok(app.includes("text('a11y.hook_runs')") && app.includes("formatText('ui.hooks.summary'"), 'app.js must wire hook summary labels through the catalog');
 assert.ok(read('ui/conversation.js').includes('buildHookSummary') && read('ui/conversation.js').includes('turn-hooks-toggle'), 'conversation.js must render a collapsible hook summary');
 assert.ok(css.includes('.turn-hooks-toggle') && css.includes('.hook-outcome-denied') && css.includes('.hook-outcome-failed'), 'hook summary needs collapsed and failure styles');
+for (const command of ['trips_list', 'trip_dossier', 'trip_update']) {
+  assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
+  assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
+  assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
+}
+assert.ok(shell.includes("'trips'"), 'Control Center sections must include trips');
+assert.ok(indexHtml.includes('data-control-section="trips"') && indexHtml.includes('data-control-pane="trips"') && indexHtml.includes('id="tripDossier"') && indexHtml.includes('id="tripSelect"') && indexHtml.includes('id="tripCreateForm"'), 'Control Center must include the Trips Dossier page');
+for (const marker of ['renderTripSelect', 'loadTrips', 'loadTripDossier', 'submitTripUpdate', 'submitTripCreate', 'renderTripDossier', 'renderTripSuggestions', 'renderTripDetails', 'renderTripItinerary', 'renderTripBookings', 'renderTripTasks', 'renderTripEvents', 'memory_confirm', 'memory_dismiss']) {
+  assert.ok(app.includes(marker), `app.js must implement or call trip UI marker ${marker}`);
+}
+assert.ok(css.includes('.trip-section') && css.includes('.trip-grid'), 'Trip Dossier UI needs styles');
+assert.ok(read('docs/trip-dossier.md').includes('Desktop UI') && read('docs/trip-dossier.md').includes('Manual acceptance'), 'trip dossier docs must document UI and manual acceptance flow');
