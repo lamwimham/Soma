@@ -5595,6 +5595,144 @@ async fn merging_projects_moves_sessions_and_archives_source() {
 }
 
 #[tokio::test]
+async fn failed_project_merge_rolls_back_sessions_questions_and_archive() {
+    let directory = TempDirectory::new("project-merge-rollback");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let source_workspace = directory.path().join("source");
+    let target_workspace = directory.path().join("target");
+    for path in [&workspace, &source_workspace, &target_workspace] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "call_merge_fail_q",
+            "Pending?",
+        ))),
+        Ok(text_response("Asked.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let source = create_project(&host, "Source", Some(source_workspace)).await;
+    let target = create_project(&host, "Target", Some(target_workspace)).await;
+    let scope = scope_with(521);
+    host.assign_session(&scope, Some(source.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    run_turn_for(&host, &scope, TurnInput::UserMessage("Plan.".to_owned()))
+        .await
+        .unwrap();
+    let source_before = host.project(source.project_id).await.unwrap();
+    let target_before = host.project(target.project_id).await.unwrap();
+    rusqlite::Connection::open(directory.path().join("conversation.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_merge_archive BEFORE UPDATE OF status ON projects
+             WHEN NEW.status = 'archived'
+             BEGIN SELECT RAISE(ABORT, 'forced archive failure'); END;",
+        )
+        .unwrap();
+    let failure = host
+        .merge_projects(source.project_id, target.project_id)
+        .await;
+    assert!(
+        matches!(
+            failure,
+            Err(HostError::Project(
+                agent_core::project::ProjectStoreError::Unavailable
+            ))
+        ),
+        "{failure:?}"
+    );
+    assert_eq!(
+        host.project(source.project_id).await.unwrap(),
+        source_before
+    );
+    assert_eq!(
+        host.project(target.project_id).await.unwrap(),
+        target_before
+    );
+    assert_eq!(
+        host.session_assignment(&scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .project_id,
+        Some(source.project_id)
+    );
+    assert_eq!(
+        host.questions(&scope, true).await.unwrap()[0].status,
+        QuestionStatus::Pending
+    );
+}
+
+#[tokio::test]
+async fn failed_project_delete_leaves_project_sessions_and_questions_intact() {
+    let directory = TempDirectory::new("project-delete-rollback");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let workspace = directory.path().join("workspace");
+    let project_workspace = directory.path().join("project");
+    for path in [&workspace, &project_workspace] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.workspace_root = Some(workspace);
+    let provider = ScriptedProvider::scripted(vec![
+        Ok(tool_response(ask_question_call(
+            "call_delete_fail_q",
+            "Pending?",
+        ))),
+        Ok(text_response("Asked.")),
+    ]);
+    let host = open_host(config, provider, &clock);
+    let project = create_project(&host, "Project", Some(project_workspace)).await;
+    let scope = scope_with(531);
+    host.assign_session(&scope, Some(project.project_id), SessionRole::Lead)
+        .await
+        .unwrap();
+    run_turn_for(&host, &scope, TurnInput::UserMessage("Plan.".to_owned()))
+        .await
+        .unwrap();
+    let project_before = host.project(project.project_id).await.unwrap();
+    rusqlite::Connection::open(directory.path().join("conversation.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_project_delete BEFORE DELETE ON projects
+             BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;",
+        )
+        .unwrap();
+    let failure = host.delete_project(project.project_id).await;
+    assert!(
+        matches!(
+            failure,
+            Err(HostError::Project(
+                agent_core::project::ProjectStoreError::Unavailable
+            ))
+        ),
+        "{failure:?}"
+    );
+    assert_eq!(
+        host.project(project.project_id).await.unwrap(),
+        project_before
+    );
+    assert_eq!(
+        host.session_assignment(&scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .project_id,
+        Some(project.project_id)
+    );
+    assert_eq!(
+        host.questions(&scope, true).await.unwrap()[0].status,
+        QuestionStatus::Pending
+    );
+}
+
+#[tokio::test]
 async fn ask_question_batch_delivers_one_structured_user_reply() {
     use agent_core::question_batch::{BatchAnswer, BatchAnswers, BatchStatus};
 

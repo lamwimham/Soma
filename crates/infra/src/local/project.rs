@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use uuid::Uuid;
 
-use super::{question_batch, SqliteAgentStore};
+use super::{question, question_batch, SqliteAgentStore};
 
 const PROJECT_COLUMNS: &str =
     "agent_did, project_id, name, aliases, summary, workspace_root, status, created_at, updated_at";
@@ -55,8 +55,13 @@ impl ProjectStore for SqliteAgentStore {
             write(connection, |tx| {
                 update_project_row(tx, &project)?;
                 if project.status == ProjectStatus::Archived {
-                    question_batch::cancel_for_project(tx, &project.agent_did, project.project_id)
-                        .map_err(|_| unavailable())?;
+                    question::cancel_project_questions(
+                        tx,
+                        &project.agent_did,
+                        project.project_id,
+                        project.updated_at,
+                    )
+                    .map_err(|_| unavailable())?;
                 }
                 Ok(project)
             })
@@ -68,10 +73,14 @@ impl ProjectStore for SqliteAgentStore {
         &self,
         agent_did: &AgentDid,
         project_id: ProjectId,
+        now: DateTime<Utc>,
     ) -> Result<(), ProjectStoreError> {
         let agent_did = agent_did.clone();
         self.run(unavailable, move |connection| {
             write(connection, |tx| {
+                get_project(tx, &agent_did, project_id)?;
+                question::cancel_project_questions(tx, &agent_did, project_id, now)
+                    .map_err(|_| unavailable())?;
                 tx.execute(
                     "UPDATE conversations
                      SET project_id = NULL
@@ -88,9 +97,53 @@ impl ProjectStore for SqliteAgentStore {
                 if deleted == 0 {
                     return Err(ProjectStoreError::NotFound);
                 }
-                question_batch::cancel_for_project(tx, &agent_did, project_id)
-                    .map_err(|_| unavailable())?;
                 Ok(())
+            })
+        })
+        .await
+    }
+
+    async fn merge_project(
+        &self,
+        agent_did: &AgentDid,
+        source_id: ProjectId,
+        target_id: ProjectId,
+        now: DateTime<Utc>,
+    ) -> Result<Project, ProjectStoreError> {
+        if source_id == target_id {
+            return Err(ProjectStoreError::InvalidInput);
+        }
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            write(connection, |tx| {
+                let source = get_project(tx, &agent_did, source_id)?;
+                let target = get_project(tx, &agent_did, target_id)?;
+                if target.status == ProjectStatus::Archived {
+                    return Err(ProjectStoreError::Archived);
+                }
+                if default_project(tx, &agent_did)?
+                    .is_some_and(|project| project.project_id == source_id)
+                {
+                    return Err(ProjectStoreError::InvalidInput);
+                }
+                question::cancel_project_questions(tx, &agent_did, source_id, now)
+                    .map_err(|_| unavailable())?;
+                tx.execute(
+                    "UPDATE conversations
+                     SET project_id = ?3
+                     WHERE agent_did = ?1 AND project_id = ?2",
+                    params![
+                        agent_did.as_str(),
+                        Uuid::from(source_id).to_string(),
+                        Uuid::from(target_id).to_string()
+                    ],
+                )
+                .map_err(|_| unavailable())?;
+                let mut archived = source;
+                archived.status = ProjectStatus::Archived;
+                archived.updated_at = now;
+                update_project_row(tx, &archived)?;
+                Ok(target)
             })
         })
         .await

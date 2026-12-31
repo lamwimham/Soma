@@ -1539,8 +1539,7 @@ impl DesktopHost {
             return Err(ProjectStoreError::InvalidInput.into());
         }
         let now = self.now()?;
-        let source = self
-            .store
+        self.store
             .get_project(&self.config.agent_did, source_id)
             .await?;
         let target = self
@@ -1558,29 +1557,9 @@ impl DesktopHost {
         {
             return Err(ProjectStoreError::InvalidInput.into());
         }
-        let sessions = self
-            .store
-            .list_sessions(&self.config.agent_did, SessionFilter::Project(source_id))
-            .await?;
-        for session in sessions {
-            let scope = ConversationScope {
-                agent_did: self.config.agent_did.clone(),
-                conversation_id: session.conversation_id,
-            };
-            self.store
-                .assign_session(&scope, Some(target_id), session.role, now)
-                .await?;
-        }
-        self.store
-            .cancel_questions_for_project(&self.config.agent_did, source_id, now)
-            .await?;
-        let mut archived = source;
-        archived.status = ProjectStatus::Archived;
-        archived.updated_at = now;
-        self.store.update_project(archived).await?;
         Ok(self
             .store
-            .get_project(&self.config.agent_did, target_id)
+            .merge_project(&self.config.agent_did, source_id, target_id, now)
             .await?)
     }
 
@@ -1649,24 +1628,15 @@ impl DesktopHost {
                 Some(root.to_str().ok_or(WorkspaceError::InvalidPath)?.to_owned());
         }
         project.validate()?;
-        let updated = self.store.update_project(project).await?;
-        if updated.status == ProjectStatus::Archived {
-            self.store
-                .cancel_questions_for_project(&self.config.agent_did, project_id, now)
-                .await?;
-        }
-        Ok(updated)
+        Ok(self.store.update_project(project).await?)
     }
 
     /// 删除项目记录并将其 Session 解绑到 Inbox；保留磁盘上的工作区文件。
     pub async fn delete_project(&self, project_id: ProjectId) -> Result<(), HostError> {
         let now = self.now()?;
-        self.store
-            .cancel_questions_for_project(&self.config.agent_did, project_id, now)
-            .await?;
         Ok(self
             .store
-            .delete_project(&self.config.agent_did, project_id)
+            .delete_project(&self.config.agent_did, project_id, now)
             .await?)
     }
 
