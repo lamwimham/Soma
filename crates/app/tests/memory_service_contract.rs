@@ -764,3 +764,251 @@ async fn hybrid_retrieval_falls_back_and_memory_get_records_usage_without_rewrit
         Err(MemoryServiceError::Store(MemoryStoreError::NotFound))
     ));
 }
+
+#[derive(Debug)]
+struct FailingExtractor;
+
+#[async_trait]
+impl agent_app::memory::MemoryExtractor for FailingExtractor {
+    async fn extract(
+        &self,
+        _checkpoint_id: Uuid,
+        _summary: &str,
+        _now: chrono::DateTime<Utc>,
+    ) -> Result<Vec<agent_app::memory::ExtractedCandidate>, agent_app::memory::MemoryExtractionError>
+    {
+        Err(agent_app::memory::MemoryExtractionError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn extracts_bounded_idempotent_candidates_and_proposes_supersession() {
+    let store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(store.as_ref());
+    let owner = did("did:web:owner.example");
+    let now = Utc::now();
+    let checkpoint = Uuid::now_v7();
+    let summary = "## Objective\n- The user prefers window seats.\n- The user is allergic to peanuts.\n- Last trip: buy JR pass early.\n- Weather was sunny.\n- The user likes tea password=hunter2.";
+
+    let report = service
+        .extract_candidates_from_summary(&owner, checkpoint, summary, now, 5, None)
+        .await
+        .unwrap();
+    assert_eq!(report.created, 4);
+    assert_eq!(report.supersessions, 0);
+    let candidates = service.list_candidates(&owner, 10).await.unwrap();
+    assert_eq!(candidates.len(), 4);
+    assert!(candidates
+        .iter()
+        .all(|item| item.status == MemoryStatus::Candidate
+            && item.provenance == MemoryProvenance::AgentInferred
+            && item.source_ref.as_deref() == Some(&format!("compaction:{checkpoint}"))));
+    let preference = candidates
+        .iter()
+        .find(|item| item.content == "prefers window seats")
+        .expect("preference extracted");
+    assert_eq!(preference.kind, MemoryKind::Preference);
+    assert_eq!(preference.confidence, 0.55);
+    let constraint = candidates
+        .iter()
+        .find(|item| item.kind == MemoryKind::Constraint)
+        .unwrap();
+    assert!(constraint.content.contains("allergic to peanuts"));
+    let tea = candidates
+        .iter()
+        .find(|item| item.content.contains("likes tea"))
+        .unwrap();
+    assert!(tea.redacted);
+    assert!(!tea.content.contains("hunter2"));
+    assert!(service.list_active(&owner, 10).await.unwrap().is_empty());
+
+    // 重复运行幂等；不重复生成候选。
+    let repeat = service
+        .extract_candidates_from_summary(&owner, checkpoint, summary, now, 5, None)
+        .await
+        .unwrap();
+    assert_eq!(repeat.created, 0);
+    assert_eq!(repeat.duplicates, 4);
+
+    // 外部抽取器失败时 fail-open 回退到确定性抽取。
+    let fallback = service
+        .extract_candidates_from_summary(
+            &owner,
+            Uuid::now_v7(),
+            "The user prefers trains.",
+            now,
+            5,
+            Some(&FailingExtractor),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fallback.created, 1);
+
+    // 与现有 active 内容高度相似时生成 supersession 候选，不自动覆盖。
+    let other_store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(other_store.as_ref());
+    let existing = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers window seats on flights".to_owned(),
+            MemoryProvenance::UserAuthored,
+            Some("user:1".to_owned()),
+            now,
+        )
+        .await
+        .unwrap();
+    let report = service
+        .extract_candidates_from_summary(
+            &owner,
+            Uuid::now_v7(),
+            "The user prefers aisle seats on flights.",
+            now,
+            3,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.created, 1);
+    assert_eq!(report.supersessions, 1);
+    let candidate = service.list_candidates(&owner, 10).await.unwrap().remove(0);
+    assert_eq!(candidate.supersedes_id, Some(existing.memory_id));
+    assert_eq!(
+        service
+            .inspect(&owner, existing.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Active
+    );
+    service
+        .confirm(&owner, candidate.memory_id, now + TimeDelta::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .inspect(&owner, existing.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Superseded
+    );
+
+    // 候选数量受 max_candidates 限制。
+    let capped_store = Arc::new(FakeStore::default());
+    let capped = MemoryService::new(capped_store.as_ref());
+    let report = capped
+        .extract_candidates_from_summary(
+            &owner,
+            Uuid::now_v7(),
+            "The user prefers tea.\nThe user likes trains.\nLast trip: buy JR pass early.",
+            now,
+            1,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.created, 1);
+    assert_eq!(capped.list_candidates(&owner, 10).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn consolidation_archives_expired_duplicates_and_decays_stale_confidence_idempotently() {
+    let store = Arc::new(FakeStore::default());
+    let service = MemoryService::new(store.as_ref());
+    let owner = did("did:web:owner.example");
+    let now = Utc::now();
+    let mut kept = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers tea".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    kept.pinned = true;
+    kept.confidence = 0.9;
+    store.upsert(kept.clone()).await.unwrap();
+    let duplicate = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Preference,
+            "Prefers tea!".to_owned(),
+            MemoryProvenance::AgentConfirmed,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let mut expired = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Constraint,
+            "Old visa rule".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    expired.valid_to = Some(now - TimeDelta::days(1));
+    store.upsert(expired.clone()).await.unwrap();
+    let mut stale = service
+        .capture(
+            owner.clone(),
+            MemoryKind::Fact,
+            "Stale fact".to_owned(),
+            MemoryProvenance::UserAuthored,
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    stale.updated_at = now - TimeDelta::days(120);
+    stale.confidence = 1.0;
+    store.upsert(stale.clone()).await.unwrap();
+
+    let report = service.consolidate(&owner, now, 100).await.unwrap();
+    assert_eq!(report.archived_expired, 1);
+    assert_eq!(report.archived_duplicates, 1);
+    assert_eq!(report.decayed, 1);
+    assert_eq!(
+        service
+            .inspect(&owner, kept.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Active
+    );
+    assert_eq!(
+        service
+            .inspect(&owner, duplicate.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Archived
+    );
+    assert_eq!(
+        service
+            .inspect(&owner, expired.memory_id)
+            .await
+            .unwrap()
+            .status,
+        MemoryStatus::Archived
+    );
+    assert_eq!(
+        service
+            .inspect(&owner, stale.memory_id)
+            .await
+            .unwrap()
+            .confidence,
+        0.7
+    );
+    let again = service.consolidate(&owner, now, 100).await.unwrap();
+    assert_eq!(again.archived_expired, 0);
+    assert_eq!(again.archived_duplicates, 0);
+    assert_eq!(again.decayed, 0);
+}
