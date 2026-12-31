@@ -679,11 +679,19 @@ assert.ok(app.includes('turn.hook_runs') && app.includes('hookRuns'), 'app.js mu
 assert.ok(app.includes("text('a11y.hook_runs')") && app.includes("formatText('ui.hooks.summary'"), 'app.js must wire hook summary labels through the catalog');
 assert.ok(read('ui/conversation.js').includes('buildHookSummary') && read('ui/conversation.js').includes('turn-hooks-toggle'), 'conversation.js must render a collapsible hook summary');
 assert.ok(css.includes('.turn-hooks-toggle') && css.includes('.hook-outcome-denied') && css.includes('.hook-outcome-failed'), 'hook summary needs collapsed and failure styles');
-for (const command of ['trips_list', 'trip_dossier', 'trip_update']) {
+for (const command of ['trip_contract', 'trips_list', 'trip_dossier', 'trip_update']) {
   assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
   assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
   assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
 }
+assert.ok(
+  app.includes('ensureTripContract') &&
+    app.includes('tripContractList') &&
+    app.includes('tripOperation(') &&
+    !app.includes("['planning', 'active', 'completed', 'archived']") &&
+    !app.includes("['flight', 'lodging', 'train', 'car', 'activity', 'other']"),
+  'Trips UI must consume trip_contract metadata instead of hardcoded status/kind lists',
+);
 assert.ok(shell.includes("'trips'"), 'Control Center sections must include trips');
 assert.ok(indexHtml.includes('data-control-section="trips"') && indexHtml.includes('data-control-pane="trips"') && indexHtml.includes('id="tripDossier"') && indexHtml.includes('id="tripSelect"') && indexHtml.includes('id="tripCreateForm"'), 'Control Center must include the Trips Dossier page');
 for (const marker of ['renderTripSelect', 'loadTrips', 'loadTripDossier', 'submitTripUpdate', 'submitTripCreate', 'renderTripDossier', 'renderTripSuggestions', 'renderTripDetails', 'renderTripItinerary', 'renderTripBookings', 'renderTripTasks', 'renderTripEvents', 'memory_confirm', 'memory_dismiss']) {

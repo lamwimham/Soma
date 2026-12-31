@@ -10,6 +10,7 @@ use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
 use agent_app::memory::{MemoryDraft, MemoryServiceError};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
+use agent_app::trip::{TripOperation, DEFAULT_TRIP_QUERY_LIMIT, MAX_TRIP_QUERY_LIMIT};
 use agent_core::conversation::{
     assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage, ConversationScope,
     ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
@@ -36,7 +37,8 @@ use agent_core::trip::{
     Trip, TripBooking, TripEvent, TripId, TripItineraryItem, TripTask, TripTraveler,
 };
 use agent_host::{
-    ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot,
+    trip_error_ipc, ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError,
+    TerminalSnapshot, TripContract,
 };
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
@@ -2503,11 +2505,18 @@ pub async fn memory_dismiss(
 }
 
 #[tauri::command]
+pub async fn trip_contract() -> TripContract {
+    agent_host::trip_contract()
+}
+
+#[tauri::command]
 pub async fn trips_list(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<Trip>, UiError> {
-    let limit = limit.unwrap_or(50).clamp(1, 100);
+    let limit = limit
+        .unwrap_or(DEFAULT_TRIP_QUERY_LIMIT)
+        .clamp(1, MAX_TRIP_QUERY_LIMIT);
     state
         .host()
         .list_trips(limit)
@@ -2522,7 +2531,9 @@ pub async fn trip_dossier(
     limit: Option<usize>,
 ) -> Result<TripDossierView, UiError> {
     let trip_id = parse_trip_id(&state, &trip_id)?;
-    let limit = limit.unwrap_or(50).clamp(1, 100);
+    let limit = limit
+        .unwrap_or(DEFAULT_TRIP_QUERY_LIMIT)
+        .clamp(1, MAX_TRIP_QUERY_LIMIT);
     let dossier = state
         .host()
         .trip_dossier(trip_id, limit)
@@ -2541,15 +2552,13 @@ pub async fn trip_dossier(
 #[tauri::command]
 pub async fn trip_update(
     state: State<'_, AppState>,
-    input: serde_json::Value,
+    input: TripOperation,
 ) -> Result<serde_json::Value, UiError> {
-    if !input.is_object() {
-        return Err(invalid_input(&state));
-    }
     state
         .host()
-        .apply_trip_update(input)
+        .apply_trip_operation(input)
         .await
+        .map(agent_app::trip::TripOperationResult::into_value)
         .map_err(|error| ui_error(&state, &error))
 }
 
@@ -3526,13 +3535,7 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
         HostError::Memory(MemoryServiceError::Item(_) | MemoryServiceError::Query(_)) => {
             ("invalid_input", "error.invalid_input")
         }
-        HostError::TripTool(code) => match *code {
-            "invalid_arguments" => ("invalid_input", "error.invalid_input"),
-            "trip_not_found" => ("trip_not_found", "error.trip_not_found"),
-            "trip_record_not_found" => ("trip_record_not_found", "error.trip_record_not_found"),
-            "trip_archived" => ("trip_archived", "error.trip_archived"),
-            _ => ("generic", "error.generic"),
-        },
+        HostError::Trip(error) => trip_error_ipc(error),
         _ => ("generic", "error.generic"),
     };
     UiError {

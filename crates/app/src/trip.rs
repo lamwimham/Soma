@@ -9,6 +9,7 @@ use agent_core::trip::{
     MAX_TRIP_LIST_LIMIT,
 };
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -29,67 +30,118 @@ pub enum TripServiceError {
 }
 
 /// 模型工具与桌面 IPC 共用的 typed 行程写操作。
-#[derive(Debug, Clone)]
+pub const DEFAULT_TRIP_QUERY_LIMIT: usize = 20;
+pub const MAX_TRIP_QUERY_LIMIT: usize = 50;
+pub const TRIP_UPDATE_OPERATIONS: [&str; 7] = [
+    "create_trip",
+    "update_trip",
+    "save_traveler",
+    "save_itinerary_item",
+    "save_booking",
+    "save_task",
+    "append_event",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
 pub enum TripOperation {
     CreateTrip {
         title: String,
+        #[serde(default)]
         destination: Option<String>,
+        #[serde(default)]
         starts_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         ends_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         timezone: Option<String>,
     },
     UpdateTrip {
         trip_id: TripId,
+        #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
         destination: Option<String>,
+        #[serde(default)]
         starts_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         ends_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         timezone: Option<String>,
+        #[serde(default)]
         status: Option<TripStatus>,
     },
     SaveTraveler {
         trip_id: TripId,
+        #[serde(default, alias = "record_id")]
         traveler_id: Option<TripTravelerId>,
+        #[serde(default)]
         name: Option<String>,
+        #[serde(default)]
         relationship: Option<String>,
+        #[serde(default)]
         notes: Option<String>,
     },
     SaveItineraryItem {
         trip_id: TripId,
+        #[serde(default, alias = "record_id")]
         item_id: Option<TripItineraryItemId>,
+        #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
         starts_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         ends_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         location: Option<String>,
+        #[serde(default)]
         notes: Option<String>,
+        #[serde(default)]
         status: Option<TripItineraryItemStatus>,
+        #[serde(default)]
         position: Option<u32>,
     },
     SaveBooking {
         trip_id: TripId,
+        #[serde(default, alias = "record_id")]
         booking_id: Option<TripBookingId>,
+        #[serde(default)]
         kind: Option<TripBookingKind>,
+        #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
         provider: Option<String>,
+        #[serde(default)]
         confirmation_ref: Option<String>,
+        #[serde(default)]
         currency: Option<String>,
+        #[serde(default)]
         starts_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         ends_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         notes: Option<String>,
+        #[serde(default)]
         status: Option<TripBookingStatus>,
     },
     SaveTask {
         trip_id: TripId,
+        #[serde(default, alias = "record_id")]
         task_id: Option<TripTaskId>,
+        #[serde(default)]
         title: Option<String>,
+        #[serde(default)]
         due_at: Option<DateTime<Utc>>,
+        #[serde(default)]
         notes: Option<String>,
+        #[serde(default)]
         status: Option<TripTaskStatus>,
     },
     AppendEvent {
         trip_id: TripId,
         kind: TripEventKind,
         summary: String,
+        #[serde(default, alias = "record_id")]
         record_id: Option<Uuid>,
     },
 }
@@ -102,6 +154,19 @@ pub enum TripOperationResult {
     Booking(TripBooking),
     Task(TripTask),
     Event(TripEvent),
+}
+
+impl TripOperationResult {
+    pub fn into_value(self) -> serde_json::Value {
+        match self {
+            Self::Trip(trip) => serde_json::json!({ "trip": trip }),
+            Self::Traveler(traveler) => serde_json::json!({ "traveler": traveler }),
+            Self::ItineraryItem(item) => serde_json::json!({ "itinerary_item": item }),
+            Self::Booking(booking) => serde_json::json!({ "booking": booking }),
+            Self::Task(task) => serde_json::json!({ "task": task }),
+            Self::Event(event) => serde_json::json!({ "event": event }),
+        }
+    }
 }
 
 /// 行程用例：协调 TripStore 与 MemoryStore，保证归档后只读、删除时清理 trip 作用域记忆。
@@ -688,5 +753,72 @@ impl<'a> TripService<'a> {
             return Err(TripServiceError::TripArchived);
         }
         Ok(trip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_trip_operation_matches_ui_json_contract() {
+        let trip_id = TripId::from(Uuid::now_v7());
+        let task_id = TripTaskId::from(Uuid::now_v7());
+        let save_task: TripOperation = serde_json::from_value(serde_json::json!({
+            "operation": "save_task",
+            "trip_id": trip_id.to_string(),
+            "record_id": task_id.to_string(),
+            "status": "done"
+        }))
+        .unwrap();
+        match save_task {
+            TripOperation::SaveTask {
+                trip_id: parsed_trip_id,
+                task_id: Some(parsed_task_id),
+                status: Some(TripTaskStatus::Done),
+                title: None,
+                due_at: None,
+                notes: None,
+            } => {
+                assert_eq!(parsed_trip_id, trip_id);
+                assert_eq!(parsed_task_id, task_id);
+            }
+            other => panic!("unexpected operation: {other:?}"),
+        }
+        let update: TripOperation = serde_json::from_value(serde_json::json!({
+            "operation": "update_trip",
+            "trip_id": trip_id.to_string(),
+            "title": "Osaka"
+        }))
+        .unwrap();
+        match update {
+            TripOperation::UpdateTrip {
+                trip_id: parsed_trip_id,
+                title: Some(title),
+                destination: None,
+                starts_at: None,
+                ends_at: None,
+                timezone: None,
+                status: None,
+            } => {
+                assert_eq!(parsed_trip_id, trip_id);
+                assert_eq!(title, "Osaka");
+            }
+            other => panic!("unexpected operation: {other:?}"),
+        }
+        assert!(serde_json::from_value::<TripOperation>(
+            serde_json::json!({"operation": "unknown"})
+        )
+        .is_err());
+        let create = TripOperation::CreateTrip {
+            title: "Kyoto".to_owned(),
+            destination: None,
+            starts_at: None,
+            ends_at: None,
+            timezone: None,
+        };
+        let encoded = serde_json::to_value(&create).unwrap();
+        assert_eq!(encoded["operation"], "create_trip");
+        assert_eq!(encoded["title"], "Kyoto");
     }
 }

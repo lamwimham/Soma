@@ -4,7 +4,10 @@
 //! 货币使用 ISO 4217 风格三字母代码。策略、审批与审计由宿主统一授权路径处理。
 
 use agent_app::agent::AgentLoopConfig;
-use agent_app::trip::{TripOperation, TripOperationResult, TripService, TripServiceError};
+use agent_app::trip::{
+    TripOperation, TripOperationResult, TripService, TripServiceError, DEFAULT_TRIP_QUERY_LIMIT,
+    MAX_TRIP_QUERY_LIMIT, TRIP_UPDATE_OPERATIONS,
+};
 use agent_app::{
     local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
     TOOL_FAILED, TRIP_ARCHIVED, TRIP_NOT_FOUND, TRIP_RECORD_NOT_FOUND,
@@ -17,13 +20,14 @@ use agent_core::trip::{
     validate_trip_booking_reference, validate_trip_currency, validate_trip_input_text,
     validate_trip_time_range, validate_trip_timezone, Trip, TripBooking, TripBookingId,
     TripBookingKind, TripBookingStatus, TripEvent, TripEventKind, TripId, TripItineraryItem,
-    TripItineraryItemId, TripItineraryItemStatus, TripStoreError, TripTask, TripTaskId,
+    TripItineraryItemId, TripItineraryItemStatus, TripStatus, TripStoreError, TripTask, TripTaskId,
     TripTaskStatus, TripTraveler, TripTravelerId, MAX_TRIP_EVENT_SUMMARY_BYTES,
-    MAX_TRIP_NOTES_BYTES, MAX_TRIP_SHORT_BYTES, MAX_TRIP_TITLE_BYTES,
+    MAX_TRIP_NOTES_BYTES, MAX_TRIP_POSITION, MAX_TRIP_SHORT_BYTES, MAX_TRIP_TITLE_BYTES,
 };
 use agent_infra::local::SqliteAgentStore;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -35,9 +39,52 @@ pub(crate) const TRIP_WRITE_ACTION: &str = "trip.write";
 pub(crate) const TRIP_LIST_RESOURCE: &str = "trip/list";
 pub(crate) const TRIP_DOSSIER_RESOURCE: &str = "trip/dossier";
 
-const DEFAULT_LIST_LIMIT: usize = 20;
-const MAX_TOOL_LIST_LIMIT: usize = 50;
-const MAX_POSITION: u32 = 100_000;
+const MAX_POSITION: u32 = MAX_TRIP_POSITION;
+
+/// 模型工具、桌面 IPC 与 UI 共享的行程契约元数据。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TripContract {
+    pub default_limit: usize,
+    pub max_limit: usize,
+    pub max_position: u32,
+    pub operations: Vec<&'static str>,
+    pub trip_statuses: Vec<&'static str>,
+    pub itinerary_statuses: Vec<&'static str>,
+    pub booking_kinds: Vec<&'static str>,
+    pub booking_statuses: Vec<&'static str>,
+    pub task_statuses: Vec<&'static str>,
+    pub event_kinds: Vec<&'static str>,
+}
+
+pub fn trip_contract() -> TripContract {
+    TripContract {
+        default_limit: DEFAULT_TRIP_QUERY_LIMIT,
+        max_limit: MAX_TRIP_QUERY_LIMIT,
+        max_position: MAX_POSITION,
+        operations: TRIP_UPDATE_OPERATIONS.to_vec(),
+        trip_statuses: TripStatus::ALL.iter().map(|value| value.as_str()).collect(),
+        itinerary_statuses: TripItineraryItemStatus::ALL
+            .iter()
+            .map(|value| value.as_str())
+            .collect(),
+        booking_kinds: TripBookingKind::ALL
+            .iter()
+            .map(|value| value.as_str())
+            .collect(),
+        booking_statuses: TripBookingStatus::ALL
+            .iter()
+            .map(|value| value.as_str())
+            .collect(),
+        task_statuses: TripTaskStatus::ALL
+            .iter()
+            .map(|value| value.as_str())
+            .collect(),
+        event_kinds: TripEventKind::ALL
+            .iter()
+            .map(|value| value.as_str())
+            .collect(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TripTool {
@@ -64,7 +111,7 @@ pub(crate) fn trip_list_definition() -> ModelToolDefinition {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_TOOL_LIST_LIMIT},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_TRIP_QUERY_LIMIT},
             },
         }),
     }
@@ -80,13 +127,35 @@ pub(crate) fn trip_get_definition() -> ModelToolDefinition {
             "required": ["trip_id"],
             "properties": {
                 "trip_id": {"type": "string", "minLength": 1, "maxLength": 64},
-                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_TOOL_LIST_LIMIT},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_TRIP_QUERY_LIMIT},
             },
         }),
     }
 }
 
 pub(crate) fn trip_update_definition() -> ModelToolDefinition {
+    let contract = trip_contract();
+    let mut statuses = Vec::new();
+    for values in [
+        &contract.trip_statuses,
+        &contract.itinerary_statuses,
+        &contract.booking_statuses,
+        &contract.task_statuses,
+    ] {
+        for value in values {
+            if !statuses.contains(value) {
+                statuses.push(*value);
+            }
+        }
+    }
+    let mut kinds = Vec::new();
+    for values in [&contract.booking_kinds, &contract.event_kinds] {
+        for value in values {
+            if !kinds.contains(value) {
+                kinds.push(*value);
+            }
+        }
+    }
     ModelToolDefinition {
         name: TRIP_UPDATE_TOOL.to_owned(),
         description: "Create or update trip dossier records using explicit typed operations. Dates are RFC3339 UTC timestamps (for example 2026-07-01T09:00:00Z); timezone is an IANA-style identifier (for example Asia/Tokyo); currency is a three-letter uppercase code (for example JPY). On updates omit fields to preserve them; include record_id to update an existing child record. Never store credentials or secrets in notes or confirmation fields.".to_owned(),
@@ -97,15 +166,7 @@ pub(crate) fn trip_update_definition() -> ModelToolDefinition {
             "properties": {
                 "operation": {
                     "type": "string",
-                    "enum": [
-                        "create_trip",
-                        "update_trip",
-                        "save_traveler",
-                        "save_itinerary_item",
-                        "save_booking",
-                        "save_task",
-                        "append_event",
-                    ],
+                    "enum": TRIP_UPDATE_OPERATIONS,
                 },
                 "trip_id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "record_id": {"type": "string", "minLength": 1, "maxLength": 64},
@@ -116,29 +177,15 @@ pub(crate) fn trip_update_definition() -> ModelToolDefinition {
                 "starts_at": {"type": "string", "minLength": 1, "maxLength": 64},
                 "ends_at": {"type": "string", "minLength": 1, "maxLength": 64},
                 "due_at": {"type": "string", "minLength": 1, "maxLength": 64},
-                "status": {
-                    "type": "string",
-                    "enum": [
-                        "planning", "active", "completed", "archived",
-                        "planned", "confirmed", "cancelled",
-                        "open", "done",
-                    ],
-                },
-                "kind": {
-                    "type": "string",
-                    "enum": [
-                        "flight", "lodging", "train", "car", "activity", "other",
-                        "trip_created", "trip_updated", "traveler_updated",
-                        "itinerary_updated", "booking_updated", "task_updated", "note",
-                    ],
-                },
+                "status": {"type": "string", "enum": statuses},
+                "kind": {"type": "string", "enum": kinds},
                 "location": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_TITLE_BYTES},
                 "provider": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_TITLE_BYTES},
                 "confirmation_ref": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_SHORT_BYTES},
                 "currency": {"type": "string", "minLength": 3, "maxLength": 3},
                 "relationship": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_SHORT_BYTES},
                 "notes": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_NOTES_BYTES},
-                "position": {"type": "integer", "minimum": 0, "maximum": MAX_POSITION},
+                "position": {"type": "integer", "minimum": 0, "maximum": contract.max_position},
                 "summary": {"type": "string", "minLength": 1, "maxLength": MAX_TRIP_EVENT_SUMMARY_BYTES},
             },
         }),
@@ -270,52 +317,17 @@ pub(crate) async fn load_dossier(
     })
 }
 
-/// 宿主 UI 与模型工具共用的写路径：解析参数并执行同一套校验/用例。
-pub(crate) async fn run_update(
-    store: &SqliteAgentStore,
-    agent_did: &AgentDid,
-    now: DateTime<Utc>,
-    arguments: &Value,
-) -> ToolOutcome {
-    let operation = match parse_update_operation(arguments) {
-        Ok(operation) => operation,
-        Err(code) => return tool_error(code),
-    };
-    let service = TripService::new(store, store);
-    match execute_update(&service, agent_did, now, operation).await {
-        Ok(value) => ToolOutcome::Result { value },
-        Err(outcome) => outcome,
-    }
-}
-
-pub(crate) fn stable_error_code(code: &str) -> &'static str {
-    match code {
-        INVALID_ARGUMENTS => INVALID_ARGUMENTS,
-        TRIP_NOT_FOUND => TRIP_NOT_FOUND,
-        TRIP_RECORD_NOT_FOUND => TRIP_RECORD_NOT_FOUND,
-        TRIP_ARCHIVED => TRIP_ARCHIVED,
-        _ => TOOL_FAILED,
-    }
-}
-
 async fn execute_update(
     service: &TripService<'_>,
     agent_did: &AgentDid,
     now: DateTime<Utc>,
     operation: TripOperation,
 ) -> Result<Value, ToolOutcome> {
-    let result = service
+    service
         .apply_operation(agent_did.clone(), now, operation)
         .await
-        .map_err(trip_service_error)?;
-    Ok(match result {
-        TripOperationResult::Trip(trip) => json!({ "trip": trip }),
-        TripOperationResult::Traveler(traveler) => json!({ "traveler": traveler }),
-        TripOperationResult::ItineraryItem(item) => json!({ "itinerary_item": item }),
-        TripOperationResult::Booking(booking) => json!({ "booking": booking }),
-        TripOperationResult::Task(task) => json!({ "task": task }),
-        TripOperationResult::Event(event) => json!({ "event": event }),
-    })
+        .map(TripOperationResult::into_value)
+        .map_err(trip_service_error)
 }
 
 fn parse_list_arguments(arguments: &Value) -> Result<usize, &'static str> {
@@ -334,11 +346,11 @@ fn parse_get_arguments(arguments: &Value) -> Result<(TripId, usize), &'static st
 
 fn parse_limit(object: &Map<String, Value>) -> Result<usize, &'static str> {
     match object.get("limit") {
-        None => Ok(DEFAULT_LIST_LIMIT),
+        None => Ok(DEFAULT_TRIP_QUERY_LIMIT),
         Some(value) => {
             let limit = value.as_u64().ok_or(INVALID_ARGUMENTS)?;
             let limit = usize::try_from(limit).map_err(|_| INVALID_ARGUMENTS)?;
-            if (1..=MAX_TOOL_LIST_LIMIT).contains(&limit) {
+            if (1..=MAX_TRIP_QUERY_LIMIT).contains(&limit) {
                 Ok(limit)
             } else {
                 Err(INVALID_ARGUMENTS)
@@ -812,20 +824,50 @@ fn parse_event_kind(value: &str) -> Option<TripEventKind> {
     }
 }
 
-pub(crate) fn trip_service_error_code(error: TripServiceError) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TripErrorKind {
+    InvalidInput,
+    NotFound,
+    RecordNotFound,
+    Archived,
+    Internal,
+}
+
+pub fn trip_error_kind(error: &TripServiceError) -> TripErrorKind {
     match error {
-        TripServiceError::Validation(_) => INVALID_ARGUMENTS,
-        TripServiceError::Store(TripStoreError::NotFound) => TRIP_NOT_FOUND,
-        TripServiceError::Store(TripStoreError::InvalidLimit) => INVALID_ARGUMENTS,
-        TripServiceError::Store(_) => TOOL_FAILED,
-        TripServiceError::Memory(_) => TOOL_FAILED,
-        TripServiceError::TripArchived => TRIP_ARCHIVED,
-        TripServiceError::RecordNotFound => TRIP_RECORD_NOT_FOUND,
+        TripServiceError::Validation(_) | TripServiceError::Store(TripStoreError::InvalidLimit) => {
+            TripErrorKind::InvalidInput
+        }
+        TripServiceError::Store(TripStoreError::NotFound) => TripErrorKind::NotFound,
+        TripServiceError::RecordNotFound => TripErrorKind::RecordNotFound,
+        TripServiceError::TripArchived => TripErrorKind::Archived,
+        TripServiceError::Store(_) | TripServiceError::Memory(_) => TripErrorKind::Internal,
+    }
+}
+
+pub(crate) fn trip_service_error_code(error: &TripServiceError) -> &'static str {
+    match trip_error_kind(error) {
+        TripErrorKind::InvalidInput => INVALID_ARGUMENTS,
+        TripErrorKind::NotFound => TRIP_NOT_FOUND,
+        TripErrorKind::RecordNotFound => TRIP_RECORD_NOT_FOUND,
+        TripErrorKind::Archived => TRIP_ARCHIVED,
+        TripErrorKind::Internal => TOOL_FAILED,
+    }
+}
+
+/// 将 typed trip 错误统一映射为 IPC 稳定错误码与 catalog key。
+pub fn trip_error_ipc(error: &TripServiceError) -> (&'static str, &'static str) {
+    match trip_error_kind(error) {
+        TripErrorKind::InvalidInput => ("invalid_input", "error.invalid_input"),
+        TripErrorKind::NotFound => ("trip_not_found", "error.trip_not_found"),
+        TripErrorKind::RecordNotFound => ("trip_record_not_found", "error.trip_record_not_found"),
+        TripErrorKind::Archived => ("trip_archived", "error.trip_archived"),
+        TripErrorKind::Internal => ("generic", "error.generic"),
     }
 }
 
 fn trip_service_error(error: TripServiceError) -> ToolOutcome {
-    tool_error(trip_service_error_code(error))
+    tool_error(trip_service_error_code(&error))
 }
 
 fn tool_error(code: &str) -> ToolOutcome {
@@ -871,7 +913,7 @@ mod tests {
         assert_eq!(list.name, TRIP_LIST_TOOL);
         assert_eq!(
             list.input_schema["properties"]["limit"]["maximum"],
-            json!(MAX_TOOL_LIST_LIMIT)
+            json!(MAX_TRIP_QUERY_LIMIT)
         );
         let get = trip_get_definition();
         assert_eq!(get.input_schema["required"], json!(["trip_id"]));
@@ -887,12 +929,15 @@ mod tests {
 
     #[test]
     fn validates_trip_list_and_get_arguments() {
-        assert_eq!(parse_list_arguments(&json!({})), Ok(DEFAULT_LIST_LIMIT));
+        assert_eq!(
+            parse_list_arguments(&json!({})),
+            Ok(DEFAULT_TRIP_QUERY_LIMIT)
+        );
         assert_eq!(parse_list_arguments(&json!({"limit": 5})), Ok(5));
         for invalid in [
             json!([]),
             json!({"limit": 0}),
-            json!({"limit": MAX_TOOL_LIST_LIMIT + 1}),
+            json!({"limit": MAX_TRIP_QUERY_LIMIT + 1}),
             json!({"limit": "5"}),
             json!({"extra": true}),
         ] {
@@ -964,5 +1009,31 @@ mod tests {
                 "{value}"
             );
         }
+    }
+    #[test]
+    fn trip_contract_matches_typed_schema_and_core_enums() {
+        let contract = trip_contract();
+        assert_eq!(contract.default_limit, 20);
+        assert_eq!(contract.max_limit, 50);
+        assert_eq!(contract.operations, TRIP_UPDATE_OPERATIONS.to_vec());
+        assert_eq!(contract.trip_statuses.len(), TripStatus::ALL.len());
+        assert_eq!(contract.booking_kinds.len(), TripBookingKind::ALL.len());
+        let update = trip_update_definition();
+        assert_eq!(
+            update.input_schema["properties"]["operation"]["enum"],
+            json!(contract.operations)
+        );
+        assert_eq!(
+            trip_list_definition().input_schema["properties"]["limit"]["maximum"],
+            json!(50)
+        );
+        assert_eq!(
+            trip_get_definition().input_schema["properties"]["limit"]["maximum"],
+            json!(50)
+        );
+        assert_eq!(
+            update.input_schema["properties"]["position"]["maximum"],
+            json!(contract.max_position)
+        );
     }
 }

@@ -7,7 +7,7 @@ use agent_app::agent::{AgentLoopError, Cancellation, TurnOutcome};
 use agent_app::memory::MemoryDraft;
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
-use agent_app::trip::TripService;
+use agent_app::trip::{TripOperation, TripOperationResult, TripService, TripServiceError};
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ExecutionState, ExecutionStop, ToolOutcome,
     TurnInput,
@@ -7626,32 +7626,42 @@ async fn host_trip_ui_api_lists_dossier_and_reuses_typed_update_validation() {
     assert_eq!(dossier.tasks.len(), 1);
     assert_eq!(dossier.bookings.len(), 1);
     let updated = host
-        .apply_trip_update(json!({
-            "operation": "save_task",
-            "trip_id": trip.trip_id.to_string(),
-            "record_id": task.task_id.to_string(),
-            "status": "done"
-        }))
+        .apply_trip_operation(TripOperation::SaveTask {
+            trip_id: trip.trip_id,
+            task_id: Some(task.task_id),
+            title: None,
+            due_at: None,
+            notes: None,
+            status: Some(agent_core::trip::TripTaskStatus::Done),
+        })
         .await
-        .unwrap();
+        .unwrap()
+        .into_value();
     assert_eq!(updated["task"]["status"], "done");
     assert!(matches!(
-        host.apply_trip_update(json!({
-            "operation": "create_trip",
-            "title": "Bad",
-            "timezone": "Mars/Olympus Mons"
-        }))
+        host.apply_trip_operation(TripOperation::CreateTrip {
+            title: "Bad".to_owned(),
+            destination: None,
+            starts_at: None,
+            ends_at: None,
+            timezone: Some("Mars/Olympus Mons".to_owned()),
+        })
         .await,
-        Err(HostError::TripTool("invalid_arguments"))
+        Err(HostError::Trip(TripServiceError::Validation(_)))
     ));
     assert!(matches!(
-        host.apply_trip_update(json!({
-            "operation": "save_task",
-            "trip_id": Uuid::from_u128(404).to_string(),
-            "title": "Missing"
-        }))
+        host.apply_trip_operation(TripOperation::SaveTask {
+            trip_id: agent_core::trip::TripId::from(Uuid::from_u128(404)),
+            task_id: None,
+            title: Some("Missing".to_owned()),
+            due_at: None,
+            notes: None,
+            status: None,
+        })
         .await,
-        Err(HostError::TripTool("trip_not_found"))
+        Err(HostError::Trip(TripServiceError::Store(
+            agent_core::trip::TripStoreError::NotFound
+        )))
     ));
 }
 
@@ -8677,10 +8687,19 @@ async fn memory_scope_options_and_structured_capture_cover_projects_and_trips() 
         &clock,
     );
     let created_trip = host
-        .apply_trip_update(json!({"operation": "create_trip", "title": "Osaka"}))
+        .apply_trip_operation(TripOperation::CreateTrip {
+            title: "Osaka".to_owned(),
+            destination: None,
+            starts_at: None,
+            ends_at: None,
+            timezone: None,
+        })
         .await
         .unwrap();
-    let trip_id = created_trip["trip"]["trip_id"].as_str().unwrap().to_owned();
+    let TripOperationResult::Trip(created_trip) = created_trip else {
+        panic!("expected trip result");
+    };
+    let trip_id = created_trip.trip_id.to_string();
     let options = host.memory_scope_options().await.unwrap();
     assert_eq!(options[0].scope_kind, None);
     assert_eq!(options[1].scope_kind, Some(MemoryScopeKind::Global));
