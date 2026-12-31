@@ -3,6 +3,8 @@
 //! 工具定义随每次请求发送，不是持久注册表。参数使用手工校验以保持与 JSON schema
 //! 完全一致的行为，并避免把未知字段悄悄传给处理器。
 
+use std::any::Any;
+use std::fmt;
 use std::sync::Arc;
 
 use agent_core::conversation::{ConversationScope, ToolOutcome};
@@ -117,7 +119,59 @@ pub struct MemoryScopeTarget {
     pub id: Option<String>,
 }
 
-/// 工具可执行的输入；外部执行器沿用同一枚举，后续网关按变体准备动作。
+#[derive(Clone)]
+struct LocalPayload(Arc<dyn Any + Send + Sync>);
+
+impl fmt::Debug for LocalPayload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LocalPayload")
+    }
+}
+
+impl PartialEq for LocalPayload {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LocalPayload {}
+
+/// 宿主本地工具的 typed 调用载荷：`prepare` 解析一次，`execute` 直接取回强类型参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalInvocation {
+    name: &'static str,
+    payload: LocalPayload,
+}
+
+impl LocalInvocation {
+    pub fn new<T: Any + Send + Sync>(name: &'static str, payload: T) -> Self {
+        Self {
+            name,
+            payload: LocalPayload(Arc::new(payload)),
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn payload<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.payload.0.downcast_ref::<T>()
+    }
+}
+
+/// 从本地 invocation 取回指定工具、指定类型的载荷；名称或类型不匹配时返回 None。
+pub fn local_payload<'a, T: Any + Send + Sync>(
+    invocation: &'a Invocation,
+    name: &str,
+) -> Option<&'a T> {
+    match invocation {
+        Invocation::Local(local) if local.name() == name => local.payload::<T>(),
+        _ => None,
+    }
+}
+
+/// 工具可执行的输入；内置/本地工具在 `prepare` 阶段完成强类型解析，外部执行器沿用 JSON。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     MemorySearch {
@@ -145,6 +199,8 @@ pub enum Invocation {
         id: SkillId,
         scope: Option<SkillScope>,
     },
+    /// 宿主本地工具：载荷在 `prepare` 阶段已解析并校验，执行时无需再次解析 JSON。
+    Local(LocalInvocation),
     /// 外部执行器校验后的调用；参数保持 JSON，由执行器按自己的 schema 解释。
     External {
         name: String,
@@ -846,7 +902,7 @@ pub(crate) async fn execute(
                 Err(_) => error(TOOL_FAILED),
             }
         }
-        Invocation::External { .. } => error(TOOL_FAILED),
+        Invocation::Local(_) | Invocation::External { .. } => error(TOOL_FAILED),
         Invocation::LoadSkill { .. } => {
             let Some(skill) = skill else {
                 return error(TOOL_FAILED);
@@ -1001,6 +1057,40 @@ mod tests {
 
     fn config() -> AgentLoopConfig {
         AgentLoopConfig::default()
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct PreparedLocal {
+        value: String,
+    }
+
+    #[test]
+    fn local_invocation_keeps_parsed_payload_and_rejects_wrong_name_or_type() {
+        let invocation = Invocation::Local(LocalInvocation::new(
+            "local_echo",
+            PreparedLocal {
+                value: "validated".to_owned(),
+            },
+        ));
+        let payload = local_payload::<PreparedLocal>(&invocation, "local_echo").unwrap();
+        assert_eq!(payload.value, "validated");
+        assert!(local_payload::<PreparedLocal>(&invocation, "other_tool").is_none());
+        assert!(local_payload::<String>(&invocation, "local_echo").is_none());
+        assert!(matches!(
+            Invocation::External {
+                name: "local_echo".to_owned(),
+                arguments: json!({"value": "unvalidated"}),
+            },
+            Invocation::External { .. }
+        ));
+        assert!(local_payload::<PreparedLocal>(
+            &Invocation::External {
+                name: "local_echo".to_owned(),
+                arguments: json!({"value": "unvalidated"}),
+            },
+            "local_echo"
+        )
+        .is_none());
     }
 
     #[test]

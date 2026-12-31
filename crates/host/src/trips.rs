@@ -6,8 +6,8 @@
 use agent_app::agent::AgentLoopConfig;
 use agent_app::trip::{TripService, TripServiceError};
 use agent_app::{
-    Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, TOOL_FAILED, TRIP_ARCHIVED,
-    TRIP_NOT_FOUND, TRIP_RECORD_NOT_FOUND,
+    local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
+    TOOL_FAILED, TRIP_ARCHIVED, TRIP_NOT_FOUND, TRIP_RECORD_NOT_FOUND,
 };
 use agent_core::conversation::ToolOutcome;
 use agent_core::identity::AgentDid;
@@ -145,6 +145,12 @@ pub(crate) fn trip_update_definition() -> ModelToolDefinition {
     }
 }
 
+enum TripInvocation {
+    List { limit: usize },
+    Get { trip_id: TripId, limit: usize },
+    Update(TripOperation),
+}
+
 pub(crate) struct TripExecutor {
     store: SqliteAgentStore,
     tool: TripTool,
@@ -160,25 +166,20 @@ impl TripExecutor {
         context: &ToolContext<'_>,
         invocation: &Invocation,
     ) -> Result<Value, ToolOutcome> {
-        let Invocation::External { name, arguments } = invocation else {
+        let Some(invocation) = local_payload::<TripInvocation>(invocation, self.tool.name()) else {
             return Err(tool_error(TOOL_FAILED));
         };
-        if name != self.tool.name() {
-            return Err(tool_error(TOOL_FAILED));
-        }
         let service = TripService::new(&self.store, &self.store);
-        match self.tool {
-            TripTool::List => {
-                let limit = parse_list_arguments(arguments).map_err(tool_error)?;
+        match invocation {
+            TripInvocation::List { limit } => {
                 let trips = service
-                    .list_trips(context.agent_did, limit)
+                    .list_trips(context.agent_did, *limit)
                     .await
                     .map_err(trip_service_error)?;
                 Ok(json!({ "trips": trips }))
             }
-            TripTool::Get => {
-                let (trip_id, limit) = parse_get_arguments(arguments).map_err(tool_error)?;
-                let dossier = load_dossier(&self.store, context.agent_did, trip_id, limit)
+            TripInvocation::Get { trip_id, limit } => {
+                let dossier = load_dossier(&self.store, context.agent_did, *trip_id, *limit)
                     .await
                     .map_err(trip_service_error)?;
                 Ok(json!({
@@ -190,9 +191,8 @@ impl TripExecutor {
                     "events": dossier.events,
                 }))
             }
-            TripTool::Update => {
-                let operation = parse_update_operation(arguments).map_err(tool_error)?;
-                execute_update(&service, context.agent_did, context.now, operation).await
+            TripInvocation::Update(operation) => {
+                execute_update(&service, context.agent_did, context.now, operation.clone()).await
             }
         }
     }
@@ -205,21 +205,20 @@ impl ToolExecutor for TripExecutor {
         arguments: &Value,
         _config: &AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
-        match self.tool {
-            TripTool::List => {
-                parse_list_arguments(arguments)?;
-            }
+        let invocation = match self.tool {
+            TripTool::List => TripInvocation::List {
+                limit: parse_list_arguments(arguments)?,
+            },
             TripTool::Get => {
-                parse_get_arguments(arguments)?;
+                let (trip_id, limit) = parse_get_arguments(arguments)?;
+                TripInvocation::Get { trip_id, limit }
             }
-            TripTool::Update => {
-                parse_update_operation(arguments)?;
-            }
-        }
-        Ok(Invocation::External {
-            name: self.tool.name().to_owned(),
-            arguments: arguments.clone(),
-        })
+            TripTool::Update => TripInvocation::Update(parse_update_operation(arguments)?),
+        };
+        Ok(Invocation::Local(LocalInvocation::new(
+            self.tool.name(),
+            invocation,
+        )))
     }
 
     async fn execute(
@@ -299,6 +298,7 @@ pub(crate) fn stable_error_code(code: &str) -> &'static str {
     }
 }
 
+#[derive(Clone)]
 enum TripOperation {
     CreateTrip {
         title: String,
@@ -1212,7 +1212,35 @@ fn tool_error(code: &str) -> ToolOutcome {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+
+    fn temp_store() -> (PathBuf, SqliteAgentStore) {
+        let path =
+            std::env::temp_dir().join(format!("soma-trip-invocation-{}.sqlite", Uuid::now_v7()));
+        let store = SqliteAgentStore::open(&path).unwrap();
+        (path, store)
+    }
+
+    #[test]
+    fn prepare_returns_typed_local_invocation_decoupled_from_raw_arguments() {
+        let (path, store) = temp_store();
+        let executor = TripExecutor::new(store, TripTool::List);
+        let config = AgentLoopConfig::default();
+        let mut arguments = json!({"limit": 5});
+        let invocation = executor.prepare(&arguments, &config).unwrap();
+        arguments = json!({"limit": 999});
+        match local_payload::<TripInvocation>(&invocation, TRIP_LIST_TOOL).unwrap() {
+            TripInvocation::List { limit } => assert_eq!(*limit, 5),
+            _ => panic!("expected list invocation"),
+        }
+        assert_eq!(
+            executor.prepare(&json!({"limit": 999}), &config).err(),
+            Some(INVALID_ARGUMENTS)
+        );
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn definitions_expose_bounded_typed_schemas() {
