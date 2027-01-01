@@ -512,6 +512,11 @@ assert.equal(
   true,
   'macOS must deliver the first click to an inactive WebView',
 );
+assert.ok(read('src-tauri/src/lib.rs').includes('first_click::install()'), 'macOS must install the first-click AppKit monitor');
+const firstClickSource = read('src-tauri/src/first_click.rs');
+assert.ok(firstClickSource.includes('addLocalMonitorForEventsMatchingMask_handler'), 'first-click monitor must intercept local mouse-down events');
+assert.ok(firstClickSource.includes('makeKeyAndOrderFront'), 'first-click monitor must make the pointer window key before dispatch');
+assert.ok(firstClickSource.includes('isActive()'), 'first-click monitor must check application activation state');
 assert.ok(indexHtml.includes('data-control-section="projects"') && indexHtml.includes('data-control-pane="projects"') && indexHtml.includes('id="projectsControlList"'), 'Control Center must include the Projects management page');
 assert.ok(read('ui/shell.js').includes("'projects'"), 'Control Center sections must include projects');
 for (const marker of ['projects_overview', 'project_session', 'create_project', 'update_project', 'delete_project', 'duplicate_project', 'merge_projects']) {
