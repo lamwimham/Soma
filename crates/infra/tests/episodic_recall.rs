@@ -372,7 +372,7 @@ async fn schema_v11_migration_backfills_existing_messages_and_checkpoints() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
 }
 
 #[tokio::test]

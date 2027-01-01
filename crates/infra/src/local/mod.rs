@@ -10,6 +10,7 @@ mod attempts;
 mod conversation;
 mod episodic;
 mod memory;
+mod memory_maintenance;
 mod memory_sync;
 mod project;
 mod question;
@@ -21,7 +22,7 @@ pub use agent_core::recall::{
 mod trip;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
 const READER_CONNECTIONS: usize = 4;
 
 struct ReaderPool {
@@ -104,6 +105,7 @@ impl SqliteAgentStore {
                     include_str!("schema.v12.sql"),
                     include_str!("schema.v13.sql"),
                     include_str!("schema.v14.sql"),
+                    include_str!("schema.v15.sql"),
                 ];
                 for (offset, migration) in migrations[version as usize - 1..].iter().enumerate() {
                     // v14 需要给旧库 memory_items 增加虚生成列；SQLite 不支持 ADD COLUMN IF NOT EXISTS，

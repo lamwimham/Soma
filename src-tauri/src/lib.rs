@@ -53,6 +53,7 @@ pub fn run() {
             commands::memory_scope_options,
             commands::memory_capture,
             commands::memory_inspect,
+            commands::memory_update,
             commands::memory_delete,
             commands::memory_candidates,
             commands::memory_confirm,

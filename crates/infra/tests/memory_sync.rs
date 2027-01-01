@@ -638,7 +638,7 @@ async fn schema_v14_gates_triggers_until_sync_activation_and_backfills_eligible_
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let has_eligibility_column: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_xinfo('memory_items') WHERE name = 'sync_eligible'",

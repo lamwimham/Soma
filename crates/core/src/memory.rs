@@ -590,6 +590,33 @@ pub trait MemoryStore: Send + Sync {
     ) -> Result<usize, MemoryStoreError>;
 }
 
+/// Durable input for asynchronous long-term memory maintenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryMaintenanceRequest {
+    pub agent_did: AgentDid,
+    pub checkpoint_id: Uuid,
+    pub summary: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A queued or completed long-term memory maintenance job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryMaintenanceJob {
+    pub job_id: Uuid,
+    pub request: MemoryMaintenanceRequest,
+    pub state: String,
+    pub attempts: u32,
+}
+
+/// Storage port used by the application to enqueue long-term memory work after a checkpoint.
+#[async_trait]
+pub trait MemoryMaintenanceStore: Send + Sync {
+    async fn enqueue_memory_maintenance(
+        &self,
+        request: MemoryMaintenanceRequest,
+    ) -> Result<(), MemoryStoreError>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemorySyncError {

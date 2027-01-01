@@ -1299,6 +1299,9 @@ body:not(.has-messages) #composerInput { min-height: 52px; }
 .memory-confirm:hover:not(:disabled) { background: var(--blue-hover); }
 .memory-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
 .memory-form input { flex: 1; min-width: 0; }
+.memory-edit-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+.memory-edit-input { flex: 1 1 240px; min-width: 0; height: 36px; padding: 0 8px; border: 1px solid var(--border-l3); border-radius: var(--radius-sm); background: var(--bg-base); color: var(--ink); font: inherit; font-size: 13px; }
+.memory-edit-sensitivity { height: 36px; padding: 0 8px; border: 1px solid var(--border-l3); border-radius: var(--radius-sm); background: var(--bg-base); color: var(--ink); font: inherit; font-size: 13px; }
 .memory-submit, .skill-refresh, .setup-connect {
   flex: none;
   height: 36px;

@@ -147,6 +147,7 @@ const UI_KEYS: &[&str] = &[
     "timeline.status.timed_out",
     "memory.saved",
     "memory.deleted",
+    "memory.updated",
     "memory.confirmed",
     "memory.dismissed",
     "memory.inspect_empty",
@@ -197,6 +198,9 @@ const UI_KEYS: &[&str] = &[
     "ui.memory.need_content",
     "ui.memory.candidates_title",
     "ui.memory.candidates_note",
+    "ui.memory.edit",
+    "ui.memory.save_edit",
+    "ui.memory.cancel_edit",
     "ui.memory.confirm",
     "ui.memory.dismiss",
     "ui.memory.hide",
@@ -2435,6 +2439,27 @@ pub async fn memory_inspect(
     let item = state
         .host()
         .inspect_memory(id)
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(memory_view(item))
+}
+
+#[tauri::command]
+pub async fn memory_update(
+    state: State<'_, AppState>,
+    memory_id: String,
+    content: String,
+    sensitivity: Option<String>,
+) -> Result<MemoryView, UiError> {
+    let id = parse_memory_id(&state, &memory_id)?;
+    let sensitivity = match sensitivity.as_deref() {
+        None | Some("normal") => MemorySensitivity::Normal,
+        Some("sensitive") => MemorySensitivity::Sensitive,
+        Some(_) => return Err(invalid_input(&state)),
+    };
+    let item = state
+        .host()
+        .update_memory(id, content.trim().to_owned(), sensitivity)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(memory_view(item))

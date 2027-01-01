@@ -6,6 +6,11 @@ SQLite FTS5 retrieval, candidate confirmation, and bounded runtime context injec
 first product scenario is travel planning and in-trip management, but the Phase 1 entry model
 is scenario-neutral and leaves the structured Trip Dossier for Phase 2.
 
+Conversation messages and compaction checkpoints are short-term context. They remain available
+to the active Session and context governor. Long-term memory extraction runs as a durable,
+asynchronous maintenance job after a checkpoint is committed, so the current turn does not wait
+for extraction and does not use a memory created by that same job.
+
 ## Entry model
 
 Each `MemoryItem` carries `agent_did`, a `MemoryKind` (`fact`, `preference`, `knowledge`,
@@ -21,11 +26,14 @@ optional `source_ref`, and UTC timestamps. Phase 1 adds:
 - **Confidence and validity:** `confidence` is a finite value in `0..=1`; `valid_from` and
   `valid_to` bound a window enforced at query time (`valid_from <= as_of < valid_to`). An
   inverted window is rejected.
-- **Supersession:** `supersedes_id` points to an older entry that becomes `superseded` when the
-  replacement candidate is confirmed. Self-supersession is rejected.
+- **Supersession:** `supersedes_id` points to an older entry. A low-risk replacement marks that
+  older entry `superseded` immediately, while an uncertain replacement does so when confirmed.
+  Self-supersession is rejected.
 - **User control and sync readiness:** `pinned`, `origin_device_id`, and a monotonically
   increasing `revision` are persisted. Schema v14 adds the gated outbox, change log, tombstone,
-  and conflict-resolution foundation described under [Multi-device sync](#multi-device-sync).
+  and conflict-resolution foundation described under [Multi-device sync](#multi-device-sync);
+  schema v15 adds the durable memory maintenance queue with idempotent Agent/checkpoint keys,
+  retry state, and bounded summary snapshots.
 
 Old JSON rows without the new fields deserialize with defaults (`global`, `active`, confidence
 `1.0`, no expiry, unpinned, revision `0`), so databases created before schema v9 remain readable
@@ -33,8 +41,8 @@ without rewriting their payloads.
 
 ## Capture and confirmation policy
 
-Raw prompts, model responses, Skill content, and tool results never become durable memory
-silently. The application exposes three write paths:
+Raw prompts, model responses, Skill content, and tool results are not stored verbatim as durable
+memory. The application exposes explicit saves plus bounded, policy-limited inference:
 
 All three write paths share `MemoryDraft` (`agent_did`, kind, content, provenance, source
 reference, scope, sensitivity, timestamp) and a single `MemoryService::capture` / `propose` /
@@ -45,10 +53,13 @@ the addressable scopes `global`, `project`, and `trip` (`MemoryScopeKind::is_add
 1. **Explicit user save** (`memory_capture`) creates an active, user-authored entry; Tauri/UI
    accept structured kind, scope, sensitivity (`normal`/`sensitive`/`secret_ref`), and opaque
    `source_ref` fields (required by core for `secret_ref`).
-2. **Model proposal** (`memory_propose`, action `memory.write`) creates a `candidate` with
-   provenance `agent_inferred`. Candidates are excluded from search and model context until the
-   user confirms them (`memory_confirm`) or dismisses them (`memory_dismiss`, which archives the
-   entry). Confirmation changes provenance to `agent_confirmed` and applies supersession.
+2. **Model proposal** (`memory_propose`, action `memory.write`) automatically activates clear,
+   low-risk preference, constraint, and past-trip-insight entries with provenance
+   `agent_inferred`. Uncertain, sensitive, and higher-impact proposals remain `candidate` entries
+   for the optional `memory_confirm`/`memory_dismiss` review surface. Candidates are excluded
+   from search and model context until confirmed (`memory_confirm`) or dismissed
+   (`memory_dismiss`, which archives the entry). Confirmation changes provenance to
+   `agent_confirmed` and applies supersession.
 3. **Explicit remember** (`memory_write`, action `memory.write`) creates an active entry and is
    reserved for cases where the user explicitly asks Soma to remember something or confirms a
    fact. The tool description states this boundary; the host still enforces the policy rule,
@@ -56,7 +67,9 @@ the addressable scopes `global`, `project`, and `trip` (`MemoryScopeKind::is_add
 
 Invalid lifecycle transitions fail with a stable error (`memory_invalid_transition` at IPC) and
 missing entries fail with `memory_not_found`. Deletion remains a physical agent-scoped delete.
-Automatic extraction from compaction summaries and background consolidation are deferred.
+Automatic extraction from compaction summaries activates the same low-risk categories and leaves
+uncertain facts in the review state. Background consolidation runs automatically within its
+bounded item budget.
 
 ## Query, index, and ownership
 
@@ -126,16 +139,20 @@ tie-breaking; without embeddings the existing lexical ordering is preserved.
 
 When `AgentLoopConfig.memory_extraction_enabled` is enabled (desktop host enables it; default
 `false` for deterministic headless callers), a committed compaction checkpoint runs a bounded
-extraction pass over its summary. An optional `memory_extractor` port is used when configured;
+extraction pass over its summary. Low-risk preference, constraint, and past-trip-insight results
+become active after redaction and validation. Uncertain facts remain candidates for the optional
+review surface. An optional `memory_extractor` port is used when configured;
 an unavailable/failing extractor falls back to deterministic offline extraction. The extractor
 recognizes durable preference/constraint/fact/past-trip-insight cues (English and Chinese),
 strips leading user prefixes, parses optional `until YYYY-MM-DD` validity hints, and creates at
-most `max_extracted_memory_candidates` (default 5, range 1–10) `candidate` entries with
-`agent_inferred` provenance, source reference `compaction:<checkpoint_id>`, confidence 0.55,
-and secret redaction. Candidates never activate automatically; an identical active/candidate
-content is skipped idempotently, while high token similarity (Jaccard ≥ 0.6) against an active
-entry produces a supersession candidate referencing `supersedes_id`; existing active entries stay
-untouched until user confirmation.
+most `max_extracted_memory_candidates` (default 5, range 1–10) entries with `agent_inferred`
+provenance, source reference `compaction:<checkpoint_id>`, confidence 0.55, and secret redaction.
+Low-risk entries activate automatically. Uncertain facts remain candidates. An identical
+active/candidate content is skipped idempotently, while high token similarity (Jaccard ≥ 0.6)
+against an active entry produces a replacement referencing `supersedes_id`. When the replacement
+passes the low-risk automatic-memory policy, it becomes active and the older entry is marked
+`superseded` in the same maintenance pass. Entries that remain uncertain or sensitive stay
+candidates and only supersede the older entry after confirmation.
 
 After extraction, bounded `MemoryService::consolidate` maintenance archives expired entries and
 lower-ranked duplicate entries (same scope and normalized content), keeps pinned/higher-confidence
@@ -221,16 +238,18 @@ never enter the system prompt, tool list, or skill summaries. See [hook system](
 
 ## User boundary and migration
 
-The desktop Memory pane lists pending suggestions with Confirm and Dismiss actions
-(`memory_candidates`, `memory_confirm`, `memory_dismiss`), searches active entries, and shows
+The desktop Memory pane keeps the review surface optional. It lists only uncertain or sensitive
+entries with Confirm and Dismiss actions (`memory_candidates`, `memory_confirm`,
+`memory_dismiss`), searches active entries, and shows
 status, scope, confidence, validity, source, and timestamps on inspect. All memory surfaces are
 scoped by `agent_did`; cross-agent search, inspect, confirmation, and deletion return not found.
 
 Memory and conversation storage share the [local database lifecycle](architecture.md#local-conversation-and-execution-storage).
 Schema migrations are additive: v9 retains `memory_items` and backfills `memory_fts`, v12 adds
-`memory_embeddings`, v13 adds the memory sync tables/triggers, and v14 adds the generated
-eligibility column, enabled switch, and gated triggers; each migration runs atomically with
-schema version advancement.
+`memory_embeddings`, v13 adds the memory sync tables/triggers and backfills existing eligible
+entries, v14 adds the generated eligibility column, enabled switch, and gated triggers, and v15
+adds the durable maintenance queue. Each migration runs atomically with schema version
+advancement. Maintenance jobs resume from the same database after a host restart.
 
 ## Episodic recall
 
@@ -245,8 +264,7 @@ unchanged; recalled history is untrusted data.
   foundation, model-facing trip tools, active-trip runtime context, and trip-scoped memory tool
   targeting are delivered (#275/#276; see [trip dossier](trip-dossier.md)). The Trip Dossier UI
   remains open under the **Memory System** milestone.
-- **Phase 3:** embeddings/hybrid ranking, consolidation and deduplication, automatic candidate
-  extraction from compaction summaries, and freshness/conflict workflows.
+- **Phase 3:** production embedding configuration and richer freshness/conflict workflows.
 - **Phase 4:** memory-side sync outbox, tombstones, selective sync, and deterministic conflict
   resolution are delivered in schema v14 (#282/#317); production device pairing, E2EE key
   exchange, relay transport, and background scheduling depend on M4 device pairing and

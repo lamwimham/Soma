@@ -193,7 +193,7 @@ async fn query_filters_kind_status_and_scope_and_migration_v12_adds_vector_table
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let table: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memory_embeddings'",

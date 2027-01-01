@@ -18,8 +18,8 @@ use agent_core::credentials::{
 };
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::memory::{
-    MemoryKind, MemoryProvenance, MemoryQuery, MemoryScopeKind, MemorySensitivity, MemoryStatus,
-    MemoryStore,
+    MemoryKind, MemoryMaintenanceRequest, MemoryMaintenanceStore, MemoryProvenance, MemoryQuery,
+    MemoryScopeKind, MemorySensitivity, MemoryStatus, MemoryStore,
 };
 use agent_core::model::ModelToolDefinition;
 use agent_core::model::{
@@ -655,7 +655,7 @@ async fn memory_search_is_agent_scoped_and_survives_restart() {
 }
 
 #[tokio::test]
-async fn model_memory_propose_stays_candidate_until_confirmed_and_profile_injects_after_confirm() {
+async fn model_memory_propose_auto_activates_low_risk_memory_and_profile_injects() {
     let directory = TempDirectory::new("memory-lifecycle");
     let clock = Clock::new();
     let agent = did("did:web:agent.example");
@@ -678,25 +678,20 @@ async fn model_memory_propose_stays_candidate_until_confirmed_and_profile_inject
     .unwrap();
     assert_eq!(outcome.reply.as_deref(), Some("Noted for later."));
 
-    let candidates = host.list_memory_candidates(10).await.unwrap();
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].status, MemoryStatus::Candidate);
-    assert_eq!(candidates[0].content, "Prefers window seats");
-    assert!(host
+    assert!(host.list_memory_candidates(10).await.unwrap().is_empty());
+    let matches = host
         .search_memory(MemoryQuery::new("window".to_owned(), 5).unwrap())
         .await
-        .unwrap()
-        .is_empty());
-    // 未确认前不进入模型上下文。
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].item.status, MemoryStatus::Active);
+    assert_eq!(matches[0].item.content, "Prefers window seats");
+    // The current turn does not reread the memory it just created.
     assert!(!provider.requests()[0]
         .messages
         .iter()
         .any(|message| message.text.contains("Prefers window seats")
             && message.text.contains("<memory-profile>")));
-
-    let confirmed = host.confirm_memory(candidates[0].memory_id).await.unwrap();
-    assert_eq!(confirmed.status, MemoryStatus::Active);
-    assert!(host.list_memory_candidates(10).await.unwrap().is_empty());
 
     let provider = ScriptedProvider::scripted(vec![Ok(text_response("I remember."))]);
     let host = open_host(
@@ -781,6 +776,99 @@ async fn model_memory_write_and_dismiss_lifecycle_are_policy_gated() {
             agent_app::memory::MemoryServiceError::InvalidTransition
         ))
     ));
+}
+
+#[tokio::test]
+async fn memory_edit_preserves_identity_and_updates_future_search() {
+    let directory = TempDirectory::new("memory-edit");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        ScriptedProvider::scripted(Vec::new()),
+        &clock,
+    );
+    let item = host
+        .capture_memory(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers aisle seats".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(Some("desktop".to_owned())),
+        )
+        .await
+        .unwrap();
+    let updated = host
+        .update_memory(
+            item.memory_id,
+            "Prefers window seats".to_owned(),
+            MemorySensitivity::Normal,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.memory_id, item.memory_id);
+    assert_eq!(updated.content, "Prefers window seats");
+    assert!(host
+        .search_memory(MemoryQuery::new("aisle".to_owned(), 5).unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        host.search_memory(MemoryQuery::new("window".to_owned(), 5).unwrap())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn long_term_memory_job_runs_after_turn_without_blocking_it() {
+    let directory = TempDirectory::new("memory-background-job");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let mut config = host_config(&directory, &agent, Vec::new(), &clock);
+    config.loop_config.memory_extraction_enabled = true;
+    let database = config.conversation_database.clone();
+    let store = SqliteAgentStore::open(&database).unwrap();
+    store
+        .enqueue_memory_maintenance(MemoryMaintenanceRequest {
+            agent_did: agent.clone(),
+            checkpoint_id: Uuid::now_v7(),
+            summary: "The user prefers window seats.".to_owned(),
+            created_at: now(),
+        })
+        .await
+        .unwrap();
+    let host = open_host(
+        config,
+        ScriptedProvider::scripted(vec![Ok(text_response("Done."))]),
+        &clock,
+    );
+    let outcome = run_turn(&host, TurnInput::UserMessage("Continue.".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(outcome.reply.as_deref(), Some("Done."));
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if host
+                .search_memory(MemoryQuery::new("window".to_owned(), 5).unwrap())
+                .await
+                .unwrap()
+                .iter()
+                .any(|matched| matched.item.content == "prefers window seats")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("background memory maintenance should complete");
 }
 
 #[tokio::test]
@@ -6353,13 +6441,10 @@ async fn memory_tools_target_trip_scope_while_global_profile_excludes_trip_memor
     .await
     .unwrap();
     let proposed = tool_result_value(&outcome, "call-propose-trip");
-    assert_eq!(proposed["status"], "candidate");
+    assert_eq!(proposed["status"], "active");
     assert_eq!(proposed["scope_kind"], "trip");
     assert_eq!(proposed["scope_id"], trip.trip_id.to_string());
-    let candidates = host.list_memory_candidates(10).await.unwrap();
-    assert_eq!(candidates.len(), 1);
-    let confirmed = host.confirm_memory(candidates[0].memory_id).await.unwrap();
-    assert_eq!(confirmed.status, MemoryStatus::Active);
+    assert!(host.list_memory_candidates(10).await.unwrap().is_empty());
 
     let outcome = run_turn(
         &host,

@@ -3169,6 +3169,16 @@ const state = {
     const actions = create('div', 'memory-actions');
     const confirm = create('button', 'memory-action memory-confirm', text('ui.memory.confirm'));
     confirm.type = 'button';
+    const edit = create('button', 'memory-action', text('ui.memory.edit'));
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      appendMemoryEditForm(item, article, (updated) => {
+        state.memoryCandidates = state.memoryCandidates.map((entry) =>
+          entry.memory_id === item.memory_id ? updated : entry,
+        );
+        renderMemoryCandidates();
+      });
+    });
     const dismiss = create('button', 'memory-action', text('ui.memory.dismiss'));
     dismiss.type = 'button';
     const settle = async (command, statusKey) => {
@@ -3198,7 +3208,7 @@ const state = {
     };
     confirm.addEventListener('click', () => settle('memory_confirm', 'memory.confirmed'));
     dismiss.addEventListener('click', () => settle('memory_dismiss', 'memory.dismissed'));
-    actions.append(confirm, dismiss);
+    actions.append(confirm, edit, dismiss);
     article.append(actions);
     return article;
   }
@@ -3292,6 +3302,15 @@ const state = {
     const inspect = create('button', 'memory-action', text('action.inspect'));
     inspect.type = 'button';
     inspect.addEventListener('click', () => inspectMemory(item, article, inspect));
+    const edit = create('button', 'memory-action', text('ui.memory.edit'));
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      appendMemoryEditForm(item, article, (updated) => {
+        const index = state.memoryItems.findIndex((entry) => entry.memory_id === item.memory_id);
+        if (index >= 0) state.memoryItems[index] = updated;
+        renderMemoryList();
+      });
+    });
     const remove = create('button', 'memory-action', text('action.delete'));
     remove.type = 'button';
     remove.addEventListener('click', async () => {
@@ -3313,9 +3332,58 @@ const state = {
         showMemoryError(memoryErrorText(error));
       }
     });
-    actions.append(inspect, remove);
+    actions.append(inspect, edit, remove);
     article.append(actions);
     return article;
+  }
+
+  function appendMemoryEditForm(item, article, onSaved) {
+    const existing = article.querySelector('.memory-edit-form');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    const form = create('form', 'memory-edit-form');
+    const input = create('input', 'memory-edit-input');
+    input.type = 'text';
+    input.value = item.content || '';
+    input.maxLength = 4096;
+    input.setAttribute('aria-label', text('ui.memory.edit'));
+    const sensitivity = create('select', 'memory-edit-sensitivity');
+    for (const value of ['normal', 'sensitive']) {
+      const option = create('option', '', text(`ui.memory.sensitivity.${value}`));
+      option.value = value;
+      option.selected = (item.sensitivity || 'normal') === value;
+      sensitivity.append(option);
+    }
+    const save = create('button', 'memory-action memory-confirm', text('ui.memory.save_edit'));
+    save.type = 'submit';
+    const cancel = create('button', 'memory-action', text('ui.memory.cancel_edit'));
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => form.remove());
+    form.append(input, sensitivity, save, cancel);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const content = input.value.trim();
+      if (!content) return;
+      save.disabled = true;
+      try {
+        const updated = await invoke('memory_update', {
+          memoryId: item.memory_id,
+          content,
+          sensitivity: sensitivity.value,
+        });
+        form.remove();
+        showMemoryError('');
+        showMemoryStatus(text('memory.updated'));
+        onSaved(updated);
+      } catch (error) {
+        save.disabled = false;
+        showMemoryError(memoryErrorText(error));
+      }
+    });
+    article.append(form);
+    input.focus({ preventScroll: true });
   }
 
   async function loadMemories(query) {
