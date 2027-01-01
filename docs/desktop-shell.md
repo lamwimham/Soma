@@ -10,9 +10,9 @@ Center; its scope, flows, and deferred pieces are recorded in
 ## Request path
 
 ```text
-ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
-                                                  -> PolicyAuthorizer -> audit + grants
-                                                  -> provider adapter
+ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> SessionService -> DesktopHost -> AgentLoop
+                                                        (agent-app)        -> PolicyAuthorizer -> audit + grants
+                                                                           -> provider adapter
 ```
 
 - `bootstrap` returns the agent DID, locale, catalog strings for the initial screen, discovered
@@ -34,8 +34,12 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> DesktopHost -> AgentLoop
   previous turn stay unchanged, no hook loads, and the UI restores the unsent message to the
   composer, clears busy state, and shows the error without a retry button. `cancel_turn` returns whether it signalled the
   active turn and cancels its token; the in-flight provider future is dropped. Active-turn state
-  is keyed by request id and cleared by a drop guard, so late cleanup cannot clear a newer turn
-  and a dropped command future still releases the handle.
+  is owned by `agent-app` `SessionService` keyed by request id and cleared by a drop guard, so
+  late cleanup cannot clear a newer turn and a dropped command future still releases the handle.
+  Target parsing/project-inbox validation, retry eligibility and turn admission live in the same
+  service; Tauri commands only map inputs, stream events, errors and `TurnView` DTOs. The service
+  is held by `AppState` so runtime replacement for provider/workspace changes keeps the same
+  active-turn guard.
 - `history` returns committed messages (with `message_id`) and their tool-call summaries/bodies
   for the current conversation; the UI renders the thread and the Artifacts shelf from it.
 - `context_checkpoint` returns the latest compaction checkpoint metadata for the current scope

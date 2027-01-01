@@ -12,6 +12,7 @@ pub mod memory_hook;
 pub mod memory_sync;
 pub mod model;
 pub mod security;
+pub mod session;
 pub mod session_recall;
 pub mod skill;
 pub mod tokens;

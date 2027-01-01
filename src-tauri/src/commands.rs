@@ -1,14 +1,15 @@
 //! Tauri IPC 命令：只做输入校验、用例调用与展示数据映射。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use agent_app::agent::{AgentLoopError, Cancellation};
+use agent_app::agent::AgentLoopError;
 use agent_app::catalog::{CatalogError, Translator};
 use agent_app::memory::{MemoryDraft, MemoryServiceError};
+use agent_app::session::{RetryError, SessionError, SessionService, SessionTarget, TargetError};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
 use agent_app::trip::{TripOperation, DEFAULT_TRIP_QUERY_LIMIT, MAX_TRIP_QUERY_LIMIT};
 use agent_core::conversation::{
@@ -17,7 +18,7 @@ use agent_core::conversation::{
     ToolCallRecord, ToolOutcome, TurnInput,
 };
 use agent_core::hook::HookRunRecord;
-use agent_core::identity::{ConversationId, ExecutionId, ProjectId, QuestionBatchId, QuestionId};
+use agent_core::identity::{ExecutionId, ProjectId, QuestionBatchId, QuestionId};
 use agent_core::mcp::{McpConnectionState, McpServerCatalog, McpServerId};
 use agent_core::memory::{
     MemoryId, MemoryItem, MemoryKind, MemoryProvenance, MemoryQuery, MemoryScopeKind,
@@ -35,8 +36,8 @@ use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
 use agent_core::trip::{Trip, TripId};
 use agent_host::{
-    trip_error_ipc, ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError,
-    TerminalSnapshot, TripContract, TripDossier,
+    trip_error_ipc, DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot,
+    TripContract, TripDossier,
 };
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
@@ -47,7 +48,7 @@ use tauri::{Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-use crate::desktop::{ActiveTurn, AppState, ProviderInput, ProviderStatus};
+use crate::desktop::{AppState, ProviderInput, ProviderStatus};
 
 const UI_KEYS: &[&str] = &[
     "app.title",
@@ -1045,6 +1046,16 @@ pub struct ProjectSessionView {
     pub session_id: String,
 }
 
+fn project_status_input(existing: ProjectStatus, status: Option<&str>) -> Option<ProjectStatus> {
+    match status {
+        Some("draft") => Some(ProjectStatus::Draft),
+        Some("active") => Some(ProjectStatus::Active),
+        Some("archived") => Some(ProjectStatus::Archived),
+        Some(_) => None,
+        None => Some(existing),
+    }
+}
+
 fn project_view(project: Project, default_project_id: Option<ProjectId>) -> ProjectView {
     ProjectView {
         project_id: Uuid::from(project.project_id).to_string(),
@@ -1405,20 +1416,13 @@ pub async fn retry_turn(
 ) -> Result<TurnView, UiError> {
     let target =
         resolve_turn_target(&state, session_id.as_deref(), project_id.as_deref(), inbox).await?;
-    let latest = state
-        .host()
-        .latest_execution(&target.scope)
+    let host = state.host();
+    let input = state
+        .sessions
+        .retry_input(host.as_ref(), &target.scope)
         .await
-        .map_err(|error| ui_error(&state, &error))?;
-    match latest.state {
-        ExecutionState::Stopped(ExecutionStop::Failed | ExecutionStop::Interrupted) => {
-            run_input(state, window, TurnInput::Retry(latest.execution_id), target).await
-        }
-        _ => Err(UiError {
-            code: "invalid_input".to_owned(),
-            message: state.translator.translate("error.invalid_input", &[]),
-        }),
-    }
+        .map_err(|error| retry_error(&state, error))?;
+    run_input(state, window, input, target).await
 }
 
 #[tauri::command]
@@ -1428,10 +1432,7 @@ pub async fn cancel_turn(
     project_id: Option<String>,
 ) -> Result<bool, UiError> {
     let target = resolve_target(&state, session_id.as_deref(), project_id.as_deref()).await?;
-    Ok(cancel_active_turn(
-        &state.active,
-        target.scope.conversation_id,
-    ))
+    Ok(state.sessions.cancel(target.scope.conversation_id))
 }
 
 /// 把模型读取路径与工具生命周期的临时事件转发给当前窗口；它们只用于展示。
@@ -1591,61 +1592,7 @@ impl ModelStreamObserver for TauriModelStream {
     }
 }
 
-#[derive(Debug, Clone)]
-struct SessionTarget {
-    scope: ConversationScope,
-    project_id: Option<ProjectId>,
-}
-
-fn parse_session_id(
-    default: ConversationId,
-    session_id: Option<&str>,
-) -> Result<ConversationId, ()> {
-    match session_id.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => Uuid::parse_str(value)
-            .map(ConversationId::from)
-            .map_err(|_| ()),
-        None => Ok(default),
-    }
-}
-
-fn parse_project_id(project_id: Option<&str>) -> Result<Option<ProjectId>, ()> {
-    match project_id.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(value) => Uuid::parse_str(value)
-            .map(|value| Some(ProjectId::from(value)))
-            .map_err(|_| ()),
-        None => Ok(None),
-    }
-}
-
-/// 校验调用方声明的目标与存储中的会话归属是否一致。
-///
-/// `inbox = Some(true)` 表示界面显式选择 Inbox，要求会话仍无项目归属且未同时给出项目；
-/// `Some(false)` 要求会话确有项目归属；`None` 保留旧调用省略项目时匹配任意归属的语义。
-fn project_matches(
-    requested: Option<ProjectId>,
-    inbox: Option<bool>,
-    actual: Option<ProjectId>,
-) -> bool {
-    match inbox {
-        Some(true) => requested.is_none() && actual.is_none(),
-        Some(false) => {
-            actual.is_some() && requested.is_none_or(|project_id| Some(project_id) == actual)
-        }
-        None => requested.is_none_or(|project_id| Some(project_id) == actual),
-    }
-}
-
-fn scope_for(state: &AppState, session_id: Option<&str>) -> Result<ConversationScope, UiError> {
-    let conversation_id = parse_session_id(state.conversation.conversation_id, session_id)
-        .map_err(|_| invalid_input(state))?;
-    Ok(ConversationScope {
-        agent_did: state.conversation.agent_did.clone(),
-        conversation_id,
-    })
-}
-
-/// 解析显式目标 Session/Project；项目归属以存储中的会话记录为准，调用方传入仅供校验。
+/// 解析显式目标 Session/Project；具体校验由会话应用服务完成。
 async fn resolve_target(
     state: &AppState,
     session_id: Option<&str>,
@@ -1661,21 +1608,32 @@ async fn resolve_turn_target(
     project_id: Option<&str>,
     inbox: Option<bool>,
 ) -> Result<SessionTarget, UiError> {
-    let scope = scope_for(state, session_id)?;
-    let requested = parse_project_id(project_id).map_err(|_| invalid_input(state))?;
     let host = state.host();
-    let assignment = host
-        .session_assignment(&scope)
+    state
+        .sessions
+        .resolve_target(
+            host.as_ref(),
+            &state.conversation,
+            session_id,
+            project_id,
+            inbox,
+        )
         .await
-        .map_err(|error| ui_error(state, &error))?;
-    let actual = assignment.and_then(|assignment| assignment.project_id);
-    if !project_matches(requested, inbox, actual) {
-        return Err(invalid_input(state));
+        .map_err(|error| target_error(state, error))
+}
+
+fn target_error(state: &AppState, error: TargetError) -> UiError {
+    match error {
+        TargetError::InvalidInput => invalid_input(state),
+        TargetError::Project(error) => ui_error(state, &HostError::Project(error)),
     }
-    Ok(SessionTarget {
-        scope,
-        project_id: actual,
-    })
+}
+
+fn retry_error(state: &AppState, error: RetryError) -> UiError {
+    match error {
+        RetryError::InvalidInput => invalid_input(state),
+        RetryError::Conversation(error) => ui_error(state, &HostError::Conversation(error)),
+    }
 }
 
 fn execution_in_progress(state: &AppState) -> UiError {
@@ -1687,40 +1645,10 @@ fn execution_in_progress(state: &AppState) -> UiError {
     }
 }
 
-fn cancel_active_turn(
-    active: &Mutex<HashMap<ConversationId, ActiveTurn>>,
-    session_id: ConversationId,
-) -> bool {
-    let active = active
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(turn) = active.get(&session_id) {
-        turn.cancellation.cancel();
-        true
-    } else {
-        false
-    }
-}
-
-/// 函数提前返回或任务被丢弃时也释放该 Session 的活动回合，避免取消句柄滞留。
-struct ActiveTurnGuard<'a> {
-    active: &'a Mutex<HashMap<ConversationId, ActiveTurn>>,
-    session_id: ConversationId,
-    request_id: Uuid,
-}
-
-impl Drop for ActiveTurnGuard<'_> {
-    fn drop(&mut self) {
-        let mut active = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if active
-            .get(&self.session_id)
-            .is_some_and(|turn| turn.request_id == self.request_id)
-        {
-            active.remove(&self.session_id);
-        }
+fn session_error(state: &AppState, error: SessionError<HostError>) -> UiError {
+    match error {
+        SessionError::ExecutionInProgress => execution_in_progress(state),
+        SessionError::Executor(error) => ui_error(state, &error),
     }
 }
 
@@ -1736,33 +1664,7 @@ async fn run_input(
             message: state.translator.translate("error.setup_required", &[]),
         });
     }
-    // 批次 ID 由宿主生成，重发同一批次时复用同一个接纳请求 ID。
-    let request_id = match &input {
-        TurnInput::QuestionBatchReply { batch_id, .. } => Uuid::from(*batch_id),
-        _ => Uuid::now_v7(),
-    };
-    let cancellation = Cancellation::new();
-    {
-        let mut active = state
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if active.contains_key(&target.scope.conversation_id) {
-            return Err(execution_in_progress(&state));
-        }
-        active.insert(
-            target.scope.conversation_id,
-            ActiveTurn {
-                request_id,
-                cancellation: cancellation.clone(),
-            },
-        );
-    }
-    let _active_guard = ActiveTurnGuard {
-        active: &state.active,
-        session_id: target.scope.conversation_id,
-        request_id,
-    };
+    let request_id = SessionService::request_id_for(&input);
     let host = state.host();
     let correlation = StreamCorrelation::new(request_id, &target.scope, target.project_id);
     let stream = TauriModelStream {
@@ -1770,24 +1672,23 @@ async fn run_input(
         translator: state.translator.clone(),
         correlation: correlation.clone(),
     };
-    let outcome = host
-        .run_turn_confirmed_streaming(
-            &target.scope,
-            request_id,
-            input,
-            &cancellation,
-            ConfirmedProject(target.project_id),
-            &stream,
-        )
+    let outcome = state
+        .sessions
+        .run_turn(host.as_ref(), &target, request_id, input, Some(&stream))
         .await;
     // 接纳前的归属漂移不是一轮失败：直接以稳定错误码拒绝，不改写上一轮或历史。
-    if let Err(error @ HostError::Workspace(agent_host::WorkspaceError::Changed)) = &outcome {
-        return Err(ui_error(&state, error));
-    }
-    if let Err(HostError::Loop(AgentLoopError::Store(ConversationStoreError::Question(error)))) =
-        &outcome
-    {
-        return Err(ui_error(&state, &HostError::Question(*error)));
+    if let Err(SessionError::Executor(error)) = &outcome {
+        if matches!(
+            error,
+            HostError::Workspace(agent_host::WorkspaceError::Changed)
+        ) {
+            return Err(ui_error(&state, error));
+        }
+        if let HostError::Loop(AgentLoopError::Store(ConversationStoreError::Question(error))) =
+            error
+        {
+            return Err(ui_error(&state, &HostError::Question(*error)));
+        }
     }
     let messages = history_views(&host, &target.scope, &state.translator).await;
     let request_id = correlation.request_id;
@@ -1818,16 +1719,20 @@ async fn run_input(
         Err(error) => {
             // fail-closed 的 hook 拒绝也把已记录的运行带回 UI；其它错误没有 hook 摘要。
             let hook_runs = match &error {
-                HostError::Loop(AgentLoopError::HookDenied { hook_runs, .. }) => hook_runs.clone(),
+                SessionError::Executor(HostError::Loop(AgentLoopError::HookDenied {
+                    hook_runs,
+                    ..
+                })) => hook_runs.clone(),
                 _ => Vec::new(),
             };
+            let view_error = session_error(&state, error);
             TurnView {
                 request_id,
                 session_id,
                 project_id,
                 status: "failed".to_owned(),
                 reply: None,
-                error: Some(ui_error(&state, &error)),
+                error: Some(view_error),
                 messages,
                 stats: None,
                 hook_runs,
@@ -2080,13 +1985,8 @@ pub async fn update_project(
         .project(project_id)
         .await
         .map_err(|error| ui_error(&state, &error))?;
-    let status = match status.as_deref() {
-        Some("draft") => ProjectStatus::Draft,
-        Some("active") => ProjectStatus::Active,
-        Some("archived") => ProjectStatus::Archived,
-        Some(_) => return Err(invalid_input(&state)),
-        None => existing.status,
-    };
+    let status = project_status_input(existing.status, status.as_deref())
+        .ok_or_else(|| invalid_input(&state))?;
     let updated = host
         .update_project(
             project_id,
@@ -4054,145 +3954,70 @@ mod tests {
     }
 
     #[test]
-    fn active_turn_guard_releases_only_its_own_session_and_request() {
-        let session_a = ConversationId::from(Uuid::from_u128(10));
-        let session_b = ConversationId::from(Uuid::from_u128(11));
-        let first_request = Uuid::from_u128(1);
-        let active = Mutex::new(HashMap::from([
-            (
-                session_a,
-                ActiveTurn {
-                    request_id: first_request,
-                    cancellation: Cancellation::new(),
-                },
-            ),
-            (
-                session_b,
-                ActiveTurn {
-                    request_id: Uuid::from_u128(2),
-                    cancellation: Cancellation::new(),
-                },
-            ),
-        ]));
-        {
-            let _guard = ActiveTurnGuard {
-                active: &active,
-                session_id: session_a,
-                request_id: Uuid::from_u128(9),
-            };
-        }
-        assert_eq!(active.lock().unwrap().len(), 2);
-        {
-            let _guard = ActiveTurnGuard {
-                active: &active,
-                session_id: session_a,
-                request_id: first_request,
-            };
-        }
-        let active = active.lock().unwrap();
-        assert_eq!(active.len(), 1);
-        assert!(active.contains_key(&session_b));
-    }
-
-    #[test]
-    fn targeted_cancel_only_cancels_the_selected_session() {
-        let session_a = ConversationId::from(Uuid::from_u128(10));
-        let session_b = ConversationId::from(Uuid::from_u128(11));
-        let cancel_a = Cancellation::new();
-        let cancel_b = Cancellation::new();
-        let active = Mutex::new(HashMap::from([
-            (
-                session_a,
-                ActiveTurn {
-                    request_id: Uuid::from_u128(1),
-                    cancellation: cancel_a.clone(),
-                },
-            ),
-            (
-                session_b,
-                ActiveTurn {
-                    request_id: Uuid::from_u128(2),
-                    cancellation: cancel_b.clone(),
-                },
-            ),
-        ]));
-        assert!(cancel_active_turn(&active, session_a));
-        assert!(cancel_a.is_cancelled());
-        assert!(!cancel_b.is_cancelled());
-        assert!(!cancel_active_turn(
-            &active,
-            ConversationId::from(Uuid::from_u128(12))
-        ));
-    }
-
-    #[test]
-    fn parses_explicit_session_and_project_targets() {
-        let default = ConversationId::from(Uuid::from_u128(10));
-        assert_eq!(parse_session_id(default, None), Ok(default));
-        assert_eq!(parse_session_id(default, Some("  ")), Ok(default));
-        let session_id = Uuid::from_u128(20);
+    fn project_command_inputs_keep_status_naming_and_default_views_stable() {
         assert_eq!(
-            parse_session_id(default, Some(&session_id.to_string())),
-            Ok(ConversationId::from(session_id))
+            project_status_input(ProjectStatus::Active, Some("draft")),
+            Some(ProjectStatus::Draft)
         );
-        assert!(parse_session_id(default, Some("not-a-uuid")).is_err());
-
-        let project_id = Uuid::from_u128(30);
-        assert_eq!(parse_project_id(None), Ok(None));
         assert_eq!(
-            parse_project_id(Some(&project_id.to_string())),
-            Ok(Some(ProjectId::from(project_id)))
+            project_status_input(ProjectStatus::Draft, Some("archived")),
+            Some(ProjectStatus::Archived)
         );
-        assert!(parse_project_id(Some("bad")).is_err());
-        assert!(project_matches(
-            None,
-            None,
-            Some(ProjectId::from(project_id))
-        ));
-        assert!(project_matches(
-            Some(ProjectId::from(project_id)),
-            None,
-            Some(ProjectId::from(project_id))
-        ));
-        assert!(!project_matches(
-            Some(ProjectId::from(project_id)),
-            None,
+        assert_eq!(
+            project_status_input(ProjectStatus::Archived, Some("active")),
+            Some(ProjectStatus::Active)
+        );
+        assert_eq!(
+            project_status_input(ProjectStatus::Active, None),
+            Some(ProjectStatus::Active)
+        );
+        assert_eq!(
+            project_status_input(ProjectStatus::Active, Some("bogus")),
             None
-        ));
-        assert!(!project_matches(
-            Some(ProjectId::from(project_id)),
-            None,
-            Some(ProjectId::from(Uuid::from_u128(31)))
-        ));
-        // 显式 Inbox 必须仍是 Inbox，且不能同时携带项目。
-        assert!(project_matches(None, Some(true), None));
-        assert!(!project_matches(
-            None,
-            Some(true),
-            Some(ProjectId::from(project_id))
-        ));
-        assert!(!project_matches(
-            Some(ProjectId::from(project_id)),
-            Some(true),
-            None
-        ));
-        // 显式非 Inbox 要求会话确有项目。
-        assert!(!project_matches(None, Some(false), None));
-        assert!(project_matches(
-            None,
-            Some(false),
-            Some(ProjectId::from(project_id))
-        ));
-        assert!(project_matches(
-            Some(ProjectId::from(project_id)),
-            Some(false),
-            Some(ProjectId::from(project_id))
-        ));
-        assert!(!project_matches(
-            Some(ProjectId::from(project_id)),
-            Some(false),
-            Some(ProjectId::from(Uuid::from_u128(31)))
-        ));
+        );
+
+        let translator = Translator::default();
+        assert_eq!(
+            translator.translate("ui.project.duplicate_name", &[("name", "Trip")]),
+            "Trip copy"
+        );
+        let agent =
+            agent_core::identity::AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
+        let project = Project::new(
+            agent,
+            "Trip",
+            Some("summary"),
+            vec!["jp".to_owned()],
+            Some("/tmp/trip"),
+            ProjectStatus::Active,
+            chrono::DateTime::parse_from_rfc3339("2026-12-28T09:00:00Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        )
+        .unwrap();
+        let project_id = project.project_id;
+        let view = project_view(project, Some(project_id));
+        assert_eq!(view.project_id, Uuid::from(project_id).to_string());
+        assert_eq!(view.status, "active");
+        assert!(view.is_default);
+        let other = project_view(
+            Project::new(
+                agent_core::identity::AgentDid::try_from("did:web:agent.example".to_owned())
+                    .unwrap(),
+                "Other",
+                None,
+                Vec::new(),
+                None,
+                ProjectStatus::Draft,
+                chrono::DateTime::parse_from_rfc3339("2026-12-28T09:00:00Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            )
+            .unwrap(),
+            Some(ProjectId::from(Uuid::from_u128(99))),
+        );
+        assert_eq!(other.status, "draft");
+        assert!(!other.is_default);
     }
 
     #[test]

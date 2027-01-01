@@ -20,7 +20,7 @@ The workspace crates share the root manifest; `src-tauri` is a standalone deskto
 | Module | Responsibility and permitted dependencies |
 | --- | --- |
 | `crates/core` (`agent-core`) | Owns domain identities, task invariants, desktop policy, and ports needed by the application. Policy uses the SDK's portable manifest and capability types. Core keeps platform and transport types in adapters. |
-| `crates/app` (`agent-app`) | Owns use cases, context assembly, and workflow coordination. Takes core ports as dependencies and calls them without constructing concrete adapters. |
+| `crates/app` (`agent-app`) | Owns use cases, context assembly, and workflow coordination, including the Session/Turn application service (target resolution, single-active-turn guard, cancel/retry rules and turn admission). Takes core ports as dependencies and calls them without constructing concrete adapters. |
 | `crates/infra` (`agent-infra`) | Implements storage, provider, runtime, communication, transactional grant, and trusted outbound credential ports. Converts errors and data at the boundary and depends inward on core. |
 | `crates/host` (`agent-host`) | Local host composition root: wires the application loop, stores, audit, grants, Skills, policy, and the injected provider. Tauri depends on it; platform UI and IPC stay outside. |
 | `plugin-sdk/rust-sdk` (`agent-plugin-sdk`) | Owns host and plugin exchange contracts, including manifest schema and compatibility rules. Keeps application internals and platform libraries outside the SDK. |
@@ -52,6 +52,10 @@ flowchart LR
 ```
 
 The Tauri command validates the request and calls the application use case. M1 introduces host-side policy and grant checks at the sensitive action boundary. M2 supplies local memory and Skills through built-in application capabilities and runs their bounded model tool loop. M3 adds external Wasm and MCP tools to the same dispatcher and authorization gateway through the [tool registry](tool-registry.md). Host-side external effects share one guarded-effect pipeline in `crates/host/src/guard.rs`: `prepare_policy_action` builds action facts from a shared identity and current policy revision, and `EffectGuard` owns policy evaluation, decision/approval/grant audit, L2 approval, single-use grant issuance/consumption, and standardized execution-outcome audit across tools, model transport, `mcp.read`, terminals, and user hooks. A Skill contributes instructions and safe references, not executable authority. MCP supplies configured external capabilities, not Skill or plugin identity. The SDK specifies what code plugins declare. Authorization comes from the host. [Desktop security decisions](desktop-security.md) · [Agent capability boundaries](agent-capabilities.md) · [Security module plan](security-module-plan.md)
+
+## Architecture boundary checks
+
+`scripts/test-architecture.mjs` is part of the Rust workspace CI workflow. It uses `cargo metadata` to enforce the crate dependency direction (`agent-core` only depends on `agent-plugin-sdk`; `agent-app` and `agent-infra` depend only on core; `agent-host` composes app/core/infra/sdk), scans core/app sources for inward paths (`agent-infra::`, `agent-host::`), and guards the Session/Turn boundary: `src-tauri/src/commands.rs` must delegate active-turn lifecycle and target resolution to `agent-app::session::SessionService` instead of owning an active-turn map or guard. Update this check together with module-boundary refactors; see the architecture refactor milestone for staged work.
 
 ## ERD ownership
 
