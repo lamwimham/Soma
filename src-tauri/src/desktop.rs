@@ -4,12 +4,11 @@
 //! 非秘密字段写入 `provider.json`；模型可用后才允许发送消息。开发回显 provider
 //! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
-use agent_app::agent::Cancellation;
 use agent_app::catalog::Translator;
+use agent_app::session::SessionService;
 use agent_app::skill::SkillRoot;
 use agent_core::conversation::ConversationScope;
 use agent_core::credentials::CredentialSecret;
@@ -312,12 +311,6 @@ struct DesktopSeed {
     permission_mode: PermissionModeHandle,
 }
 
-/// 当前正在运行的回合；请求 ID 防止迟到的清理误删下一轮。
-pub struct ActiveTurn {
-    pub request_id: Uuid,
-    pub cancellation: Cancellation,
-}
-
 /// 前端命令共享的宿主状态。
 pub struct AppState {
     seed: DesktopSeed,
@@ -325,8 +318,8 @@ pub struct AppState {
     runtime: RwLock<DesktopRuntime>,
     pub translator: Translator,
     pub conversation: ConversationScope,
-    /// 每个 Session 至多一个运行中的回合；不同 Session 可并发执行。
-    pub active: Mutex<HashMap<ConversationId, ActiveTurn>>,
+    /// 会话/Turn 应用服务；活跃回合约束跨宿主运行时重建保持。
+    pub sessions: SessionService,
 }
 
 impl AppState {
@@ -451,11 +444,7 @@ impl AppState {
     }
 
     fn ensure_idle(&self) -> Result<(), HostError> {
-        let active = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !active.is_empty() {
+        if !self.sessions.is_idle() {
             return Err(HostError::InvalidConfig);
         }
         Ok(())
@@ -795,7 +784,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 0x5f3a_0000_0000_0000_0000_0000_0000_0001,
             )),
         },
-        active: Mutex::new(HashMap::new()),
+        sessions: SessionService::new(),
     });
     eprintln!("Soma desktop is ready (provider mode: {}).", provider.mode);
     Ok(())

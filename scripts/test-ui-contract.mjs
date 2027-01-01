@@ -476,7 +476,7 @@ assert.ok(
   'conversation IPC must carry explicit session target and inbox marker',
 );
 assert.ok(commands.includes('inbox: Option<bool>') && commands.includes('resolve_turn_target'), 'turn commands must accept an explicit inbox marker');
-assert.ok(commands.includes('ConfirmedProject(target.project_id)') && commands.includes('run_turn_confirmed_streaming'), 'Tauri must pass the confirmed project to the host');
+assert.ok(commands.replace(/\s+/g, '').includes('state.sessions.run_turn(') && read('crates/host/src/lib.rs').includes('Some(ConfirmedProject(confirmed_project))'), 'SessionService must pass the confirmed project through the host TurnExecutor');
 assert.ok(commands.includes('WorkspaceError::Changed') && catalog.includes('error.workspace_changed') && commands.includes('"error.workspace_changed"'), 'workspace drift must map to a stable error key');
 assert.ok(app.includes("failure?.code === 'workspace_changed'") && app.includes('error.workspace_changed'), 'UI must handle pre-admission workspace drift separately');
 assert.ok(app.includes('sessionStore.setDraft') && app.includes('sessionStore.setScrollTop') && app.includes('sessionStore.setBusy'), 'UI must keep drafts, scroll, and busy state per session');
@@ -677,7 +677,7 @@ for (const key of [
 }
 assert.ok(commands.includes('pub hook_runs: Vec<HookRunRecord>'), 'TurnView must carry hook_runs');
 assert.ok(commands.includes('hook_runs: outcome.hook_runs'), 'completed turns must expose TurnOutcome.hook_runs');
-assert.ok(commands.includes('AgentLoopError::HookDenied { hook_runs, .. }) => hook_runs.clone()'), 'denied turns must keep collected hook runs');
+assert.ok(/SessionError::Executor\(HostError::Loop\(AgentLoopError::HookDenied \{[\s\S]*?hook_runs,[\s\S]*?\}\)\) => hook_runs\.clone\(\)/.test(commands), 'denied turns must keep collected hook runs');
 assert.ok(app.includes('turn.hook_runs') && app.includes('hookRuns'), 'app.js must store turn hook runs in turn metadata');
 assert.ok(app.includes("text('a11y.hook_runs')") && app.includes("formatText('ui.hooks.summary'"), 'app.js must wire hook summary labels through the catalog');
 assert.ok(read('ui/conversation.js').includes('buildHookSummary') && read('ui/conversation.js').includes('turn-hooks-toggle'), 'conversation.js must render a collapsible hook summary');

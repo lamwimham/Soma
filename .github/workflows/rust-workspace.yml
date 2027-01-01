@@ -21,8 +21,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Check release version consistency
         run: python3 scripts/check-release-version.py
-      - name: Check desktop UI models and contracts
+      - name: Check architecture boundaries and desktop UI models and contracts
         run: |
+          node scripts/test-architecture.mjs
           for f in ui/*.js; do node --input-type=module --check < "$f"; done
           node scripts/test-workbench.mjs
           node scripts/test-ui-icons.mjs

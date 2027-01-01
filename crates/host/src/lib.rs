@@ -2307,6 +2307,48 @@ impl DesktopHost {
     }
 }
 
+#[async_trait]
+impl agent_app::session::SessionAssignments for DesktopHost {
+    async fn session_assignment(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Option<SessionAssignment>, ProjectStoreError> {
+        ProjectStore::session_assignment(&self.store, scope).await
+    }
+}
+
+#[async_trait]
+impl agent_app::session::TurnExecutor for DesktopHost {
+    type Error = HostError;
+
+    async fn latest_execution(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<Execution, ConversationStoreError> {
+        ConversationStore::latest_execution(&self.store, scope).await
+    }
+
+    async fn run_turn(
+        &self,
+        scope: &ConversationScope,
+        request_id: Uuid,
+        input: TurnInput,
+        cancellation: &Cancellation,
+        confirmed_project: Option<ProjectId>,
+        observer: Option<&dyn ModelStreamObserver>,
+    ) -> Result<TurnOutcome, HostError> {
+        self.run_turn_inner(
+            scope,
+            request_id,
+            input,
+            cancellation,
+            observer,
+            Some(ConfirmedProject(confirmed_project)),
+        )
+        .await
+    }
+}
+
 /// 宿主策略授权：为每次出站模型请求和工具调用构造动作事实，评估本地策略并写入审计。
 struct PolicyAuthorizer<'a> {
     guard: EffectGuard<'a>,
