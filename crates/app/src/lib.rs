@@ -11,6 +11,7 @@ pub mod memory;
 pub mod memory_hook;
 pub mod memory_sync;
 pub mod model;
+pub mod project;
 pub mod security;
 pub mod session;
 pub mod session_recall;

@@ -73,7 +73,15 @@ assertNoForbiddenReferences('crates/core/src', [
 ]);
 assertNoForbiddenReferences('crates/app/src', ['agent_infra::', 'agent_host::']);
 
-const commands = readFileSync(join(root, 'src-tauri/src/commands.rs'), 'utf8');
+const commandsDir = join(root, 'src-tauri/src/commands');
+const commands = [
+  readFileSync(join(root, 'src-tauri/src/commands.rs'), 'utf8'),
+  ...readdirSync(commandsDir).filter((name) => name.endsWith('.rs')).sort().map((name) => readFileSync(join(commandsDir, name), 'utf8')),
+].join('\n');
+const commandSources = [
+  readFileSync(join(root, 'src-tauri/src/commands.rs'), 'utf8'),
+  ...readdirSync(commandsDir).filter((name) => name.endsWith('.rs') && !name.includes('test')).sort().map((name) => readFileSync(join(commandsDir, name), 'utf8')),
+].join('\n');
 for (const forbidden of ['ActiveTurnGuard', 'struct ActiveTurn', 'state.active']) {
   assert.equal(
     commands.includes(forbidden),
@@ -90,5 +98,37 @@ assert.ok(
   compactCommands.includes('state.sessions.run_turn('),
   'Tauri turn admission must delegate to SessionService',
 );
+
+assert.ok(
+  !commandSources.includes('ProjectStatus') && !commandSources.includes('project_status_input'),
+  'Tauri commands must not own ProjectStatus transitions',
+);
+assert.ok(
+  commandSources.includes('ProjectService::overview(')
+    && commandSources.includes('ProjectService::duplicate(')
+    && commandSources.includes('ProjectService::merge('),
+  'Tauri project commands must delegate to agent-app ProjectService',
+);
+assert.ok(
+  readFileSync(join(commandsDir, 'views.rs'), 'utf8').includes('project_view('),
+  'Tauri DTO/view conversion must live in commands/views.rs',
+);
+
+const hostSrcDir = join(root, 'crates/host/src');
+const hostSourceFile = (name) => readFileSync(join(hostSrcDir, name), 'utf8');
+const hostLibSource = hostSourceFile('lib.rs');
+for (const [file, marker] of [
+  ['projects.rs', 'pub async fn create_project'],
+  ['question_service.rs', 'pub async fn answer_question'],
+  ['memory.rs', 'pub async fn capture_memory'],
+  ['trip_service.rs', 'pub async fn trip_dossier'],
+  ['skill_service.rs', 'pub fn refresh_skills'],
+  ['workspace_service.rs', 'pub async fn workspace_read_for'],
+  ['terminal_service.rs', 'pub async fn open_terminal'],
+  ['mcp_service.rs', 'pub async fn mcp_connect'],
+]) {
+  assert.ok(hostSourceFile(file).includes(marker), `host domain module ${file} must own ${marker}`);
+  assert.ok(!hostLibSource.includes(marker), `host lib.rs must delegate ${marker} to ${file}`);
+}
 
 console.log('architecture boundary checks passed');
