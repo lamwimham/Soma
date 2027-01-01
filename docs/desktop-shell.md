@@ -39,7 +39,9 @@ ui (HTML/CSS/JS) -> Tauri IPC commands -> AppState -> SessionService -> DesktopH
   Target parsing/project-inbox validation, retry eligibility and turn admission live in the same
   service; Tauri commands only map inputs, stream events, errors and `TurnView` DTOs. The service
   is held by `AppState` so runtime replacement for provider/workspace changes keeps the same
-  active-turn guard.
+  active-turn guard. Command handlers are split by domain under `src-tauri/src/commands/` and
+  share view conversion in `commands/views.rs`; project commands delegate status transitions,
+  duplicate naming and default-project resolution to `agent-app::project::ProjectService`.
 - `history` returns committed messages (with `message_id`) and their tool-call summaries/bodies
   for the current conversation; the UI renders the thread and the Artifacts shelf from it.
 - `context_checkpoint` returns the latest compaction checkpoint metadata for the current scope

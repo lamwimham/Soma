@@ -20,12 +20,12 @@ The workspace crates share the root manifest; `src-tauri` is a standalone deskto
 | Module | Responsibility and permitted dependencies |
 | --- | --- |
 | `crates/core` (`agent-core`) | Owns domain identities, task invariants, desktop policy, and ports needed by the application. Policy uses the SDK's portable manifest and capability types. Core keeps platform and transport types in adapters. |
-| `crates/app` (`agent-app`) | Owns use cases, context assembly, and workflow coordination, including the Session/Turn application service (target resolution, single-active-turn guard, cancel/retry rules and turn admission). Takes core ports as dependencies and calls them without constructing concrete adapters. |
+| `crates/app` (`agent-app`) | Owns use cases, context assembly, and workflow coordination, including session/turn admission and cancellation plus project overview/create/update/duplicate/merge normalization and default-project resolution. Takes core ports as dependencies and calls them without constructing concrete adapters. |
 | `crates/infra` (`agent-infra`) | Implements storage, provider, runtime, communication, transactional grant, and trusted outbound credential ports. Converts errors and data at the boundary and depends inward on core. |
-| `crates/host` (`agent-host`) | Local host composition root: wires the application loop, stores, audit, grants, Skills, policy, and the injected provider. Tauri depends on it; platform UI and IPC stay outside. |
+| `crates/host` (`agent-host`) | Local host composition root: wires the application loop, stores, audit, grants, policy, and the injected provider. Domain methods are organized into modules (`projects`, `question_service`, `memory`, `trip_service`, `skill_service`, `workspace_service`, `terminal_service`, `mcp_service`) with `lib.rs` retaining open/close, turn composition, authorization/transport, and module exports. Tauri depends on it; platform UI and IPC stay outside. |
 | `plugin-sdk/rust-sdk` (`agent-plugin-sdk`) | Owns host and plugin exchange contracts, including manifest schema and compatibility rules. Keeps application internals and platform libraries outside the SDK. |
 | `crates/plugins/*` | Houses individual plugin implementations. Use the SDK where the host and plugin exchange data. The `memory-sqlite` scaffold currently depends on core. `llm-deepseek` has no internal dependencies. |
-| `src-tauri` | Defines IPC, access controls, platform adapters, and the desktop UI. Depends on `agent-host` and keeps business decisions in application and domain code. |
+| `src-tauri` | Defines thin IPC handlers under `src/commands/` split by domain (`turns`, `projects`, `settings`, `workspace`, `terminal`, `memory`, `skills`, `mcp`, `dispatch`) with shared DTO/view conversion in `commands/views.rs` and error mapping in `commands/errors.rs`. Depends on `agent-host` and delegates business decisions to application/domain services. |
 
 ## Planned desktop request path
 
@@ -55,7 +55,7 @@ The Tauri command validates the request and calls the application use case. M1 i
 
 ## Architecture boundary checks
 
-`scripts/test-architecture.mjs` is part of the Rust workspace CI workflow. It uses `cargo metadata` to enforce the crate dependency direction (`agent-core` only depends on `agent-plugin-sdk`; `agent-app` and `agent-infra` depend only on core; `agent-host` composes app/core/infra/sdk), scans core/app sources for inward paths (`agent-infra::`, `agent-host::`), and guards the Session/Turn boundary: `src-tauri/src/commands.rs` must delegate active-turn lifecycle and target resolution to `agent-app::session::SessionService` instead of owning an active-turn map or guard. Update this check together with module-boundary refactors; see the architecture refactor milestone for staged work.
+`scripts/test-architecture.mjs` is part of the Rust workspace CI workflow. It uses `cargo metadata` to enforce the crate dependency direction (`agent-core` only depends on `agent-plugin-sdk`; `agent-app` and `agent-infra` depend only on core; `agent-host` composes app/core/infra/sdk), scans core/app sources for inward paths (`agent-infra::`, `agent-host::`), and guards the Session/Turn boundary: `src-tauri/src/commands.rs` must delegate active-turn lifecycle and target resolution to `agent-app::session::SessionService` instead of owning an active-turn map or guard. Update this check together with module-boundary refactors; it also verifies project commands delegate through `agent-app::project::ProjectService` and host domain modules retain their owning operations. See the architecture refactor milestone for staged work.
 
 ## ERD ownership
 

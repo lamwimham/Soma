@@ -1,6 +1,6 @@
 // Contract checks for the #175/#178 Chat/Workbench interaction design.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -11,13 +11,17 @@ const shell = read('ui/shell.js');
 const dock = read('ui/dock-model.js');
 const css = read('ui/style.css');
 const catalog = read('crates/app/src/catalog.rs');
-const commands = read('src-tauri/src/commands.rs');
+const commands = [
+  read('src-tauri/src/commands.rs'),
+  ...readdirSync(new URL('src-tauri/src/commands/', root)).filter((name) => name.endsWith('.rs')).sort().map((name) => read(`src-tauri/src/commands/${name}`)),
+].join('\n');
 const uiRooms = read('docs/desktop-ui-rooms.md');
 const compactionDocs = read('docs/context-compaction.md');
 const security = read('docs/desktop-security.md');
 const terminalDocs = read('docs/terminal.md');
 const hostTerminal = read('crates/host/src/terminal.rs');
 const hostLib = read('crates/host/src/lib.rs');
+const hostSources = [hostLib, ...readdirSync(new URL('crates/host/src/', root)).filter((name) => name.endsWith('.rs')).sort().map((name) => read(`crates/host/src/${name}`))].join('\n');
 const corePolicy = read('crates/core/src/security/policy.rs');
 const tauriLib = read('src-tauri/src/lib.rs');
 const xtermSource = read('ui/vendor/xterm.js');
@@ -276,9 +280,9 @@ assert.ok(hostTerminal.includes('forkpty') && hostTerminal.includes('TIOCSWINSZ'
 assert.ok(hostTerminal.includes('MAX_OUTPUT_BYTES') && hostTerminal.includes('MAX_READ_BYTES'), 'terminal output must be bounded');
 assert.ok(hostTerminal.includes('kill(-self.pid') && hostTerminal.includes('SIGKILL'), 'terminal close must kill the process group');
 assert.ok(hostTerminal.includes('sandbox_profile') && hostTerminal.includes('PermissionMode::WorkspaceWrite'), 'Workspace Write terminal must use Seatbelt');
-assert.ok(hostLib.includes('terminal.open') || hostLib.includes('terminal::OPEN_ACTION'), 'host must authorize terminal open');
-assert.ok(hostLib.includes('permission_denied'), 'host must audit Read Only terminal denials');
-assert.ok(hostLib.includes('TerminalError') && commands.includes('terminal_not_found'), 'terminal errors must map to stable IPC codes');
+assert.ok(hostSources.includes('terminal.open') || hostSources.includes('terminal::OPEN_ACTION'), 'host must authorize terminal open');
+assert.ok(hostSources.includes('permission_denied'), 'host must audit Read Only terminal denials');
+assert.ok(hostSources.includes('TerminalError') && commands.includes('terminal_not_found'), 'terminal errors must map to stable IPC codes');
 assert.ok(dock.includes('TERMINAL_KIND') && dock.includes('openTerminal'), 'dock model must support terminal tabs');
 assert.ok(shell.includes('openTerminalAction') && shell.includes('Dock.TERMINAL_KIND'), 'shell must open and label terminal tabs');
 assert.ok(workbenchSource.includes("kind: 'terminal'"), 'Workbench registry must include terminal tabs');
@@ -288,7 +292,7 @@ for (const command of ['terminal_read', 'terminal_input', 'terminal_resize', 'te
   assert.ok(app.includes(`'${command}'`), `terminal UI must use ${command}`);
 }
 assert.ok(app.includes('ui.terminal.guide_read_only') && app.includes('button.disabled = !!def.disabled'), 'Guide terminal card must be disabled with explanation in Read Only');
-assert.ok(hostLib.includes('pub fn set_permission_mode') && hostTerminal.includes('close_exceeding'), 'host must close terminals whose launch mode exceeds a downgraded permission mode');
+assert.ok(hostSources.includes('pub fn set_permission_mode') && hostTerminal.includes('close_exceeding'), 'host must close terminals whose launch mode exceeds a downgraded permission mode');
 assert.ok(terminalDocs.includes('set_permission_mode') && terminalDocs.includes('terminal_not_found'), 'terminal docs must record permission-mode downgrade closure');
 assert.ok(security.includes('Terminal permission downgrade') || security.includes('terminal_not_found'), 'security docs must record terminal permission downgrade closure');
 assert.ok(hostTerminal.includes('push_bytes') && hostTerminal.includes('ensure_utf8_locale'), 'host terminal must decode UTF-8 safely and force a UTF-8 locale');
