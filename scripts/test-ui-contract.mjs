@@ -505,6 +505,7 @@ for (const marker of ['parseAliases', 'orderProjects', 'resolveInitialProjectId'
 }
 const indexHtml = read('ui/index.html');
 assert.ok(indexHtml.includes('id="projectChip"') && indexHtml.includes('aria-haspopup="dialog"') && indexHtml.includes('id="projectSwitcher"') && indexHtml.includes('id="projectSearchInput"'), 'header must expose an accessible Project switcher');
+assert.ok(/id="projectChip"[^>]*data-tauri-drag-region="false"/.test(indexHtml), 'the project chip must opt out of the header drag region so its first click reaches the button');
 assert.ok(/id="projectSwitcher"[^>]*data-tauri-drag-region="false"/.test(indexHtml), 'the switcher must opt out of the header drag region so clicks on non-button areas are not swallowed by window dragging');
 const tauriConfig = JSON.parse(read('src-tauri/tauri.conf.json'));
 assert.equal(
