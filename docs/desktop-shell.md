@@ -93,7 +93,8 @@ delivers the first click to the WebView when the window is inactive, so a projec
 button does not require a second click just to activate Soma. Because AppKit does not dispatch
 a press while a window is still becoming key, the desktop host also installs a local
 mouse-down monitor (`src-tauri/src/first_click.rs`) that activates the app and makes the
-pointer window key before dispatch.
+pointer window key before dispatch whenever the app is inactive or the pointer window is not yet
+key.
 
 ## UI direction
 
