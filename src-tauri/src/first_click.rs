@@ -11,8 +11,9 @@ pub fn install() {
         let press = unsafe { event.as_ref() };
         if let Some(mtm) = MainThreadMarker::new() {
             if let Some(window) = press.window(mtm) {
-                // 窗口在后台可能仍保持 key 状态，必须按应用激活态判断。
-                if !NSApplication::sharedApplication(mtm).isActive() {
+                let app = NSApplication::sharedApplication(mtm);
+                // 应用可能已被 AppKit 标记为 active，但指针窗口仍在成为 key；两种情况都要先接管。
+                if needs_key(app.isActive(), window.isKeyWindow()) {
                     take_key(&window, mtm);
                 }
             }
@@ -40,4 +41,22 @@ fn take_key(window: &NSWindow, mtm: MainThreadMarker) {
         }
     }
     window.makeKeyAndOrderFront(None);
+}
+
+/// 首击前需要激活/提升 key window 的判定：应用未激活或窗口尚未成为 key window。
+fn needs_key(application_active: bool, window_key: bool) -> bool {
+    !application_active || !window_key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_key;
+
+    #[test]
+    fn requires_key_when_inactive_or_window_not_key() {
+        assert!(needs_key(false, false));
+        assert!(needs_key(false, true));
+        assert!(needs_key(true, false));
+        assert!(!needs_key(true, true));
+    }
 }
