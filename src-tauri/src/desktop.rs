@@ -4,12 +4,11 @@
 //! 非秘密字段写入 `provider.json`；模型可用后才允许发送消息。开发回显 provider
 //! 只用于本地验证，不写入持久配置，也不会覆盖环境变量指定的模型。
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
-use agent_app::agent::Cancellation;
 use agent_app::catalog::Translator;
+use agent_app::session::SessionService;
 use agent_app::skill::SkillRoot;
 use agent_core::conversation::ConversationScope;
 use agent_core::credentials::CredentialSecret;
@@ -312,12 +311,6 @@ struct DesktopSeed {
     permission_mode: PermissionModeHandle,
 }
 
-/// 当前正在运行的回合；请求 ID 防止迟到的清理误删下一轮。
-pub struct ActiveTurn {
-    pub request_id: Uuid,
-    pub cancellation: Cancellation,
-}
-
 /// 前端命令共享的宿主状态。
 pub struct AppState {
     seed: DesktopSeed,
@@ -325,8 +318,8 @@ pub struct AppState {
     runtime: RwLock<DesktopRuntime>,
     pub translator: Translator,
     pub conversation: ConversationScope,
-    /// 每个 Session 至多一个运行中的回合；不同 Session 可并发执行。
-    pub active: Mutex<HashMap<ConversationId, ActiveTurn>>,
+    /// 会话/Turn 应用服务；活跃回合约束跨宿主运行时重建保持。
+    pub sessions: SessionService,
 }
 
 impl AppState {
@@ -376,14 +369,14 @@ impl AppState {
     }
 
     /// 持久化权限模式；切换后清除既有会话委托，下一次动作按新权限处理。
+    /// 由宿主在同一把终端锁内更新模式并关闭超出新模式的终端。
     pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), HostError> {
         self.ensure_idle()?;
         let mut settings = read_settings(&self.seed.data_directory);
         settings.set_permission_mode(mode);
         write_settings(&self.seed.data_directory, &settings)
             .map_err(|_| HostError::InvalidConfig)?;
-        self.seed.permission_mode.set(mode);
-        Ok(())
+        self.host().set_permission_mode(mode)
     }
 
     /// 切换工作区根目录：仅允许空闲时选择已存在的绝对目录。
@@ -451,11 +444,7 @@ impl AppState {
     }
 
     fn ensure_idle(&self) -> Result<(), HostError> {
-        let active = self
-            .active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !active.is_empty() {
+        if !self.sessions.is_idle() {
             return Err(HostError::InvalidConfig);
         }
         Ok(())
@@ -570,12 +559,17 @@ fn build_runtime(
         reserved_output_tokens: assembly
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+        memory_profile_enabled: true,
+        memory_recall_enabled: true,
+        trip_context_enabled: true,
+        memory_extraction_enabled: true,
         ..Default::default()
     };
     let config = HostConfig {
         agent_did: seed.agent_did.clone(),
         owner: seed.owner,
         device_id: seed.device_id,
+        data_directory: seed.data_directory.clone(),
         conversation_database: seed.data_directory.join("conversation.sqlite"),
         audit_database: seed.data_directory.join("audit.sqlite"),
         grant_database: seed.data_directory.join("grants.sqlite"),
@@ -598,6 +592,7 @@ fn build_runtime(
         approver: action_approver,
         model_credential: assembly.credential,
         wasm_tools: Vec::new(),
+        plugin_hooks: Vec::new(),
         http_transport: Some(Arc::new(ReqwestHttpTransport::new()?)),
         mcp: McpSetup {
             servers: mcp_servers,
@@ -789,7 +784,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 0x5f3a_0000_0000_0000_0000_0000_0000_0001,
             )),
         },
-        active: Mutex::new(HashMap::new()),
+        sessions: SessionService::new(),
     });
     eprintln!("Soma desktop is ready (provider mode: {}).", provider.mode);
     Ok(())

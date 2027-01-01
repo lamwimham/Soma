@@ -189,7 +189,13 @@ async fn v6_migration_preserves_pending_questions_and_old_messages() {
     let connection = Connection::open(db.path()).unwrap();
     connection
         .execute_batch(
-            "ALTER TABLE conversation_messages DROP COLUMN source;
+            "DROP TABLE trip_events;
+             DROP TABLE trip_tasks;
+             DROP TABLE trip_bookings;
+             DROP TABLE trip_itinerary_items;
+             DROP TABLE trip_travelers;
+             DROP TABLE trips;
+             ALTER TABLE conversation_messages DROP COLUMN source;
         DROP TABLE question_batches;
         PRAGMA user_version = 6;",
         )
@@ -466,7 +472,13 @@ async fn migrates_v5_database_to_question_schema() {
         let connection = Connection::open(db.path()).unwrap();
         connection
             .execute_batch(
-                "ALTER TABLE conversation_messages DROP COLUMN source;
+                "DROP TABLE trip_events;
+                 DROP TABLE trip_tasks;
+                 DROP TABLE trip_bookings;
+                 DROP TABLE trip_itinerary_items;
+                 DROP TABLE trip_travelers;
+                 DROP TABLE trips;
+                 ALTER TABLE conversation_messages DROP COLUMN source;
                  DROP TABLE question_batches;
                  DROP TABLE user_questions;",
             )
@@ -501,7 +513,7 @@ async fn migrates_v5_database_to_question_schema() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8);
+    assert_eq!(version, 15);
 }
 
 #[tokio::test]

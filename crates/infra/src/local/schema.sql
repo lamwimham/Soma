@@ -105,10 +105,34 @@ CREATE TABLE memory_items (
     record TEXT NOT NULL CHECK (json_type(record) = 'object'),
     updated_seconds INTEGER NOT NULL,
     updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    sync_eligible INTEGER GENERATED ALWAYS AS (
+        CASE WHEN COALESCE(json_extract(record, '$.provenance.type'), '') IN ('user_authored', 'agent_confirmed')
+             AND COALESCE(json_extract(record, '$.scope_kind'), 'global') = 'global'
+             AND COALESCE(json_extract(record, '$.sensitivity'), 'normal') <> 'secret_ref'
+             AND COALESCE(json_extract(record, '$.status'), 'active') IN ('active', 'archived', 'superseded')
+        THEN 1 ELSE 0 END
+    ) VIRTUAL,
     PRIMARY KEY (agent_did, memory_id)
 ) STRICT;
 CREATE INDEX memory_by_recency
     ON memory_items (agent_did, updated_seconds DESC, updated_nanos DESC, memory_id);
+
+CREATE VIRTUAL TABLE memory_fts USING fts5(
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER memory_items_fts_insert AFTER INSERT ON memory_items BEGIN
+    INSERT INTO memory_fts (rowid, content)
+    VALUES (new.rowid, COALESCE(json_extract(new.record, '$.content'), ''));
+END;
+CREATE TRIGGER memory_items_fts_delete AFTER DELETE ON memory_items BEGIN
+    DELETE FROM memory_fts WHERE rowid = old.rowid;
+END;
+CREATE TRIGGER memory_items_fts_update AFTER UPDATE ON memory_items BEGIN
+    DELETE FROM memory_fts WHERE rowid = old.rowid;
+    INSERT INTO memory_fts (rowid, content)
+    VALUES (new.rowid, COALESCE(json_extract(new.record, '$.content'), ''));
+END;
 
 CREATE TABLE tool_attempts (
     agent_did TEXT NOT NULL,
@@ -201,3 +225,288 @@ CREATE INDEX question_batches_by_project
     ON question_batches (agent_did, project_id) WHERE status = 'open';
 CREATE INDEX question_batches_by_session
     ON question_batches (agent_did, conversation_id, seq DESC);
+
+-- 行程聚合（Trip Dossier）：所有表以 agent_did 为前导键，子记录随行程级联删除。
+CREATE TABLE trips (
+    agent_did TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, trip_id)
+) STRICT;
+CREATE INDEX trips_by_recency
+    ON trips (agent_did, updated_seconds DESC, updated_nanos DESC, trip_id);
+
+CREATE TABLE trip_travelers (
+    agent_did TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    traveler_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, trip_id, traveler_id),
+    FOREIGN KEY (agent_did, trip_id) REFERENCES trips (agent_did, trip_id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE trip_itinerary_items (
+    agent_did TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    itinerary_item_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    starts_at TEXT,
+    position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 4294967295),
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, trip_id, itinerary_item_id),
+    FOREIGN KEY (agent_did, trip_id) REFERENCES trips (agent_did, trip_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX trip_itinerary_order
+    ON trip_itinerary_items (agent_did, trip_id, starts_at, position, itinerary_item_id);
+
+CREATE TABLE trip_bookings (
+    agent_did TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    booking_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    starts_at TEXT,
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, trip_id, booking_id),
+    FOREIGN KEY (agent_did, trip_id) REFERENCES trips (agent_did, trip_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX trip_bookings_order
+    ON trip_bookings (agent_did, trip_id, starts_at, booking_id);
+
+CREATE TABLE trip_tasks (
+    agent_did TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    due_at TEXT,
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, trip_id, task_id),
+    FOREIGN KEY (agent_did, trip_id) REFERENCES trips (agent_did, trip_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX trip_tasks_order
+    ON trip_tasks (agent_did, trip_id, due_at, task_id);
+
+CREATE TABLE trip_events (
+    seq INTEGER PRIMARY KEY,
+    agent_did TEXT NOT NULL,
+    trip_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+    created_at TEXT NOT NULL,
+    UNIQUE (agent_did, event_id),
+    FOREIGN KEY (agent_did, trip_id) REFERENCES trips (agent_did, trip_id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX trip_events_by_trip
+    ON trip_events (agent_did, trip_id, seq DESC);
+
+-- v11: 会话历史/压缩摘要的 FTS5 索引。消息使用正 rowid=message_id，checkpoint 使用负 rowid=-seq。
+CREATE VIRTUAL TABLE session_fts USING fts5(
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER conversation_messages_session_fts_insert AFTER INSERT ON conversation_messages BEGIN
+    INSERT INTO session_fts (rowid, content)
+    SELECT new.message_id, new.text
+    WHERE new.text IS NOT NULL AND length(trim(new.text)) > 0;
+END;
+CREATE TRIGGER conversation_messages_session_fts_delete AFTER DELETE ON conversation_messages BEGIN
+    DELETE FROM session_fts WHERE rowid = old.message_id;
+END;
+CREATE TRIGGER compaction_checkpoints_session_fts_insert AFTER INSERT ON compaction_checkpoints BEGIN
+    INSERT INTO session_fts (rowid, content)
+    VALUES (-new.seq, new.summary);
+END;
+CREATE TRIGGER compaction_checkpoints_session_fts_delete AFTER DELETE ON compaction_checkpoints BEGIN
+    DELETE FROM session_fts WHERE rowid = -old.seq;
+END;
+
+-- v12: 本地可选 embedding 向量存储（按引用删除时级联清理）。
+CREATE TABLE memory_embeddings (
+    agent_did TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    model TEXT NOT NULL CHECK (length(model) > 0),
+    vector BLOB NOT NULL,
+    updated_seconds INTEGER NOT NULL,
+    updated_nanos INTEGER NOT NULL CHECK (updated_nanos BETWEEN 0 AND 1999999999),
+    PRIMARY KEY (agent_did, memory_id, model),
+    FOREIGN KEY (agent_did, memory_id) REFERENCES memory_items (agent_did, memory_id) ON DELETE CASCADE
+) STRICT;
+-- v13/v14: 记忆同步变更日志、删除墓碑、密文 outbox、设备游标与显式启用开关。
+CREATE TABLE memory_sync_changes (
+    seq INTEGER PRIMARY KEY,
+    agent_did TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    origin_device_id TEXT,
+    changed_at TEXT NOT NULL,
+    deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+    record TEXT NOT NULL CHECK (json_type(record) = 'object')
+) STRICT;
+CREATE INDEX memory_sync_changes_by_agent
+    ON memory_sync_changes (agent_did, seq);
+
+CREATE TABLE memory_sync_tombstones (
+    agent_did TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    origin_device_id TEXT,
+    deleted_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent_did, memory_id)
+) STRICT;
+
+CREATE TABLE memory_sync_outbox (
+    seq INTEGER PRIMARY KEY,
+    agent_did TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    envelope_id TEXT NOT NULL UNIQUE,
+    document_id TEXT NOT NULL,
+    ciphertext BLOB NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'acked')),
+    created_at TEXT NOT NULL,
+    acked_at TEXT,
+    CHECK ((state = 'acked') = (acked_at IS NOT NULL))
+) STRICT;
+CREATE INDEX memory_sync_outbox_pending
+    ON memory_sync_outbox (agent_did, device_id, state, seq);
+
+CREATE TABLE memory_sync_state (
+    agent_did TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    last_change_seq INTEGER NOT NULL DEFAULT 0,
+    last_pull_cursor INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent_did, device_id)
+) STRICT;
+
+CREATE TABLE memory_sync_enabled (
+    agent_did TEXT PRIMARY KEY,
+    enabled_at TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER memory_sync_changes_insert AFTER INSERT ON memory_items
+WHEN new.sync_eligible = 1
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = new.agent_did)
+BEGIN
+    INSERT INTO memory_sync_changes
+        (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
+    VALUES (
+        new.agent_did,
+        new.memory_id,
+        COALESCE(json_extract(new.record, '$.revision'), 0),
+        json_extract(new.record, '$.origin_device_id'),
+        COALESCE(json_extract(new.record, '$.updated_at'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        0,
+        new.record
+    );
+
+END;
+
+CREATE TABLE IF NOT EXISTS memory_maintenance_jobs (
+    job_id TEXT PRIMARY KEY,
+    agent_did TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'failed', 'completed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    available_at TEXT NOT NULL,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (agent_did, checkpoint_id)
+);
+
+CREATE INDEX IF NOT EXISTS memory_maintenance_jobs_ready
+    ON memory_maintenance_jobs (agent_did, state, available_at, created_at);
+
+CREATE TRIGGER memory_sync_changes_update AFTER UPDATE ON memory_items
+WHEN new.sync_eligible = 1
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = new.agent_did)
+ -- 使用统计（last_used_at/use_count）是本地行为，不产生同步流量。
+ AND json_remove(new.record, '$.last_used_at', '$.use_count')
+     <> json_remove(old.record, '$.last_used_at', '$.use_count')
+BEGIN
+    INSERT INTO memory_sync_changes
+        (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
+    VALUES (
+        new.agent_did,
+        new.memory_id,
+        COALESCE(json_extract(new.record, '$.revision'), 0),
+        json_extract(new.record, '$.origin_device_id'),
+        COALESCE(json_extract(new.record, '$.updated_at'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        0,
+        new.record
+    );
+END;
+
+-- 条目从可同步范围移出（如敏感级别提升）时产生删除变更，避免远端保留旧副本。
+CREATE TRIGGER memory_sync_changes_withdraw AFTER UPDATE ON memory_items
+WHEN old.sync_eligible = 1
+ AND new.sync_eligible = 0
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = old.agent_did)
+BEGIN
+    INSERT INTO memory_sync_changes
+        (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
+    VALUES (
+        old.agent_did,
+        old.memory_id,
+        COALESCE(json_extract(old.record, '$.revision'), 0) + 1,
+        json_extract(old.record, '$.origin_device_id'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        1,
+        json_object('memory_id', old.memory_id)
+    );
+    INSERT INTO memory_sync_tombstones
+        (agent_did, memory_id, revision, origin_device_id, deleted_at, updated_at)
+    VALUES (
+        old.agent_did,
+        old.memory_id,
+        COALESCE(json_extract(old.record, '$.revision'), 0) + 1,
+        json_extract(old.record, '$.origin_device_id'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    )
+    ON CONFLICT (agent_did, memory_id) DO UPDATE SET
+        revision = excluded.revision,
+        origin_device_id = excluded.origin_device_id,
+        deleted_at = excluded.deleted_at,
+        updated_at = excluded.updated_at;
+END;
+
+CREATE TRIGGER memory_sync_changes_delete AFTER DELETE ON memory_items
+WHEN old.sync_eligible = 1
+ AND EXISTS (SELECT 1 FROM memory_sync_enabled WHERE agent_did = old.agent_did)
+BEGIN
+    INSERT INTO memory_sync_changes
+        (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
+    VALUES (
+        old.agent_did,
+        old.memory_id,
+        COALESCE(json_extract(old.record, '$.revision'), 0) + 1,
+        json_extract(old.record, '$.origin_device_id'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        1,
+        json_object('memory_id', old.memory_id)
+    );
+    INSERT INTO memory_sync_tombstones
+        (agent_did, memory_id, revision, origin_device_id, deleted_at, updated_at)
+    VALUES (
+        old.agent_did,
+        old.memory_id,
+        COALESCE(json_extract(old.record, '$.revision'), 0) + 1,
+        json_extract(old.record, '$.origin_device_id'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    )
+    ON CONFLICT (agent_did, memory_id) DO UPDATE SET
+        revision = excluded.revision,
+        origin_device_id = excluded.origin_device_id,
+        deleted_at = excluded.deleted_at,
+        updated_at = excluded.updated_at;
+END;

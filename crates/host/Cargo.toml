@@ -7,6 +7,11 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+default = ["wasm-plugins"]
+# 本地 Wasm 工具运行时；桌面端以 default-features = false 关闭，需要时再打开。
+wasm-plugins = ["agent-infra/wasm-runtime"]
+
 [dependencies]
 agent-core = { workspace = true }
 agent-app = { workspace = true }
@@ -16,7 +21,9 @@ reqwest = { workspace = true }
 
 async-trait = { workspace = true }
 chrono = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
@@ -25,6 +32,7 @@ uuid = { workspace = true }
 wat = "1"
 zeroize = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+rusqlite = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }

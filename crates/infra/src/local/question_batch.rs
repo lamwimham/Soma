@@ -167,7 +167,13 @@ pub(super) fn cancel_for_project(
     connection
         .execute(
             "UPDATE question_batches SET status = 'cancelled'
-             WHERE agent_did = ?1 AND project_id = ?2 AND status = 'open'",
+             WHERE agent_did = ?1 AND status = 'open'
+               AND (
+                   project_id = ?2 OR conversation_id IN (
+                       SELECT conversation_id FROM conversations
+                       WHERE agent_did = ?1 AND project_id = ?2
+                   )
+               )",
             params![agent_did.as_str(), Uuid::from(project_id).to_string()],
         )
         .map_err(storage)

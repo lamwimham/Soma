@@ -18,7 +18,7 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 
 # 3. 引入具体技术栈 (例如 Wasm 沙箱)
-wasmtime = { workspace = true }
+wasmtime = { workspace = true, optional = true }
 chrono = { workspace = true }
 rusqlite = { workspace = true }
 zeroize = { workspace = true }
@@ -27,6 +27,15 @@ reqwest = { workspace = true }
 uuid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[features]
+default = []
+# 可选的 Wasm 运行时（wasmtime）。桌面端不启用，由需要的宿主显式打开，
+# 避免把 JIT 编译器与 WAT 解析器无条件链接进二进制。
+wasm-runtime = ["dep:wasmtime"]
 
 [dev-dependencies]
 wat = "1"

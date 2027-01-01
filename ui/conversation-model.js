@@ -10,6 +10,31 @@ const TURN_STATUSES = new Set([
   'interrupted',
 ]);
 const BLOCK_KINDS = new Set(['reasoning', 'text', 'tool_call']);
+const HOOK_OUTCOMES = new Set(['ok', 'denied', 'failed', 'skipped']);
+
+function normalizeHookRuns(value) {
+  if (!Array.isArray(value)) return [];
+  const runs = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    if (!name) continue;
+    const durationMs =
+      typeof raw.duration_ms === 'number' && Number.isFinite(raw.duration_ms) && raw.duration_ms >= 0
+        ? raw.duration_ms
+        : 0;
+    runs.push({
+      point: typeof raw.point === 'string' ? raw.point : '',
+      name,
+      source: typeof raw.source === 'string' ? raw.source : '',
+      durationMs,
+      // 未知结果按失败展示，避免把无法识别的 hook 结果显示成成功。
+      outcome: HOOK_OUTCOMES.has(raw.outcome) ? raw.outcome : 'failed',
+      decisionCode: typeof raw.decision_code === 'string' ? raw.decision_code : '',
+    });
+  }
+  return runs;
+}
 
 function normalizeMessageId(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -42,37 +67,42 @@ function normalizeTurnStatus(value) {
   return typeof value === 'string' && TURN_STATUSES.has(value) ? value : '';
 }
 
-function toolPath(tool, name) {
+// 没有结果体或结果体不含 exit_code 时无法判断退出状态，不能据此把工具判成失败。
+const UNKNOWN_SCRIPT_EXIT_CODE = Symbol('unknown script exit code');
+
+function toolExitCode(tool) {
   const body = typeof tool.body === 'string' ? tool.body : '';
-  if (body) {
-    try {
-      const data = JSON.parse(body);
-      if (data && typeof data.path === 'string' && data.path) return data.path;
-    } catch (_) {
-      const match = /"path"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(body);
-      if (match) {
-        try {
-          const path = JSON.parse(`"${match[1]}"`);
-          if (typeof path === 'string' && path) return path;
-        } catch (_) {
-          // 忽略无法解码的截断路径。
-        }
-      }
+  if (!body) return UNKNOWN_SCRIPT_EXIT_CODE;
+  try {
+    const data = JSON.parse(body);
+    if (!data || typeof data !== 'object' || !Object.prototype.hasOwnProperty.call(data, 'exit_code')) {
+      return UNKNOWN_SCRIPT_EXIT_CODE;
     }
+    if (typeof data.exit_code === 'number') return data.exit_code;
+    return data.exit_code === null ? null : UNKNOWN_SCRIPT_EXIT_CODE;
+  } catch (_) {
+    // 历史结果体会在 4000 字符处截断，字段顺序保证 exit_code 位于正文之前。
+    const match = /"exit_code"\s*:\s*(-?\d+)/.exec(body);
+    if (match) return Number.parseInt(match[1], 10);
+    if (/"exit_code"\s*:\s*null/.test(body)) return null;
+    return UNKNOWN_SCRIPT_EXIT_CODE;
   }
-  if (name === 'write_file') {
-    const match = /^File written:\s*(.+)$/.exec(String(tool.summary || ''));
-    if (match) return match[1].trim();
-  }
-  return '';
 }
+
 
 function resolveToolState(tool) {
   if (tool.outcome === 'error') {
     const code = typeof tool.body === 'string' ? tool.body.trim() : '';
     return code === 'cancelled' || code === 'not_executed' ? 'stopped' : 'error';
   }
-  if (tool.outcome === 'result') return 'ok';
+  if (tool.outcome === 'result') {
+    // 脚本退出码非零或被信号终止（null）按失败展示；结果数据本身保持不变。
+    if (tool.name === 'run_script') {
+      const exitCode = toolExitCode(tool);
+      if (exitCode !== UNKNOWN_SCRIPT_EXIT_CODE && exitCode !== 0) return 'error';
+    }
+    return 'ok';
+  }
   return 'preparing';
 }
 
@@ -90,7 +120,11 @@ function projectTool(tool) {
     body: typeof tool.body === 'string' ? tool.body : null,
     interactionId: tool.interaction_id || null,
     durationMs: readDurationMs(tool),
-    path: toolPath(tool, name),
+    path: typeof tool.path === 'string' ? tool.path : '',
+    exitCode:
+      typeof tool.exit_code === 'number' && Number.isInteger(tool.exit_code)
+        ? tool.exit_code
+        : null,
   };
 }
 
@@ -257,6 +291,7 @@ function finalizeTurn(shell, meta) {
     (count, block) => count + (block.kind === 'tool_call' ? 1 : 0),
     0,
   );
+  const hookRuns = normalizeHookRuns(override && override.hookRuns);
   return {
     id: shell.id,
     user: shell.user,
@@ -274,6 +309,7 @@ function finalizeTurn(shell, meta) {
         }
       : null,
     toolCount,
+    ...(hookRuns.length ? { hookRuns } : {}),
   };
 }
 

@@ -41,7 +41,7 @@ impl QuestionStore for SqliteAgentStore {
         question_id: QuestionId,
     ) -> Result<UserQuestion, QuestionStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             get_question_in(connection, &agent_did, question_id)
         })
         .await
@@ -242,26 +242,9 @@ impl QuestionStore for SqliteAgentStore {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| unavailable())?;
-            let project = Uuid::from(project_id).to_string();
-            let changed = tx
-                .execute(
-                    "UPDATE user_questions
-                     SET status = 'cancelled', updated_at = ?1
-                     WHERE agent_did = ?2
-                       AND status IN ('pending', 'answered') AND consumed_at IS NULL
-                       AND (
-                           project_id = ?3 OR conversation_id IN (
-                               SELECT conversation_id FROM conversations
-                               WHERE agent_did = ?2 AND project_id = ?3
-                           )
-                       )",
-                    params![now.to_rfc3339(), agent_did.as_str(), project],
-                )
-                .map_err(|_| unavailable())?;
-            let cancelled_batches =
-                question_batch::cancel_for_project(&tx, &agent_did, project_id)?;
+            let count = cancel_project_questions(&tx, &agent_did, project_id, now)?;
             tx.commit().map_err(|_| unavailable())?;
-            Ok(changed + cancelled_batches)
+            Ok(count)
         })
         .await
     }
@@ -282,6 +265,33 @@ impl QuestionStore for SqliteAgentStore {
         })
         .await
     }
+}
+
+/// 在调用方事务内取消项目关联会话的待处理/未交付提问与开放批次。
+pub(super) fn cancel_project_questions(
+    connection: &Connection,
+    agent_did: &AgentDid,
+    project_id: ProjectId,
+    now: DateTime<Utc>,
+) -> Result<usize, QuestionStoreError> {
+    let project = Uuid::from(project_id).to_string();
+    let changed = connection
+        .execute(
+            "UPDATE user_questions
+             SET status = 'cancelled', updated_at = ?1
+             WHERE agent_did = ?2
+               AND status IN ('pending', 'answered') AND consumed_at IS NULL
+               AND (
+                   project_id = ?3 OR conversation_id IN (
+                       SELECT conversation_id FROM conversations
+                       WHERE agent_did = ?2 AND project_id = ?3
+                   )
+               )",
+            params![now.to_rfc3339(), agent_did.as_str(), project],
+        )
+        .map_err(|_| unavailable())?;
+    let cancelled_batches = question_batch::cancel_for_project(connection, agent_did, project_id)?;
+    Ok(changed + cancelled_batches)
 }
 
 pub(super) fn resolve_for_turn(

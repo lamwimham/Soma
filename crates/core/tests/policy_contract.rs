@@ -8,7 +8,7 @@ use agent_plugin_sdk::manifest::{PluginCapability, PluginManifest, PluginRuntime
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const POLICY_JSON: &str = include_str!("fixtures/desktop-policy-v1.json");
+const POLICY_JSON: &str = include_str!("fixtures/policy-contract-v1.json");
 const VERIFIED: SubjectTrust = SubjectTrust::Verified;
 
 fn facts(id: &str) -> ActionFacts {
@@ -29,7 +29,7 @@ fn facts(id: &str) -> ActionFacts {
             destination: ActionDestination::Local,
             plugin: None,
         },
-        policy_revision: 7.try_into().unwrap(),
+        policy_revision: 11.try_into().unwrap(),
     }
 }
 
@@ -98,6 +98,41 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
             Some(L1),
         ),
         (
+            "workspace.list",
+            ActionDestination::Local,
+            Allow,
+            AllowedByPolicy,
+            Some(L1),
+        ),
+        (
+            "workspace.read",
+            ActionDestination::Local,
+            Allow,
+            AllowedByPolicy,
+            Some(L1),
+        ),
+        (
+            "workspace.glob",
+            ActionDestination::Local,
+            Allow,
+            AllowedByPolicy,
+            Some(L1),
+        ),
+        (
+            "workspace.grep",
+            ActionDestination::Local,
+            Allow,
+            AllowedByPolicy,
+            Some(L1),
+        ),
+        (
+            "workspace.list_scripts",
+            ActionDestination::Local,
+            Allow,
+            AllowedByPolicy,
+            Some(L1),
+        ),
+        (
             "workspace.script",
             ActionDestination::Local,
             RequireApproval,
@@ -120,6 +155,13 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
         ),
         (
             "terminal.close",
+            ActionDestination::Local,
+            RequireApproval,
+            ApprovalRequiredByPolicy,
+            Some(L2),
+        ),
+        (
+            "hook.run",
             ActionDestination::Local,
             RequireApproval,
             ApprovalRequiredByPolicy,
@@ -189,7 +231,7 @@ fn desktop_catalog_makes_scoped_local_and_outbound_decisions() {
         assert_eq!(result.decision(), decision, "{id}");
         assert_eq!(result.reason(), reason, "{id}");
         assert_eq!(result.risk(), risk, "{id}");
-        assert_eq!(result.policy_revision().unwrap().get(), 7);
+        assert_eq!(result.policy_revision().unwrap().get(), 11);
         assert_eq!(result.binding(), action.binding());
         assert_eq!(result.constraints().is_none(), decision == Deny);
         assert_eq!(result, policy.evaluate(&action, VERIFIED, None));
@@ -207,7 +249,7 @@ fn scope_trust_and_revision_fail_closed() {
     let mut sensitive = facts("memory.read");
     sensitive.target.data_scope = DataScope::Sensitive;
     let mut stale = facts("memory.read");
-    stale.policy_revision = 6.try_into().unwrap();
+    stale.policy_revision = 7.try_into().unwrap();
 
     for (facts, trust, reason) in [
         (cross_agent, VERIFIED, CrossAgentResource),
@@ -249,7 +291,7 @@ fn invalid_and_missing_policy_deny_without_a_revision() {
         assert_eq!(result.reason(), PolicyReason::InvalidPolicy, "{invalid}");
         assert_eq!(result.policy_revision(), None);
     }
-    let empty = LocalPolicy::load(Some(r#"{"schema_version":1,"revision":7,"rules":[]}"#));
+    let empty = LocalPolicy::load(Some(r#"{"schema_version":1,"revision":11,"rules":[]}"#));
     assert_eq!(
         empty.evaluate(&action, VERIFIED, None).reason(),
         PolicyReason::ActionNotAllowed
@@ -276,7 +318,7 @@ fn overlapping_rules_raise_risk_and_explicit_denial_takes_precedence() {
             "decision": "require_approval",
             "reason": "approval_required_by_policy",
             "risk": "l2",
-            "policy_revision": 7,
+            "policy_revision": 11,
             "constraints": {"max_data_scope": "public", "plugin_capability": null},
         })
     );
@@ -415,7 +457,7 @@ fn mcp_approval_is_scoped_to_the_configured_endpoint_and_tool() {
 fn network_policy() -> LocalPolicy {
     let document = json!({
         "schema_version": 1,
-        "revision": 7,
+        "revision": 11,
         "rules": [{
             "action_id": "wasm.network_outbound",
             "destination": "https://api.example.test/net",
@@ -443,6 +485,7 @@ fn network_manifest(capabilities: Vec<PluginCapability>) -> PluginManifest {
         },
         capabilities,
         dependencies: Default::default(),
+        hooks: None,
     }
 }
 
@@ -516,5 +559,44 @@ fn wasm_network_outbound_requires_capability_and_destination_binding() {
             )
             .decision(),
         Deny
+    );
+}
+
+#[test]
+fn hook_run_https_destination_requires_matching_endpoint_rule() {
+    use PolicyDecision::*;
+    use PolicyReason::*;
+    use RiskLevel::*;
+
+    let policy = LocalPolicy::load(Some(
+        r#"{
+            "schema_version": 1,
+            "revision": 3,
+            "rules": [
+                {"action_id": "hook.run", "max_data_scope": "agent_private"},
+                {"action_id": "hook.run", "destination": "https://api.example.test/hooks", "max_data_scope": "agent_private"}
+            ]
+        }"#,
+    ));
+    let evaluate = |destination: ActionDestination| {
+        let mut action = facts("hook.run");
+        action.target.data_scope = DataScope::AgentPrivate;
+        action.target.destination = destination;
+        action.policy_revision = 3.try_into().unwrap();
+        let action = prepare(action);
+        let result = policy.evaluate(&action, VERIFIED, None);
+        (result.decision(), result.reason(), result.risk())
+    };
+    assert_eq!(
+        evaluate(ActionDestination::Local),
+        (RequireApproval, ApprovalRequiredByPolicy, Some(L2))
+    );
+    assert_eq!(
+        evaluate(endpoint("hooks")),
+        (RequireApproval, ApprovalRequiredByPolicy, Some(L2))
+    );
+    assert_eq!(
+        evaluate(endpoint("other")),
+        (Deny, DestinationNotAllowed, Some(L2))
     );
 }

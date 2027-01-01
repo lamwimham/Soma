@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use agent_app::agent::AgentLoopConfig;
 use agent_app::{
-    Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, PERMISSION_DENIED, TOOL_FAILED,
+    local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
+    PERMISSION_DENIED, TOOL_FAILED,
 };
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
@@ -76,11 +77,13 @@ pub(crate) fn ask_question_definition() -> ModelToolDefinition {
     }
 }
 
+#[derive(Clone)]
 struct BatchArguments {
     questions: Vec<BatchQuestion>,
     blocking: bool,
 }
 
+#[derive(Clone)]
 enum AskArguments {
     Single(ParsedQuestion),
     Batch(BatchArguments),
@@ -111,6 +114,7 @@ fn parse_arguments(arguments: &Value) -> Result<AskArguments, &'static str> {
     }
 }
 
+#[derive(Clone)]
 struct ParsedQuestion {
     kind: QuestionKind,
     prompt: String,
@@ -239,11 +243,11 @@ impl ToolExecutor for AskQuestionExecutor {
         arguments: &Value,
         _config: &AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
-        parse_arguments(arguments)?;
-        Ok(Invocation::External {
-            name: ASK_QUESTION_TOOL.to_owned(),
-            arguments: arguments.clone(),
-        })
+        let parsed = parse_arguments(arguments)?;
+        Ok(Invocation::Local(LocalInvocation::new(
+            ASK_QUESTION_TOOL,
+            parsed,
+        )))
     }
 
     async fn execute(
@@ -252,15 +256,8 @@ impl ToolExecutor for AskQuestionExecutor {
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
-        let Invocation::External { name, arguments } = invocation else {
+        let Some(parsed) = local_payload::<AskArguments>(invocation, ASK_QUESTION_TOOL) else {
             return error(TOOL_FAILED);
-        };
-        if name != ASK_QUESTION_TOOL {
-            return error(TOOL_FAILED);
-        }
-        let parsed = match parse_arguments(arguments) {
-            Ok(parsed) => parsed,
-            Err(code) => return error(code),
         };
         let Some(now) = (self.clock)() else {
             return error(TOOL_FAILED);
@@ -273,6 +270,7 @@ impl ToolExecutor for AskQuestionExecutor {
             return error(PERMISSION_DENIED);
         }
         let project_id = assignment.and_then(|assignment| assignment.project_id);
+        let parsed = parsed.clone();
         let parsed = match parsed {
             AskArguments::Single(question) => question,
             AskArguments::Batch(arguments) => {

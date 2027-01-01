@@ -97,8 +97,10 @@ there.
 ## Package (macOS)
 
 The macOS bundle sets `LSMinimumSystemVersion` to `14.0` for the Apple-silicon target.
-`Entitlements.plist` enables Wasmtime JIT under the hardened runtime. Build a local, unsigned
-package from the repository root:
+Desktop builds disable the optional Wasm runtime (`agent-host` default feature `wasm-plugins`
+is off), so `Entitlements.plist` requests no JIT entitlement; restore
+`com.apple.security.cs.allow-jit` if you package a build with `wasm-plugins` enabled. Build a
+local, unsigned package from the repository root:
 
 ```sh
 cargo tauri build --no-sign --bundles app,dmg
@@ -117,8 +119,8 @@ Artifacts:
 - `src-tauri/target/release/bundle/macos/Soma.app`
 - `src-tauri/target/release/bundle/dmg/Soma_<version>_<arch>.dmg`
 
-Developer ID signing, hardened runtime, the JIT entitlement, and the signed DMG can be verified
-locally with `codesign --verify --deep --strict --verbose=2` and `codesign -dv --verbose=4`.
+Developer ID signing, hardened runtime, and the signed DMG can be verified locally with
+`codesign --verify --deep --strict --verbose=2` and `codesign -dv --verbose=4`.
 Notarization is skipped when Apple credentials are not configured; Tauri requires
 `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key. An unnotarized
 signed app is rejected by Gatekeeper with `source=Unnotarized Developer ID`. Notarization and
@@ -146,8 +148,9 @@ values. Secrets and raw audit bodies are never returned.
   or request those OS authorization prompts.
 - The window loads local assets with a restrictive CSP; `withGlobalTauri` exposes only the
   IPC and event APIs the static UI uses.
-- `crates/host/src/dev-policy.json` is the development policy fixture used by the host model
-  assembly. A release host must load a reviewed policy document.
+- The host model assembly generates the desktop policy from
+  `agent_core::security::policy::DesktopPolicyBuilder` (revision increments on destination/MCP
+  composition). A release host must load a reviewed policy document.
 - The desktop issues app-signed approval evidence automatically for every policy-gated L2
   action, including model sends, external tools, and MCP calls. There is no approval card,
   session delegation, or OS presence adapter; the existing challenge, grant, credential, and

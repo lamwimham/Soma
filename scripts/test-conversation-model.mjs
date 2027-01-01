@@ -82,6 +82,7 @@ check('projects legacy history into turns, steps, process items, and a visible f
           name: 'write_file',
           outcome: 'result',
           summary: 'File written: notes/todo.txt',
+          path: 'notes/todo.txt',
           body: '{"path":"notes/todo.txt","bytes":3}',
         },
       ],
@@ -168,6 +169,8 @@ check('projects optional ordered blocks with reasoning, tools, and final answer 
           name: 'run_script',
           outcome: 'result',
           summary: 'Tool completed.',
+          path: 'scripts/demo.py',
+          exit_code: 0,
           body: '{"path":"scripts/demo.py","exit_code":0}',
           duration_ms: 320,
           state: 'running',
@@ -252,7 +255,7 @@ check('appends unreferenced tool calls and handles malformed records safely', ()
   assert.deepEqual(onlyInvalid, []);
 });
 
-check('normalizes tool states, durations, and target paths from legacy fields', () => {
+check('normalizes tool states, durations, and structured paths without parsing bodies', () => {
   const tools = [
     {
       call_id: 'a',
@@ -260,13 +263,14 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
       outcome: 'result',
       summary: 'File written: docs/a.md',
       body: '…',
+      path: 'docs/a.md',
       duration_ms: 40,
     },
     {
       call_id: 'b',
       name: 'write_file',
       outcome: 'result',
-      summary: 'File written: ignored.txt',
+      summary: 'File written: docs/a.md',
       body: '{"path":"notes/b.txt","bytes":2}',
     },
     {
@@ -299,6 +303,15 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
     },
     { call_id: 'g', name: 'custom', state: 'preparing' },
     { call_id: 'h', name: 'custom', state: 'running', duration_ms: -1 },
+    {
+      call_id: 'i',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Tool completed.',
+      path: 'scripts/check.py',
+      exit_code: 2,
+      body: '{"path":"scripts/check.py","exit_code":2}',
+    },
   ];
   const turns = projectConversation([
     { message_id: 30, role: 'user', text: 'tools' },
@@ -309,7 +322,7 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
   assert.equal(projected[0].state, 'ok');
   assert.equal(projected[0].path, 'docs/a.md');
   assert.equal(projected[0].durationMs, 40);
-  assert.equal(projected[1].path, 'notes/b.txt');
+  assert.equal(projected[1].path, '', 'missing structured path is not recovered from body or summary');
   assert.equal(projected[2].state, 'stopped');
   assert.equal(projected[3].state, 'stopped');
   assert.equal(projected[4].state, 'error');
@@ -317,6 +330,8 @@ check('normalizes tool states, durations, and target paths from legacy fields', 
   assert.equal(projected[6].state, 'preparing');
   assert.equal(projected[7].state, 'preparing');
   assert.equal(projected[7].durationMs, null);
+  assert.equal(projected[8].path, 'scripts/check.py');
+  assert.equal(projected[8].exitCode, 2);
   assert.equal(turns[0].durationMs, null, 'missing timestamps produce no computed duration');
 });
 
@@ -350,6 +365,134 @@ check('applies optional turn metadata overrides without changing IDs', () => {
     turnMeta: { 'turn-40': { status: 'running', durationMs: 0 } },
   });
   assert.equal(zeroDuration[0].durationMs, 0);
+});
+
+check('marks non-zero or signal-ended script results as failed while exit code zero stays successful', () => {
+  const tools = [
+    {
+      call_id: 's0',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script completed.',
+      body: '{"path":"scripts/demo.py","interpreter":"python3","exit_code":0,"stdout":"","stderr":""}',
+    },
+    {
+      call_id: 's1',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script exited with code 1',
+      body: '{"path":"scripts/demo.py","interpreter":"python3","exit_code":1,"stdout":"","stderr":"boom"}',
+    },
+    {
+      call_id: 's2',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script exited with code 2',
+      body: `{"path":"scripts/truncated.py","interpreter":"python3","exit_code":2,"stdout":"${'x'.repeat(4000)}`,
+    },
+    {
+      call_id: 's3',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script ended without an exit code.',
+      body: '{"path":"scripts/killed.py","interpreter":"python3","exit_code":null,"stdout":"","stderr":""}',
+    },
+    {
+      call_id: 's4',
+      name: 'write_file',
+      outcome: 'result',
+      summary: 'File written: notes/a.txt',
+      body: '{"path":"notes/a.txt","bytes":2}',
+    },
+    {
+      call_id: 's5',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script completed.',
+    },
+    {
+      call_id: 's6',
+      name: 'run_script',
+      outcome: 'result',
+      summary: 'Script completed.',
+      body: '{"path":"scripts/legacy.py","interpreter":"python3","stdout":"ok"}',
+    },
+  ];
+  const turns = projectConversation([
+    { message_id: 50, role: 'user', text: 'run scripts' },
+    { message_id: 51, role: 'assistant', tool_calls: tools },
+  ]);
+  const states = turns[0].processItems.map((block) => block.tool.state);
+  assert.deepEqual(states, ['ok', 'error', 'error', 'error', 'ok', 'ok', 'ok']);
+});
+
+check('projects normalized hook runs from turn meta and omits the field when empty', () => {
+  const messages = [
+    { message_id: 60, role: 'user', text: 'run a hook' },
+    { message_id: 61, role: 'assistant', text: 'Done.' },
+  ];
+  const plain = projectConversation(messages);
+  assert.equal('hookRuns' in plain[0], false);
+
+  const turns = projectConversation(messages, {
+    turnMeta: {
+      'turn-60': {
+        status: 'completed',
+        hookRuns: [
+          {
+            point: 'pre_tool_use',
+            name: 'guard',
+            source: 'user',
+            duration_ms: 12,
+            outcome: 'denied',
+            decision_code: 'hook_denied',
+          },
+          { point: 'post_tool_use', name: 'memory-context', source: 'builtin', outcome: 'ok' },
+          { name: '  ', outcome: 'failed' },
+          { name: 'mystery', duration_ms: -4, outcome: 'unknown' },
+          null,
+        ],
+      },
+    },
+  });
+  assert.deepEqual(turns[0].hookRuns, [
+    {
+      point: 'pre_tool_use',
+      name: 'guard',
+      source: 'user',
+      durationMs: 12,
+      outcome: 'denied',
+      decisionCode: 'hook_denied',
+    },
+    {
+      point: 'post_tool_use',
+      name: 'memory-context',
+      source: 'builtin',
+      durationMs: 0,
+      outcome: 'ok',
+      decisionCode: '',
+    },
+    {
+      point: '',
+      name: 'mystery',
+      source: '',
+      durationMs: 0,
+      outcome: 'failed',
+      decisionCode: '',
+    },
+  ]);
+
+  const failed = projectConversation([{ message_id: 70, role: 'user', text: 'blocked' }], {
+    turnMeta: {
+      'turn-70': {
+        status: 'failed',
+        hookRuns: [{ point: 'user_prompt_submit', name: 'block', source: 'user', outcome: 'denied' }],
+      },
+    },
+  });
+  assert.equal(failed[0].status, 'failed');
+  assert.equal(failed[0].hookRuns.length, 1);
+  assert.equal(failed[0].hookRuns[0].outcome, 'denied');
 });
 
 console.log(`\n${passed} conversation model checks passed`);

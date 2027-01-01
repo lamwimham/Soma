@@ -25,6 +25,7 @@ import {
   eventMatchesTarget,
   responseMatchesTarget,
   targetArgs,
+  turnArgs,
 } from './session-state.js';
 import { createShell } from './shell.js';
 import {
@@ -42,11 +43,22 @@ const listen = (event, handler) => tauri.event.listen(event, handler);
 const TOOL_TITLE_KEYS = Object.freeze({
   write_file: 'ui.conversation.tool.write_file',
   run_script: 'ui.conversation.tool.run_script',
+  list_scripts: 'ui.conversation.tool.list_scripts',
   ask_question: 'ui.conversation.tool.ask_question',
   memory_search: 'ui.conversation.tool.memory_search',
+  memory_propose: 'ui.conversation.tool.memory_propose',
+  memory_write: 'ui.conversation.tool.memory_write',
+  memory_get: 'ui.conversation.tool.memory_get',
+  session_search: 'ui.conversation.tool.session_search',
+  session_get: 'ui.conversation.tool.session_get',
+  trip_list: 'ui.conversation.tool.trip_list',
+  trip_get: 'ui.conversation.tool.trip_get',
+  trip_update: 'ui.conversation.tool.trip_update',
   load_skill: 'ui.conversation.tool.load_skill',
   workspace_read: 'ui.conversation.tool.workspace_read',
   workspace_list: 'ui.conversation.tool.workspace_list',
+  workspace_glob: 'ui.conversation.tool.workspace_glob',
+  workspace_grep: 'ui.conversation.tool.workspace_grep',
 });
 
 const state = {
@@ -65,8 +77,19 @@ const state = {
     streamText: '',
     activeStreamId: null,
     memoryItems: [],
+    memoryCandidates: [],
     memoryQuery: '',
+    memoryScope: { kind: '', id: '' },
+    memoryScopes: [],
     memoryBusy: false,
+    trips: [],
+    selectedTripId: null,
+    tripDossier: null,
+    tripContract: null,
+    tripSuggestions: [],
+    tripLoading: false,
+    tripEditingItineraryId: null,
+    tripEditingBookingId: null,
     skills: [],
     skillsBusy: false,
     mcpServers: [],
@@ -75,7 +98,6 @@ const state = {
     mcpOutputs: {},
     mcpSkillFiles: {},
     mcpPromptArgs: {},
-    previewTrigger: null,
     contextCheckpoint: null,
     contextError: '',
     compactedExpanded: false,
@@ -246,6 +268,16 @@ const state = {
         });
       },
       turnLabel: (index) => formatText('ui.activity.turn', { index: String(index) }),
+      hookSummary: (count) => formatText('ui.hooks.summary', { count: String(count) }),
+      hookAttention: (count) => formatText('ui.hooks.attention', { count: String(count) }),
+      hookDetails: text('a11y.hook_runs'),
+      hookSourceBuiltin: text('ui.hooks.source.builtin'),
+      hookSourceUser: text('ui.hooks.source.user'),
+      hookSourcePlugin: text('ui.hooks.source.plugin'),
+      hookOutcomeOk: text('ui.hooks.outcome.ok'),
+      hookOutcomeDenied: text('ui.hooks.outcome.denied'),
+      hookOutcomeFailed: text('ui.hooks.outcome.failed'),
+      hookOutcomeSkipped: text('ui.hooks.outcome.skipped'),
       toolTitle: (name) => {
         const key = TOOL_TITLE_KEYS[String(name || '')];
         return key ? text(key) : String(name || '');
@@ -482,7 +514,9 @@ const state = {
   function conversationActions() {
     return {
       openFile: openWorkspacePath,
-      openResults: () => openResource('soma-resource://results'),
+      openResults: (callId, path) => {
+        if (openResource('soma-resource://results')) revealArtifact(callId, path);
+      },
     };
   }
 
@@ -1017,32 +1051,53 @@ const state = {
   }
 
   function artifactKindLabel(kind) {
-    if (kind === 'file') return text('ui.results.kind_file');
-    if (kind === 'script') return text('ui.results.kind_script');
-    return text('ui.results.kind_output');
+    return text(kind === 'script' ? 'ui.results.kind_script' : 'ui.results.kind_file');
   }
 
   function artifactKindIcon(kind) {
-    if (kind === 'file') return 'fileFilled';
-    if (kind === 'script') return 'terminal';
-    return 'check';
+    return kind === 'script' ? 'terminal' : 'fileFilled';
   }
 
-  function openArtifact(artifact, trigger) {
-    if (artifact.kind === 'file' && artifact.path) {
-      openWorkspacePath(artifact.path);
-      return;
+  function openArtifact(artifact) {
+    if (artifact && artifact.path) openWorkspacePath(artifact.path);
+  }
+
+  let artifactRevealTimer = null;
+
+  /** 定位并短暂高亮 Artifacts 条目；按 path 优先、callId 兜底，找不到时停留在列表。 */
+  function revealArtifact(callId, path) {
+    let target = null;
+    for (const container of resultsContainers) {
+      const buttons = Array.from(container.querySelectorAll('.artifact'));
+      target =
+        buttons.find((button) => {
+          if (path && button.dataset.artifactPath === path) return true;
+          if (!callId) return false;
+          return String(button.dataset.callId || '')
+            .split(' ')
+            .includes(callId);
+        }) || null;
+      if (target) break;
     }
-    openPreview(artifact.tool, trigger);
+    if (!target) return false;
+    if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest' });
+    if (typeof target.focus === 'function') target.focus({ preventScroll: true });
+    target.classList.add('is-located');
+    if (artifactRevealTimer) clearTimeout(artifactRevealTimer);
+    artifactRevealTimer = setTimeout(() => {
+      target.classList.remove('is-located');
+      artifactRevealTimer = null;
+    }, 1600);
+    return true;
   }
 
   function artifactButton(artifact) {
-    const tool = artifact.tool;
-    const canOpenFile = artifact.kind === 'file' && !!artifact.path;
+    const tool = artifact.tool || {};
     const button = create('button', 'artifact');
     button.type = 'button';
-    button.title = text(canOpenFile ? 'ui.results.open_file' : 'ui.results.view');
-    button.dataset.callId = tool.call_id || '';
+    button.title = text('ui.results.open_file');
+    button.dataset.callId = (artifact.callIds || [tool.call_id || '']).filter(Boolean).join(' ');
+    button.dataset.artifactPath = artifact.path || '';
     button.dataset.artifactKind = artifact.kind;
     const icon = create('span', 'artifact-icon');
     setIcon(icon, artifactKindIcon(artifact.kind));
@@ -1051,13 +1106,13 @@ const state = {
     top.append(create('span', 'artifact-kind', artifactKindLabel(artifact.kind)));
     info.append(
       top,
-      create('strong', '', artifact.path || tool.summary || tool.name || ''),
+      create('strong', '', artifact.path || tool.name || ''),
       create('span', 'artifact-meta', tool.name || ''),
     );
     const arrow = create('span', 'artifact-arrow');
     setIcon(arrow, 'arrow');
     button.append(icon, info, arrow);
-    button.addEventListener('click', () => openArtifact(artifact, button));
+    button.addEventListener('click', () => openArtifact(artifact));
     return button;
   }
 
@@ -1067,6 +1122,10 @@ const state = {
       workbenchIntro('ui.results.eyebrow', 'ui.results.title', 'ui.results.subtitle'),
     );
     const section = create('section', 'result-section');
+    section.setAttribute(
+      'aria-label',
+      formatText('a11y.results_count', { count: String(artifacts.length) }),
+    );
     const heading = create('h3', 'result-heading');
     heading.append(document.createTextNode(`${text('ui.results.section')} `));
     heading.append(create('span', '', String(artifacts.length)));
@@ -2349,6 +2408,7 @@ const state = {
 
   function createResultsTab() {
     const page = create('div', 'results-page');
+    page.setAttribute('aria-label', text('a11y.results'));
     const body = create('div', 'drawer-body results-body');
     page.append(body);
     resultsContainers.add(body);
@@ -2939,8 +2999,16 @@ const state = {
       showProjectsError('');
       renderProjectsControl();
       loadProjectOverview();
+    } else if (section === 'trips') {
+      showTripStatus('');
+      showTripError('');
+      renderTripSelect();
+      loadTripContractAndTrips();
     } else if (section === 'memory') {
       renderMemoryList();
+      renderMemoryCandidates();
+      loadMemoryScopeOptions();
+      loadMemoryCandidates();
       const input = $('memorySearchInput');
       if (input) input.focus({ preventScroll: true });
     } else if (section === 'skills') {
@@ -2995,6 +3063,166 @@ const state = {
     }
   }
 
+  function memoryScopeFromIndex(value) {
+    const option = state.memoryScopes[Number(value)];
+    if (!option) return { kind: '', id: '' };
+    return {
+      kind: option.scope_kind || '',
+      id: option.scope_id || '',
+    };
+  }
+
+  function memoryScopeOptionLabel(option) {
+    if (!option || !option.scope_kind) return text('ui.memory.scope.all');
+    const kindLabel = text(`ui.memory.scope.${option.scope_kind}`, option.scope_kind);
+    return option.scope_id && option.name ? `${kindLabel}: ${option.name}` : kindLabel;
+  }
+
+  function memoryScopeArgs() {
+    const scope = state.memoryScope || { kind: '', id: '' };
+    return {
+      scopeKind: scope.kind || null,
+      scopeId: scope.id || null,
+    };
+  }
+
+  function memoryForgetLabel() {
+    return (state.memoryScope || {}).kind
+      ? text('ui.memory.forget_scope')
+      : text('ui.memory.forget_all');
+  }
+
+  function resetMemoryForgetButton() {
+    const button = $('memoryForgetBtn');
+    if (!button) return;
+    button.dataset.armed = '';
+    button.classList.remove('danger');
+    button.textContent = memoryForgetLabel();
+  }
+
+  async function loadMemoryScopeOptions() {
+    const select = $('memoryScopeFilter');
+    if (!select) return;
+    let options = [];
+    try {
+      options = await invoke('memory_scope_options');
+    } catch (_) {
+      /* scope options fall back to the core defaults */
+    }
+    if (!Array.isArray(options) || options.length === 0) {
+      options = [
+        { scope_kind: null, scope_id: null, name: null },
+        { scope_kind: 'global', scope_id: null, name: null },
+      ];
+    }
+    const previous = state.memoryScope || { kind: '', id: '' };
+    state.memoryScopes = options;
+    select.replaceChildren();
+    options.forEach((option, index) => {
+      const node = create('option', '', memoryScopeOptionLabel(option));
+      node.value = String(index);
+      select.append(node);
+    });
+    const selected = options.findIndex(
+      (option) =>
+        (option.scope_kind || '') === (previous.kind || '') &&
+        (option.scope_id || '') === (previous.id || ''),
+    );
+    const index = selected >= 0 ? selected : 0;
+    select.value = String(index);
+    state.memoryScope = memoryScopeFromIndex(index);
+  }
+
+  function memoryScopeLabel(item) {
+    if (!item || !item.scope_kind) return '—';
+    const kind = String(item.scope_kind);
+    return item.scope_id ? `${kind}: ${item.scope_id}` : kind;
+  }
+
+  function renderMemoryCandidates() {
+    const section = $('memoryCandidates');
+    const list = $('memoryCandidateList');
+    if (!section || !list) return;
+    list.replaceChildren();
+    const selected = state.memoryScope || { kind: '', id: '' };
+    const candidates = (Array.isArray(state.memoryCandidates) ? state.memoryCandidates : []).filter(
+      (item) => {
+        if (!selected.kind) return true;
+        if (item.scope_kind !== selected.kind) return false;
+        return selected.kind === 'global' || item.scope_id === selected.id;
+      },
+    );
+    section.hidden = candidates.length === 0;
+    candidates.forEach((item) => list.append(memoryCandidateCard(item)));
+  }
+
+  function memoryCandidateCard(item) {
+    const article = create('article', 'memory-item memory-candidate');
+    const head = create('div', 'memory-item-head');
+    const sensitivity = item.sensitivity || 'normal';
+    const cue = `${item.kind || 'fact'} · ${text(`ui.memory.sensitivity.${sensitivity}`, sensitivity)}`;
+    head.append(
+      create('span', 'memory-kind', cue),
+      create('span', 'memory-time', formatMemoryTime(item.updated_at)),
+    );
+    article.append(head, create('p', 'memory-content', item.content || ''));
+    const actions = create('div', 'memory-actions');
+    const confirm = create('button', 'memory-action memory-confirm', text('ui.memory.confirm'));
+    confirm.type = 'button';
+    const edit = create('button', 'memory-action', text('ui.memory.edit'));
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      appendMemoryEditForm(item, article, (updated) => {
+        state.memoryCandidates = state.memoryCandidates.map((entry) =>
+          entry.memory_id === item.memory_id ? updated : entry,
+        );
+        renderMemoryCandidates();
+      });
+    });
+    const dismiss = create('button', 'memory-action', text('ui.memory.dismiss'));
+    dismiss.type = 'button';
+    const settle = async (command, statusKey) => {
+      confirm.disabled = true;
+      dismiss.disabled = true;
+      try {
+        await invoke(command, { memoryId: item.memory_id });
+        state.memoryCandidates = state.memoryCandidates.filter(
+          (entry) => entry.memory_id !== item.memory_id,
+        );
+        showMemoryError('');
+        showMemoryStatus(text(statusKey));
+        renderMemoryCandidates();
+        if (state.memoryQuery) {
+          const matches = await invoke('memory_search', {
+            query: state.memoryQuery,
+            limit: 20,
+          });
+          state.memoryItems = Array.isArray(matches) ? matches : [];
+          renderMemoryList();
+        }
+      } catch (error) {
+        confirm.disabled = false;
+        dismiss.disabled = false;
+        showMemoryError(memoryErrorText(error));
+      }
+    };
+    confirm.addEventListener('click', () => settle('memory_confirm', 'memory.confirmed'));
+    dismiss.addEventListener('click', () => settle('memory_dismiss', 'memory.dismissed'));
+    actions.append(confirm, edit, dismiss);
+    article.append(actions);
+    return article;
+  }
+
+  async function loadMemoryCandidates() {
+    try {
+      const candidates = await invoke('memory_candidates', { limit: 20 });
+      state.memoryCandidates = Array.isArray(candidates) ? candidates : [];
+      renderMemoryCandidates();
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
+    }
+  }
+
   function renderMemoryList() {
     const list = $('memoryList');
     list.replaceChildren();
@@ -3008,11 +3236,30 @@ const state = {
 
   function memoryDetailElement(item) {
     const detail = create('div', 'memory-detail');
+    const confidence =
+      typeof item.confidence === 'number' ? `${Math.round(item.confidence * 100)}%` : '—';
+    const sensitivity = item.sensitivity || 'normal';
+    let sensitivityLabel = text(`ui.memory.sensitivity.${sensitivity}`, sensitivity);
+    if (item.redacted) sensitivityLabel += ` · ${text('ui.memory.redacted')}`;
     const rows = [
       [text('ui.memory.id'), item.memory_id || '—'],
+      [text('ui.memory.status'), item.status || 'active'],
+      [text('ui.memory.sensitivity'), sensitivityLabel],
       [text('ui.memory.source'), item.source_ref || '—'],
       [text('ui.memory.updated'), formatMemoryTime(item.updated_at)],
+      [text('ui.memory.confidence'), confidence],
     ];
+    if (item.valid_to) {
+      rows.push([text('ui.memory.valid_until'), formatMemoryTime(item.valid_to)]);
+    }
+    rows.push(
+      [text('ui.memory.scope'), memoryScopeLabel(item)],
+      [
+        text('ui.memory.last_used'),
+        item.last_used_at ? formatMemoryTime(item.last_used_at) : '—',
+      ],
+      [text('ui.memory.use_count'), String(item.use_count || 0)],
+    );
     rows.forEach(([label, value]) => {
       detail.append(
         create('span', 'memory-detail-label', label),
@@ -3055,6 +3302,15 @@ const state = {
     const inspect = create('button', 'memory-action', text('action.inspect'));
     inspect.type = 'button';
     inspect.addEventListener('click', () => inspectMemory(item, article, inspect));
+    const edit = create('button', 'memory-action', text('ui.memory.edit'));
+    edit.type = 'button';
+    edit.addEventListener('click', () => {
+      appendMemoryEditForm(item, article, (updated) => {
+        const index = state.memoryItems.findIndex((entry) => entry.memory_id === item.memory_id);
+        if (index >= 0) state.memoryItems[index] = updated;
+        renderMemoryList();
+      });
+    });
     const remove = create('button', 'memory-action', text('action.delete'));
     remove.type = 'button';
     remove.addEventListener('click', async () => {
@@ -3076,9 +3332,58 @@ const state = {
         showMemoryError(memoryErrorText(error));
       }
     });
-    actions.append(inspect, remove);
+    actions.append(inspect, edit, remove);
     article.append(actions);
     return article;
+  }
+
+  function appendMemoryEditForm(item, article, onSaved) {
+    const existing = article.querySelector('.memory-edit-form');
+    if (existing) {
+      existing.remove();
+      return;
+    }
+    const form = create('form', 'memory-edit-form');
+    const input = create('input', 'memory-edit-input');
+    input.type = 'text';
+    input.value = item.content || '';
+    input.maxLength = 4096;
+    input.setAttribute('aria-label', text('ui.memory.edit'));
+    const sensitivity = create('select', 'memory-edit-sensitivity');
+    for (const value of ['normal', 'sensitive']) {
+      const option = create('option', '', text(`ui.memory.sensitivity.${value}`));
+      option.value = value;
+      option.selected = (item.sensitivity || 'normal') === value;
+      sensitivity.append(option);
+    }
+    const save = create('button', 'memory-action memory-confirm', text('ui.memory.save_edit'));
+    save.type = 'submit';
+    const cancel = create('button', 'memory-action', text('ui.memory.cancel_edit'));
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => form.remove());
+    form.append(input, sensitivity, save, cancel);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const content = input.value.trim();
+      if (!content) return;
+      save.disabled = true;
+      try {
+        const updated = await invoke('memory_update', {
+          memoryId: item.memory_id,
+          content,
+          sensitivity: sensitivity.value,
+        });
+        form.remove();
+        showMemoryError('');
+        showMemoryStatus(text('memory.updated'));
+        onSaved(updated);
+      } catch (error) {
+        save.disabled = false;
+        showMemoryError(memoryErrorText(error));
+      }
+    });
+    article.append(form);
+    input.focus({ preventScroll: true });
   }
 
   async function loadMemories(query) {
@@ -3087,7 +3392,11 @@ const state = {
     updateMemoryBusy();
     showMemoryError('');
     try {
-      const matches = await invoke('memory_search', { query, limit: 20 });
+      const matches = await invoke('memory_search', {
+        query,
+        limit: 20,
+        ...memoryScopeArgs(),
+      });
       state.memoryQuery = query;
       state.memoryItems = Array.isArray(matches) ? matches : [];
       renderMemoryList();
@@ -3124,12 +3433,26 @@ const state = {
     showMemoryError('');
     showMemoryStatus('');
     try {
-      const created = await invoke('memory_capture', { content });
+      const kind = $('memoryCaptureKind')?.value || 'fact';
+      const sensitivity = $('memoryCaptureSensitivity').value || 'normal';
+      const sourceRefInput = $('memoryCaptureSourceRef');
+      const sourceRef = sourceRefInput ? sourceRefInput.value.trim() : '';
+      const scope = state.memoryScope || { kind: '', id: '' };
+      const created = await invoke('memory_capture', {
+        content,
+        kind,
+        scopeKind: scope.kind || null,
+        scopeId: scope.id || null,
+        sensitivity,
+        sourceRef: sourceRef || null,
+      });
       input.value = '';
+      if (sourceRefInput) sourceRefInput.value = '';
       if (state.memoryQuery) {
         const matches = await invoke('memory_search', {
           query: state.memoryQuery,
           limit: 20,
+          ...memoryScopeArgs(),
         });
         state.memoryItems = Array.isArray(matches) ? matches : [];
         renderMemoryList();
@@ -3146,6 +3469,707 @@ const state = {
     } finally {
       state.memoryBusy = false;
       updateMemoryBusy();
+    }
+  }
+
+  /* ---------- trips ---------- */
+
+  function showTripStatus(message) {
+    const node = $('tripStatus');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function showTripError(message) {
+    const node = $('tripError');
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function tripErrorMessage(error) {
+    if (error && typeof error.message === 'string' && error.message) return error.message;
+    return text('error.generic');
+  }
+
+  function tripDateInputValue(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function tripDateIso(input) {
+    const value = input && typeof input.value === 'string' ? input.value.trim() : '';
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+
+  function tripField(labelKey, control) {
+    const label = create('label', 'field');
+    label.append(create('span', '', text(labelKey)), control);
+    return label;
+  }
+
+  function tripTextInput(value, placeholder = '') {
+    const input = create('input');
+    input.type = 'text';
+    input.value = value || '';
+    if (placeholder) input.placeholder = placeholder;
+    return input;
+  }
+
+  function tripDateInput(value) {
+    const input = create('input');
+    input.type = 'datetime-local';
+    input.value = tripDateInputValue(value);
+    return input;
+  }
+
+  async function ensureTripContract() {
+    if (state.tripContract) return state.tripContract;
+    state.tripContract = await invoke('trip_contract');
+    return state.tripContract;
+  }
+
+  async function loadTripContractAndTrips() {
+    try {
+      await ensureTripContract();
+      await loadTrips();
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    }
+  }
+
+  function tripOperation(name) {
+    const operations = state.tripContract && Array.isArray(state.tripContract.operations)
+      ? state.tripContract.operations
+      : [];
+    if (!operations.includes(name)) {
+      throw new Error(text('error.invalid_input'));
+    }
+    return name;
+  }
+
+  function tripContractList(key) {
+    const values = state.tripContract && state.tripContract[key];
+    return Array.isArray(values) ? values : [];
+  }
+
+  function tripSelectControl(options, value, labelPrefix) {
+    const select = create('select');
+    options.forEach((option) => {
+      const node = create('option', '', text(`${labelPrefix}.${option}`, String(option)));
+      node.value = option;
+      select.append(node);
+    });
+    select.value = options.includes(value) ? value : options[0];
+    return select;
+  }
+
+  function tripDateDisplay(value) {
+    return value ? formatMemoryTime(value) : text('ui.trips.unscheduled');
+  }
+
+  function tripStatusLabel(prefix, status) {
+    return text(`${prefix}.${status}`, String(status || ''));
+  }
+
+  function renderTripSelect() {
+    const select = $('tripSelect');
+    if (!select) return;
+    select.replaceChildren();
+    if (!state.trips.length) {
+      const option = create('option', '', text('ui.trips.none'));
+      option.value = '';
+      select.append(option);
+      select.disabled = true;
+      return;
+    }
+    select.disabled = false;
+    state.trips.forEach((trip) => {
+      const option = create(
+        'option',
+        '',
+        `${trip.title} · ${tripStatusLabel('ui.trips.status', trip.status)}`,
+      );
+      option.value = trip.trip_id;
+      select.append(option);
+    });
+    select.value = state.selectedTripId || state.trips[0].trip_id;
+  }
+
+  async function loadTrips() {
+    if (state.tripLoading) return;
+    state.tripLoading = true;
+    try {
+      const contract = await ensureTripContract();
+      const trips = await invoke('trips_list', { limit: contract.max_limit });
+      state.trips = Array.isArray(trips) ? trips : [];
+      if (!state.trips.some((trip) => trip.trip_id === state.selectedTripId)) {
+        const preferred =
+          state.trips.find((trip) => trip.status === 'active') ||
+          state.trips.find((trip) => trip.status === 'planning') ||
+          state.trips[0];
+        state.selectedTripId = preferred ? preferred.trip_id : null;
+      }
+      renderTripSelect();
+      if (state.selectedTripId) await loadTripDossier(state.selectedTripId);
+      else {
+        state.tripDossier = null;
+        state.tripSuggestions = [];
+        renderTripDossier();
+      }
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    } finally {
+      state.tripLoading = false;
+    }
+  }
+
+  async function loadTripDossier(tripId) {
+    const contract = await ensureTripContract();
+    const [dossier, candidates] = await Promise.all([
+      invoke('trip_dossier', { tripId, limit: contract.max_limit }),
+      invoke('memory_candidates', { limit: 50 }).catch(() => []),
+    ]);
+    if (state.selectedTripId !== tripId) return;
+    state.tripDossier = dossier;
+    state.tripSuggestions = (Array.isArray(candidates) ? candidates : []).filter(
+      (item) => item.scope_kind === 'trip' && item.scope_id === tripId,
+    );
+    renderTripDossier();
+  }
+
+  async function submitTripUpdate(input, statusKey) {
+    showTripError('');
+    showTripStatus('');
+    try {
+      const result = await invoke('trip_update', { input });
+      state.tripEditingItineraryId = null;
+      state.tripEditingBookingId = null;
+      await loadTrips();
+      showTripStatus(text(statusKey));
+      return result;
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+      return null;
+    }
+  }
+
+  async function submitTripCreate(event) {
+    event.preventDefault();
+    showTripError('');
+    showTripStatus('');
+    const title = $('tripCreateTitle').value.trim();
+    if (!title) {
+      showTripError(text('error.invalid_input'));
+      return;
+    }
+    const input = { operation: tripOperation('create_trip'), title };
+    const destination = $('tripCreateDestination').value.trim();
+    if (destination) input.destination = destination;
+    const timezone = $('tripCreateTimezone').value.trim();
+    if (timezone) input.timezone = timezone;
+    const starts = tripDateIso($('tripCreateStarts'));
+    if (starts) input.starts_at = starts;
+    const ends = tripDateIso($('tripCreateEnds'));
+    if (ends) input.ends_at = ends;
+    try {
+      const result = await invoke('trip_update', { input });
+      $('tripCreateForm').hidden = true;
+      $('tripCreateForm').reset();
+      state.selectedTripId = result && result.trip ? result.trip.trip_id : null;
+      state.tripEditingItineraryId = null;
+      state.tripEditingBookingId = null;
+      await loadTrips();
+      showTripStatus(text('ui.trips.saved'));
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    }
+  }
+
+  function renderTripDossier() {
+    const root = $('tripDossier');
+    if (!root) return;
+    root.replaceChildren();
+    const dossier = state.tripDossier;
+    if (!dossier) {
+      root.append(create('div', 'trip-empty', text(state.trips.length ? 'ui.trips.select' : 'ui.trips.none')));
+      return;
+    }
+    if (state.tripSuggestions.length) root.append(renderTripSuggestions());
+    root.append(renderTripDetails(dossier.trip));
+    root.append(renderTripTravelers(dossier));
+    root.append(renderTripItinerary(dossier));
+    root.append(renderTripBookings(dossier));
+    root.append(renderTripTasks(dossier));
+    root.append(renderTripEvents(dossier.events || []));
+  }
+
+  function renderTripSuggestions() {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.memory.candidates_title')));
+    state.tripSuggestions.forEach((item) => {
+      const article = create('article', 'memory-item memory-candidate');
+      article.append(create('p', 'memory-content', item.content || ''));
+      const actions = create('div', 'memory-actions');
+      const confirm = create('button', 'memory-action memory-confirm', text('ui.memory.confirm'));
+      confirm.type = 'button';
+      const dismiss = create('button', 'memory-action', text('ui.memory.dismiss'));
+      dismiss.type = 'button';
+      const settle = async (command, statusKey) => {
+        confirm.disabled = true;
+        dismiss.disabled = true;
+        try {
+          await invoke(command, { memoryId: item.memory_id });
+          await loadTripDossier(state.selectedTripId);
+          showTripError('');
+          showTripStatus(text(statusKey));
+        } catch (error) {
+          confirm.disabled = false;
+          dismiss.disabled = false;
+          showTripError(tripErrorMessage(error));
+        }
+      };
+      confirm.addEventListener('click', () => settle('memory_confirm', 'memory.confirmed'));
+      dismiss.addEventListener('click', () => settle('memory_dismiss', 'memory.dismissed'));
+      actions.append(confirm, dismiss);
+      article.append(actions);
+      section.append(article);
+    });
+    return section;
+  }
+
+  function renderTripDetails(trip) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.details')));
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const title = tripTextInput(trip.title);
+    const destination = tripTextInput(trip.destination || '');
+    const timezone = tripTextInput(trip.timezone || '', 'Asia/Tokyo');
+    const starts = tripDateInput(trip.starts_at);
+    const ends = tripDateInput(trip.ends_at);
+    const status = tripSelectControl(
+      tripContractList('trip_statuses'),
+      trip.status,
+      'ui.trips.status',
+    );
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.title_label', title),
+      tripField('ui.trips.destination', destination),
+      tripField('ui.trips.starts_at', starts),
+      tripField('ui.trips.ends_at', ends),
+      tripField('ui.trips.timezone', timezone),
+      tripField('ui.trips.status', status),
+    );
+    const actions = create('div', 'memory-actions');
+    const save = create('button', 'memory-submit', text('ui.trips.save'));
+    save.type = 'submit';
+    actions.append(save);
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: tripOperation('update_trip'),
+        trip_id: trip.trip_id,
+        title: trimmed,
+        status: status.value,
+      };
+      if (destination.value.trim()) input.destination = destination.value.trim();
+      if (timezone.value.trim()) input.timezone = timezone.value.trim();
+      const start = tripDateIso(starts);
+      if (start) input.starts_at = start;
+      const end = tripDateIso(ends);
+      if (end) input.ends_at = end;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripTravelers(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.travelers')));
+    const travelers = dossier.travelers || [];
+    if (!travelers.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.travelers_empty')));
+    }
+    travelers.forEach((traveler) => {
+      const line = traveler.relationship
+        ? `${traveler.name} · ${traveler.relationship}`
+        : traveler.name;
+      section.append(create('p', 'trip-item-meta', line));
+    });
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const name = tripTextInput('');
+    const relationship = tripTextInput('');
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.traveler_name', name),
+      tripField('ui.trips.traveler_relationship', relationship),
+    );
+    const actions = create('div', 'memory-actions');
+    const add = create('button', 'memory-submit', text('ui.trips.add_traveler'));
+    add.type = 'submit';
+    actions.append(add);
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = name.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: tripOperation('save_traveler'),
+        trip_id: dossier.trip.trip_id,
+        name: trimmed,
+      };
+      if (relationship.value.trim()) input.relationship = relationship.value.trim();
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripItinerary(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.itinerary')));
+    const items = dossier.itinerary_items || [];
+    if (!items.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.itinerary_empty')));
+    }
+    items.forEach((item) => {
+      const card = create('article', 'memory-item');
+      const head = create('div', 'memory-item-head');
+      head.append(
+        create(
+          'span',
+          'memory-kind',
+          `${tripStatusLabel('ui.trips.item_status', item.status)} · ${item.position}`,
+        ),
+        create('span', 'memory-time', tripDateDisplay(item.starts_at)),
+      );
+      card.append(head, create('p', 'memory-content', item.title));
+      const meta = [
+        item.location,
+        item.ends_at ? `${text('ui.trips.ends_at')}: ${tripDateDisplay(item.ends_at)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      if (meta) card.append(create('p', 'trip-item-meta', meta));
+      const actions = create('div', 'trip-item-actions');
+      const edit = create('button', 'memory-action', text('ui.trips.edit'));
+      edit.type = 'button';
+      edit.addEventListener('click', () => {
+        state.tripEditingItineraryId = item.itinerary_item_id;
+        renderTripDossier();
+      });
+      actions.append(edit);
+      card.append(actions);
+      section.append(card);
+    });
+    const editing = state.tripEditingItineraryId
+      ? items.find((item) => item.itinerary_item_id === state.tripEditingItineraryId)
+      : null;
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const title = tripTextInput(editing ? editing.title : '');
+    const location = tripTextInput(editing ? editing.location || '' : '');
+    const starts = tripDateInput(editing ? editing.starts_at : null);
+    const ends = tripDateInput(editing ? editing.ends_at : null);
+    const status = tripSelectControl(
+      tripContractList('itinerary_statuses'),
+      editing ? editing.status : 'planned',
+      'ui.trips.item_status',
+    );
+    const position = tripTextInput(editing ? String(editing.position) : '0');
+    position.type = 'number';
+    position.min = '0';
+    position.max = String(state.tripContract ? state.tripContract.max_position : 100000);
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.item_title', title),
+      tripField('ui.trips.location', location),
+      tripField('ui.trips.starts_at', starts),
+      tripField('ui.trips.ends_at', ends),
+      tripField('ui.trips.status', status),
+      tripField('ui.trips.position', position),
+    );
+    const actions = create('div', 'memory-actions');
+    const save = create('button', 'memory-submit', text(editing ? 'ui.trips.save' : 'ui.trips.add_item'));
+    save.type = 'submit';
+    actions.append(save);
+    if (editing) {
+      const cancel = create('button', 'memory-action', text('action.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        state.tripEditingItineraryId = null;
+        renderTripDossier();
+      });
+      actions.append(cancel);
+    }
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: tripOperation('save_itinerary_item'),
+        trip_id: dossier.trip.trip_id,
+        title: trimmed,
+        status: status.value,
+        position: Number.parseInt(position.value || '0', 10) || 0,
+      };
+      if (editing) input.record_id = editing.itinerary_item_id;
+      if (location.value.trim()) input.location = location.value.trim();
+      const start = tripDateIso(starts);
+      if (start) input.starts_at = start;
+      const end = tripDateIso(ends);
+      if (end) input.ends_at = end;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripBookings(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.bookings')));
+    const bookings = dossier.bookings || [];
+    if (!bookings.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.bookings_empty')));
+    }
+    bookings.forEach((booking) => {
+      const card = create('article', 'memory-item');
+      const head = create('div', 'memory-item-head');
+      head.append(
+        create(
+          'span',
+          'memory-kind',
+          `${tripStatusLabel('ui.trips.booking_status', booking.status)} · ${tripStatusLabel('ui.trips.booking_kind', booking.kind)}`,
+        ),
+        create('span', 'memory-time', tripDateDisplay(booking.starts_at)),
+      );
+      card.append(head, create('p', 'memory-content', booking.title));
+      const meta = [
+        booking.provider,
+        booking.confirmation_ref ? `${text('ui.trips.confirmation_ref')}: ${booking.confirmation_ref}` : '',
+        booking.currency,
+        booking.ends_at ? `${text('ui.trips.ends_at')}: ${tripDateDisplay(booking.ends_at)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      if (meta) card.append(create('p', 'trip-item-meta', meta));
+      const actions = create('div', 'trip-item-actions');
+      const edit = create('button', 'memory-action', text('ui.trips.edit'));
+      edit.type = 'button';
+      edit.addEventListener('click', () => {
+        state.tripEditingBookingId = booking.booking_id;
+        renderTripDossier();
+      });
+      actions.append(edit);
+      card.append(actions);
+      section.append(card);
+    });
+    const editing = state.tripEditingBookingId
+      ? bookings.find((booking) => booking.booking_id === state.tripEditingBookingId)
+      : null;
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const kind = tripSelectControl(
+      tripContractList('booking_kinds'),
+      editing ? editing.kind : 'flight',
+      'ui.trips.booking_kind',
+    );
+    const title = tripTextInput(editing ? editing.title : '');
+    const provider = tripTextInput(editing ? editing.provider || '' : '');
+    const confirmationRef = tripTextInput(editing ? editing.confirmation_ref || '' : '');
+    const currency = tripTextInput(editing ? editing.currency || '' : '', 'JPY');
+    currency.maxLength = 3;
+    const starts = tripDateInput(editing ? editing.starts_at : null);
+    const ends = tripDateInput(editing ? editing.ends_at : null);
+    const status = tripSelectControl(
+      tripContractList('booking_statuses'),
+      editing ? editing.status : 'planned',
+      'ui.trips.booking_status',
+    );
+    const grid = create('div', 'trip-grid');
+    grid.append(
+      tripField('ui.trips.booking_kind', kind),
+      tripField('ui.trips.booking_title', title),
+      tripField('ui.trips.provider', provider),
+      tripField('ui.trips.confirmation_ref', confirmationRef),
+      tripField('ui.trips.currency', currency),
+      tripField('ui.trips.starts_at', starts),
+      tripField('ui.trips.ends_at', ends),
+      tripField('ui.trips.status', status),
+    );
+    const actions = create('div', 'memory-actions');
+    const save = create('button', 'memory-submit', text(editing ? 'ui.trips.save' : 'ui.trips.add_booking'));
+    save.type = 'submit';
+    actions.append(save);
+    if (editing) {
+      const cancel = create('button', 'memory-action', text('action.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        state.tripEditingBookingId = null;
+        renderTripDossier();
+      });
+      actions.append(cancel);
+    }
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = {
+        operation: tripOperation('save_booking'),
+        trip_id: dossier.trip.trip_id,
+        kind: kind.value,
+        title: trimmed,
+        status: status.value,
+      };
+      if (editing) input.record_id = editing.booking_id;
+      if (provider.value.trim()) input.provider = provider.value.trim();
+      if (confirmationRef.value.trim()) input.confirmation_ref = confirmationRef.value.trim();
+      if (currency.value.trim()) input.currency = currency.value.trim().toUpperCase();
+      const start = tripDateIso(starts);
+      if (start) input.starts_at = start;
+      const end = tripDateIso(ends);
+      if (end) input.ends_at = end;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripTasks(dossier) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.tasks')));
+    const tasks = dossier.tasks || [];
+    if (!tasks.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.tasks_empty')));
+    }
+    tasks.forEach((task) => {
+      const card = create('article', 'memory-item');
+      const head = create('div', 'memory-item-head');
+      head.append(
+        create('span', 'memory-kind', tripStatusLabel('ui.trips.task_status', task.status)),
+        create('span', 'memory-time', task.due_at ? `${text('ui.trips.due_at')}: ${tripDateDisplay(task.due_at)}` : ''),
+      );
+      card.append(head, create('p', 'memory-content', task.title));
+      if (task.status !== 'cancelled') {
+        const actions = create('div', 'trip-item-actions');
+        const toggle = create(
+          'button',
+          'memory-action',
+          text(task.status === 'done' ? 'ui.trips.reopen' : 'ui.trips.complete'),
+        );
+        toggle.type = 'button';
+        toggle.addEventListener('click', () => {
+          submitTripUpdate(
+            {
+              operation: tripOperation('save_task'),
+              trip_id: dossier.trip.trip_id,
+              record_id: task.task_id,
+              status: task.status === 'done' ? 'open' : 'done',
+            },
+            'ui.trips.saved',
+          );
+        });
+        actions.append(toggle);
+        card.append(actions);
+      }
+      section.append(card);
+    });
+    const form = create('form', 'trip-inline-form');
+    form.autocomplete = 'off';
+    const title = tripTextInput('');
+    const due = tripDateInput(null);
+    const grid = create('div', 'trip-grid');
+    grid.append(tripField('ui.trips.task_title', title), tripField('ui.trips.due_at', due));
+    const actions = create('div', 'memory-actions');
+    const add = create('button', 'memory-submit', text('ui.trips.add_task'));
+    add.type = 'submit';
+    actions.append(add);
+    form.append(grid, actions);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const trimmed = title.value.trim();
+      if (!trimmed) {
+        showTripError(text('error.invalid_input'));
+        return;
+      }
+      const input = { operation: tripOperation('save_task'), trip_id: dossier.trip.trip_id, title: trimmed };
+      const dueAt = tripDateIso(due);
+      if (dueAt) input.due_at = dueAt;
+      submitTripUpdate(input, 'ui.trips.saved');
+    });
+    section.append(form);
+    return section;
+  }
+
+  function renderTripEvents(events) {
+    const section = create('section', 'trip-section');
+    section.append(create('h3', 'trip-section-title', text('ui.trips.events')));
+    if (!events.length) {
+      section.append(create('div', 'trip-empty', text('ui.trips.events_empty')));
+      return section;
+    }
+    events.slice(0, 10).forEach((event) => {
+      const summary =
+        event && event.payload && typeof event.payload.summary === 'string'
+          ? event.payload.summary
+          : event.kind || '';
+      section.append(
+        create(
+          'p',
+          'trip-item-meta',
+          `${formatMemoryTime(event.created_at)} · ${summary}`,
+        ),
+      );
+    });
+    return section;
+  }
+
+  async function exportMemory() {
+    showMemoryError('');
+    try {
+      const items = await invoke('memory_export', memoryScopeArgs());
+      const payload = JSON.stringify(
+        { exported_at: new Date().toISOString(), memories: Array.isArray(items) ? items : [] },
+        null,
+        2,
+      );
+      const blob = new Blob([payload], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'soma-memory-export.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      showMemoryStatus(text('ui.memory.exported'));
+    } catch (error) {
+      showMemoryError(memoryErrorText(error));
     }
   }
 
@@ -3722,44 +4746,6 @@ const state = {
     }
   }
 
-  function openPreview(tool, trigger) {
-    const body = $('previewBody');
-    body.replaceChildren();
-    const meta = create('div', 'preview-meta');
-    meta.append(create('span', 'preview-kind', text('ui.results.kind')), create('span', '', tool.name || ''));
-    const title = create('h3', 'preview-title', tool.summary || tool.name || '');
-    title.id = 'previewTitle';
-    const grid = create('div', 'preview-grid');
-    const rows = [
-      [text('ui.results.tool'), tool.name || ''],
-      [text('ui.results.call'), tool.call_id || ''],
-      [text('ui.results.outcome'), resultOutcomeLabel(tool.outcome)],
-      [text('ui.results.summary'), tool.summary || ''],
-    ];
-    rows.forEach(([label, value]) => {
-      grid.append(create('div', 'preview-label', label), create('div', 'preview-value', value));
-    });
-    body.append(meta, title, grid);
-    const raw = formatToolBody(tool);
-    if (raw) {
-      body.append(
-        create('p', 'preview-raw-label', text('ui.results.body')),
-        create('pre', 'preview-raw', raw),
-      );
-    }
-    state.previewTrigger = trigger || document.activeElement;
-    $('previewModal').hidden = false;
-    $('previewClose').focus({ preventScroll: true });
-  }
-
-  function closePreview() {
-    if ($('previewModal').hidden) return;
-    $('previewModal').hidden = true;
-    const trigger = state.previewTrigger;
-    state.previewTrigger = null;
-    if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
-  }
-
   /* ---------- turn lifecycle ---------- */
 
   function disableRetryButtons() {
@@ -3817,11 +4803,11 @@ const state = {
     let turn;
     try {
       if (mode === 'send') {
-        turn = await invoke('send_message', { input: outgoing, ...targetArgs(target) });
+        turn = await invoke('send_message', { input: outgoing, ...turnArgs(target) });
       } else if (mode === 'question') {
-        turn = await invoke(options.command, { ...options.payload, ...targetArgs(target) });
+        turn = await invoke(options.command, { ...options.payload, ...turnArgs(target) });
       } else {
-        turn = await invoke('retry_turn', targetArgs(target));
+        turn = await invoke('retry_turn', turnArgs(target));
       }
     } catch (failure) {
       if (mode === 'question') {
@@ -3838,6 +4824,21 @@ const state = {
         await loadQuestions();
         if (!isActiveTarget(target, selection)) return;
         if (!options.payload.input) appendErrorCard(questionErrorMessage(failure), false);
+        return;
+      }
+      if (failure?.code === 'workspace_changed') {
+        // Pre-admission rejection: keep the user's input and busy cleared without touching the last turn.
+        sessionStore.setBusy(false, target);
+        if (!isActiveTarget(target)) return;
+        removeWorking();
+        removeOptimisticUser();
+        if (mode === 'send') {
+          sessionStore.setDraft(outgoing, target);
+          const composer = $('composerInput');
+          if (composer) composer.value = outgoing;
+        }
+        setBusy(false);
+        appendErrorCard(failure.message || text('error.workspace_changed'), false);
         return;
       }
       turn = {
@@ -3885,7 +4886,12 @@ const state = {
           turn && turn.stats && typeof turn.stats.duration_ms === 'number'
             ? turn.stats.duration_ms
             : null;
-        state.turnMeta[lastTurn.id] = { status, durationMs };
+        const hookRuns = turn && Array.isArray(turn.hook_runs) ? turn.hook_runs : [];
+        state.turnMeta[lastTurn.id] = {
+          status,
+          durationMs,
+          ...(hookRuns.length ? { hookRuns } : {}),
+        };
       }
     }
     storeSessionMessages(state.serverMessages, state.turnMeta);
@@ -4124,6 +5130,62 @@ const state = {
     });
     $('memorySearchForm').addEventListener('submit', searchMemory);
     $('memoryCaptureForm').addEventListener('submit', captureMemory);
+    $('memoryExportBtn').addEventListener('click', exportMemory);
+    $('memoryForgetBtn').addEventListener('click', async () => {
+      const button = $('memoryForgetBtn');
+      if (button.dataset.armed !== 'true') {
+        button.dataset.armed = 'true';
+        button.classList.add('danger');
+        button.textContent = text('ui.memory.confirm_forget');
+        return;
+      }
+      button.disabled = true;
+      try {
+        await invoke('memory_forget', memoryScopeArgs());
+        state.memoryItems = [];
+        state.memoryCandidates = [];
+        state.memoryQuery = '';
+        renderMemoryList();
+        renderMemoryCandidates();
+        showMemoryError('');
+        showMemoryStatus(text('ui.memory.forgotten'));
+      } catch (error) {
+        showMemoryError(memoryErrorText(error));
+      } finally {
+        button.disabled = false;
+        resetMemoryForgetButton();
+      }
+    });
+    $('memoryScopeFilter').addEventListener('change', (event) => {
+      state.memoryScope = memoryScopeFromIndex(event.target.value);
+      resetMemoryForgetButton();
+      renderMemoryCandidates();
+      if (state.memoryQuery) loadMemories(state.memoryQuery);
+      else renderMemoryList();
+    });
+    $('tripNewBtn').addEventListener('click', () => {
+      const form = $('tripCreateForm');
+      form.hidden = !form.hidden;
+      if (!form.hidden) $('tripCreateTitle').focus({ preventScroll: true });
+    });
+    $('tripCreateCancel').addEventListener('click', () => {
+      $('tripCreateForm').hidden = true;
+    });
+    $('tripCreateForm').addEventListener('submit', submitTripCreate);
+    $('tripSelect').addEventListener('change', (event) => {
+      state.selectedTripId = event.target.value || null;
+      state.tripEditingItineraryId = null;
+      state.tripEditingBookingId = null;
+      showTripError('');
+      showTripStatus('');
+      if (state.selectedTripId) {
+        loadTripDossier(state.selectedTripId).catch((error) => showTripError(tripErrorMessage(error)));
+      } else {
+        state.tripDossier = null;
+        state.tripSuggestions = [];
+        renderTripDossier();
+      }
+    });
     $('skillsRefreshBtn').addEventListener('click', () => loadSkills(true));
     $('mcpRefreshBtn').addEventListener('click', () => loadMcp());
     $('workspaceChip').addEventListener('click', chooseWorkspaceFolder);
@@ -4152,10 +5214,6 @@ const state = {
     };
     $('permissionMode').addEventListener('change', changePermissionMode);
     $('composerPermissionMode').addEventListener('change', changePermissionMode);
-    $('previewClose').addEventListener('click', closePreview);
-    $('previewModal').addEventListener('click', (event) => {
-      if (event.target === $('previewModal')) closePreview();
-    });
     $('openWithClose').addEventListener('click', closeOpenWithDialog);
     $('openWithModal').addEventListener('click', (event) => {
       if (event.target === $('openWithModal')) closeOpenWithDialog();
@@ -4164,8 +5222,7 @@ const state = {
       if (event.key !== 'Escape') return;
       if (!$('openWithModal').hidden) {
         closeOpenWithDialog();
-      } else if (!$('previewModal').hidden) {
-        closePreview();
+
       } else if (state.projectSwitcher) {
         closeProjectSwitcher();
       } else {

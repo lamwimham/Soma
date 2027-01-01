@@ -1,6 +1,6 @@
 // Contract checks for the #175/#178 Chat/Workbench interaction design.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -11,15 +11,18 @@ const shell = read('ui/shell.js');
 const dock = read('ui/dock-model.js');
 const css = read('ui/style.css');
 const catalog = read('crates/app/src/catalog.rs');
-const commands = read('src-tauri/src/commands.rs');
+const commands = [
+  read('src-tauri/src/commands.rs'),
+  ...readdirSync(new URL('src-tauri/src/commands/', root)).filter((name) => name.endsWith('.rs')).sort().map((name) => read(`src-tauri/src/commands/${name}`)),
+].join('\n');
 const uiRooms = read('docs/desktop-ui-rooms.md');
 const compactionDocs = read('docs/context-compaction.md');
 const security = read('docs/desktop-security.md');
 const terminalDocs = read('docs/terminal.md');
 const hostTerminal = read('crates/host/src/terminal.rs');
 const hostLib = read('crates/host/src/lib.rs');
+const hostSources = [hostLib, ...readdirSync(new URL('crates/host/src/', root)).filter((name) => name.endsWith('.rs')).sort().map((name) => read(`crates/host/src/${name}`))].join('\n');
 const corePolicy = read('crates/core/src/security/policy.rs');
-const devPolicy = read('crates/host/src/dev-policy.json');
 const tauriLib = read('src-tauri/src/lib.rs');
 const xtermSource = read('ui/vendor/xterm.js');
 const fitSource = read('ui/vendor/addon-fit.js');
@@ -92,7 +95,7 @@ for (const command of ['open_workspace_file', 'open_workspace_file_with', 'list_
   assert.ok(commands.includes(`pub async fn ${command}`) || commands.includes(`pub fn ${command}`), `commands must define ${command}`);
   assert.ok(app.includes(command), `app.js must invoke ${command}`);
 }
-assert.equal(html.match(/id="previewModal"/g)?.length, 1, 'previewModal must appear exactly once');
+assert.ok(!html.includes('previewModal'), 'dead result preview modal must be removed');
 assert.ok(!html.includes('hidden> role='), 'index.html must not contain duplicated attribute text');
 for (const marker of ['id="openWithModal"', 'id="openWithClose"', 'id="openWithList"', 'id="openWithError"', 'id="openWithPath"']) {
   assert.ok(html.includes(marker), `index.html must include ${marker}`);
@@ -118,6 +121,8 @@ assert.ok(uiRooms.includes('Split right moves the active tab') && !uiRooms.inclu
 
 // 6. Results vs Activity information architecture (#179/#193).
 const workbenchSource = read('ui/workbench.js');
+const conversationSource = read('ui/conversation.js');
+const conversationModelSource = read('ui/conversation-model.js');
 for (const key of [
   'ui.results.eyebrow',
   'ui.results.title',
@@ -126,9 +131,7 @@ for (const key of [
   'ui.results.empty',
   'ui.results.kind_file',
   'ui.results.kind_script',
-  'ui.results.kind_output',
   'ui.results.open_file',
-  'ui.results.view',
   'ui.activity.eyebrow',
   'ui.activity.title',
   'ui.activity.subtitle',
@@ -148,28 +151,41 @@ for (const key of [
   assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
 }
 assert.ok(!catalog.includes('"ui.activity.reveal"'), 'Activity must not keep the old open-result affordance copy');
+assert.ok(!catalog.includes('"ui.results.kind_output"') && !catalog.includes('"ui.results.view"'), 'Artifact shelf must not keep Output or result-preview labels');
 assert.ok(workbenchSource.includes('export function collectActivityTurns'), 'workbench helpers must group Activity by turn');
 assert.ok(workbenchSource.includes('export function toolDurationMs'), 'workbench helpers must read optional durations');
-assert.ok(workbenchSource.includes('export function collectArtifacts'), 'workbench helpers must collect deduped Results artifacts');
-for (const name of ['memory_search', 'load_skill', 'workspace_list', 'workspace_read']) {
-  assert.ok(workbenchSource.includes(`'${name}'`), `collectArtifacts must exclude process-only tool ${name}`);
+assert.ok(workbenchSource.includes('export function collectArtifacts'), 'workbench helpers must collect deduped Artifacts');
+assert.ok(workbenchSource.includes('export function isArtifactToolCall'), 'workbench helpers must expose the shared artifact eligibility check');
+assert.ok(workbenchSource.includes("write_file: 'file'") && workbenchSource.includes("run_script: 'script'"), 'artifact eligibility must be an explicit produced-file allowlist');
+for (const forbidden of ['PROCESS_ONLY_TOOLS', 'RESULTS_EXCLUDED_TOOLS', 'File written:', 'JSON.parse(body)', 'workspace_list', 'workspace_read', 'workspace_glob', 'workspace_grep', 'memory_search', 'load_skill']) {
+  assert.ok(!workbenchSource.includes(forbidden), `workbench.js must not infer artifacts through ${forbidden}`);
+
 }
+assert.ok(conversationSource.includes("from './workbench.js'") && conversationSource.includes('isArtifactToolCall'), 'conversation cards must share the artifact eligibility check');
+assert.ok(!conversationSource.includes('RESULTS_EXCLUDED_TOOLS'), 'conversation cards must not keep a duplicated exclusion list');
+assert.ok(!conversationModelSource.includes('File written:') && !conversationModelSource.includes('"path"'), 'conversation model must not parse paths from bodies or localized summaries');
 assert.ok(app.includes('collectActivityTurns'), 'app.js must render Activity from grouped turns');
-assert.ok(app.includes('collectArtifacts'), 'app.js must render Results from artifacts');
+assert.ok(app.includes('collectArtifacts'), 'app.js must render Artifacts from collected artifacts');
 assert.ok(app.includes('activity-timeline') && app.includes('activity-turn'), 'Activity must render a timeline grouped by turn');
 assert.ok(app.includes('outcome-badge'), 'Activity must render explicit outcome badges');
-assert.ok(app.includes("'ui.results.eyebrow'") && app.includes("'ui.results.title'") && app.includes("'ui.results.subtitle'"), 'Results must render its own page intro');
+assert.ok(app.includes("'ui.results.eyebrow'") && app.includes("'ui.results.title'") && app.includes("'ui.results.subtitle'"), 'Artifacts must render its own page intro');
+assert.ok(catalog.includes('("ui.results.title", "Artifacts")'), 'Results shelf must be surfaced as Artifacts');
+assert.ok(catalog.includes('("a11y.results", "Artifacts")'), 'Results accessibility label must match the Artifacts shelf');
 assert.ok(app.includes("'ui.activity.eyebrow'") && app.includes("'ui.activity.title'") && app.includes("'ui.activity.subtitle'"), 'Activity must render its own page intro');
 assert.ok(app.includes('ui.activity.duration_'), 'Activity must format optional durations');
 
 const resultsSource = app.slice(app.indexOf('/* ---------- results ---------- */'), app.indexOf('function renderActivityInto'));
-assert.ok(resultsSource.includes('function renderResultsInto(container, artifacts)'), 'Results must render collected artifacts rather than every tool call');
-assert.ok(app.includes('collectArtifacts(collectTools())'), 'Results tabs must feed collected artifacts into renderResultsInto');
-assert.ok(resultsSource.includes('function openArtifact'), 'Results must route file artifacts separately from output previews');
+assert.ok(resultsSource.includes('function renderResultsInto(container, artifacts)'), 'Artifacts must render collected artifacts rather than every tool call');
+assert.ok(app.includes('collectArtifacts(collectTools())'), 'Artifacts tabs must feed collected artifacts into renderResultsInto');
+assert.ok(resultsSource.includes('function openArtifact'), 'Artifacts must open produced files');
 assert.ok(resultsSource.includes('openWorkspacePath') && app.includes('function openWorkspacePath') && app.includes('openWorkspaceFileNatively') && app.includes('shell.openFile'), 'File artifacts must open in Preview or the native app');
-assert.ok(resultsSource.includes('kind_file') && resultsSource.includes('kind_script') && resultsSource.includes('kind_output'), 'Results must label artifact kinds');
+assert.ok(resultsSource.includes('kind_file') && resultsSource.includes('kind_script') && !resultsSource.includes('kind_output'), 'Artifacts must label produced files and script runs');
+assert.ok(resultsSource.includes('function revealArtifact') && app.includes('revealArtifact(callId, path)'), 'Artifact deep links must locate the matching shelf entry');
+assert.ok(app.includes("openResults: (callId, path)") && app.includes('dataset.artifactPath'), 'View in Artifacts must forward and match the structured target');
+assert.ok(app.includes("formatText('a11y.results_count'") && app.includes("text('a11y.results')"), 'Artifacts shelf must wire accessible labels and counts');
 const resultsCardSource = resultsSource.slice(resultsSource.indexOf('function artifactButton'));
-assert.ok(!resultsCardSource.includes('createOutcomeBadge'), 'Results cards must stay success/artifact-only rather than mirroring Activity outcomes');
+assert.ok(!resultsCardSource.includes('createOutcomeBadge'), 'Artifacts cards must stay success/artifact-only rather than mirroring Activity outcomes');
+assert.ok(!resultsCardSource.includes('openPreview'), 'Artifacts cards must not fall back to the result preview modal');
 
 const activitySource = app.slice(app.indexOf('function renderActivityInto'), app.indexOf('function updateWorkbenchViews'));
 assert.ok(activitySource.includes('activity-detail'), 'Activity steps must expand inline trace details');
@@ -181,8 +197,8 @@ assert.ok(app.includes("querySelectorAll('.tool-line')") && app.includes('is-loc
 assert.ok(!uiRooms.includes('Activity lists the same\n  calls with outcome and time'), 'docs must no longer describe Activity as the same list');
 assert.ok(uiRooms.includes('turn-grouped') || uiRooms.includes('grouped by turn'), 'docs must describe Activity grouping');
 assert.ok(uiRooms.includes('duration_ms'), 'docs must list follow-up Activity data fields');
-assert.ok(uiRooms.includes('#193') && uiRooms.includes('Results and Activity (#179, #193)'), 'docs must map the #193 split');
-assert.ok(uiRooms.includes('process-only') && uiRooms.includes('deduped'), 'docs must describe Results artifact filtering and dedupe');
+assert.ok(uiRooms.includes('#193') && uiRooms.includes('Artifacts and Activity (#179, #193'), 'docs must map the #193 split');
+assert.ok(uiRooms.includes('process-only') && uiRooms.includes('deduped'), 'docs must describe Artifacts shelf filtering and dedupe');
 assert.ok(uiRooms.includes('inline trace') && uiRooms.includes('Show in conversation'), 'docs must describe Activity inline trace and conversation locate');
 assert.ok(!uiRooms.includes('Selecting a step opens the matching result preview'), 'docs must not describe Activity opening the result preview');
 
@@ -259,15 +275,14 @@ for (const command of ['terminal_open', 'terminal_read', 'terminal_input', 'term
 }
 for (const action of ['terminal.open', 'terminal.input', 'terminal.close']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
-  assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }
 assert.ok(hostTerminal.includes('forkpty') && hostTerminal.includes('TIOCSWINSZ'), 'host terminal must use a real PTY');
 assert.ok(hostTerminal.includes('MAX_OUTPUT_BYTES') && hostTerminal.includes('MAX_READ_BYTES'), 'terminal output must be bounded');
 assert.ok(hostTerminal.includes('kill(-self.pid') && hostTerminal.includes('SIGKILL'), 'terminal close must kill the process group');
 assert.ok(hostTerminal.includes('sandbox_profile') && hostTerminal.includes('PermissionMode::WorkspaceWrite'), 'Workspace Write terminal must use Seatbelt');
-assert.ok(hostLib.includes('terminal.open') || hostLib.includes('terminal::OPEN_ACTION'), 'host must authorize terminal open');
-assert.ok(hostLib.includes('permission_denied'), 'host must audit Read Only terminal denials');
-assert.ok(hostLib.includes('TerminalError') && commands.includes('terminal_not_found'), 'terminal errors must map to stable IPC codes');
+assert.ok(hostSources.includes('terminal.open') || hostSources.includes('terminal::OPEN_ACTION'), 'host must authorize terminal open');
+assert.ok(hostSources.includes('permission_denied'), 'host must audit Read Only terminal denials');
+assert.ok(hostSources.includes('TerminalError') && commands.includes('terminal_not_found'), 'terminal errors must map to stable IPC codes');
 assert.ok(dock.includes('TERMINAL_KIND') && dock.includes('openTerminal'), 'dock model must support terminal tabs');
 assert.ok(shell.includes('openTerminalAction') && shell.includes('Dock.TERMINAL_KIND'), 'shell must open and label terminal tabs');
 assert.ok(workbenchSource.includes("kind: 'terminal'"), 'Workbench registry must include terminal tabs');
@@ -277,6 +292,9 @@ for (const command of ['terminal_read', 'terminal_input', 'terminal_resize', 'te
   assert.ok(app.includes(`'${command}'`), `terminal UI must use ${command}`);
 }
 assert.ok(app.includes('ui.terminal.guide_read_only') && app.includes('button.disabled = !!def.disabled'), 'Guide terminal card must be disabled with explanation in Read Only');
+assert.ok(hostSources.includes('pub fn set_permission_mode') && hostTerminal.includes('close_exceeding'), 'host must close terminals whose launch mode exceeds a downgraded permission mode');
+assert.ok(terminalDocs.includes('set_permission_mode') && terminalDocs.includes('terminal_not_found'), 'terminal docs must record permission-mode downgrade closure');
+assert.ok(security.includes('Terminal permission downgrade') || security.includes('terminal_not_found'), 'security docs must record terminal permission downgrade closure');
 assert.ok(hostTerminal.includes('push_bytes') && hostTerminal.includes('ensure_utf8_locale'), 'host terminal must decode UTF-8 safely and force a UTF-8 locale');
 assert.ok(html.includes('vendor/xterm.js') && html.includes('vendor/xterm.css') && html.includes('vendor/addon-fit.js'), 'index.html must load vendored xterm.js assets');
 assert.ok(xtermSource.length > 100000 && fitSource.includes('FitAddon'), 'vendored xterm.js and fit addon must be present');
@@ -322,8 +340,6 @@ assert.ok(uiRooms.includes('Conversation Markdown') && uiRooms.includes('#197'),
 assert.ok(read('docs/conversation-rendering.md').includes('Slice 1 implemented'), 'conversation rendering doc must record Slice 1 implementation status');
 
 // 10. Structured conversation turns (#198).
-const conversationModelSource = read('ui/conversation-model.js');
-const conversationSource = read('ui/conversation.js');
 for (const key of [
   'ui.conversation.worked',
   'ui.conversation.worked_for',
@@ -340,9 +356,16 @@ for (const key of [
   'ui.conversation.tool.write_file',
   'ui.conversation.tool.run_script',
   'ui.conversation.tool.memory_search',
+  'ui.conversation.tool.memory_propose',
+  'ui.conversation.tool.memory_write',
+  'ui.conversation.tool.trip_list',
+  'ui.conversation.tool.trip_get',
+  'ui.conversation.tool.trip_update',
   'ui.conversation.tool.load_skill',
   'ui.conversation.tool.workspace_read',
   'ui.conversation.tool.workspace_list',
+  'ui.conversation.tool.workspace_glob',
+  'ui.conversation.tool.workspace_grep',
   'ui.conversation.card_tool',
   'ui.conversation.card_summary',
   'ui.conversation.card_path',
@@ -396,6 +419,13 @@ const localSchema = read('crates/infra/src/local/schema.sql');
 const localV4 = read('crates/infra/src/local/schema.v4.sql');
 const localV5 = read('crates/infra/src/local/schema.v5.sql');
 const localV6 = read('crates/infra/src/local/schema.v6.sql');
+const localV9 = read('crates/infra/src/local/schema.v9.sql');
+const localV10 = read('crates/infra/src/local/schema.v10.sql');
+const localV11 = read('crates/infra/src/local/schema.v11.sql');
+const localV12 = read('crates/infra/src/local/schema.v12.sql');
+const localV13 = read('crates/infra/src/local/schema.v13.sql');
+const localV14 = read('crates/infra/src/local/schema.v14.sql');
+const localV15 = read('crates/infra/src/local/schema.v15.sql');
 const localMod = read('crates/infra/src/local/mod.rs');
 const capabilitiesDocs = read('docs/agent-capabilities.md');
 assert.ok(coreConversation.includes('enum AssistantBlock') && coreConversation.includes('blocks: Vec<AssistantBlock>') && coreConversation.includes('pub duration_ms: Option<u64>'), 'core conversation must model ordered blocks and tool duration');
@@ -404,7 +434,14 @@ assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_re
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
 assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('aliases TEXT') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
 assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 8;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v7 to schema v8');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 15;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localMod.includes('schema.v9.sql') && localMod.includes('schema.v10.sql') && localMod.includes('schema.v11.sql') && localMod.includes('schema.v12.sql') && localMod.includes('schema.v13.sql') && localMod.includes('schema.v14.sql') && localMod.includes('schema.v15.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v15 to schema v15');
+assert.ok(localSchema.includes('CREATE VIRTUAL TABLE memory_fts USING fts5') && localV9.includes('CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts') && localV9.includes('INSERT INTO memory_fts'), 'schema v9 must add and backfill memory FTS5');
+assert.ok(localSchema.includes('CREATE TABLE trips') && localSchema.includes('CREATE TABLE trip_events') && localV10.includes('CREATE TABLE trips') && localV10.includes('ON DELETE CASCADE'), 'schema v10 must add Trip Dossier tables and cascades');
+assert.ok(localSchema.includes('CREATE VIRTUAL TABLE session_fts USING fts5') && localV11.includes('CREATE VIRTUAL TABLE IF NOT EXISTS session_fts') && localV11.includes('INSERT INTO session_fts'), 'schema v11 must add and backfill episodic session FTS5');
+assert.ok(localSchema.includes('CREATE TABLE memory_embeddings') && localV12.includes('memory_embeddings') && localV12.includes('FOREIGN KEY'), 'schema v12 must add local memory embedding storage');
+assert.ok(localSchema.includes('CREATE TABLE memory_sync_changes') && localSchema.includes('CREATE TABLE memory_sync_outbox') && localSchema.includes('CREATE TABLE memory_sync_tombstones') && localV13.includes('memory_sync_state') && localV13.includes('memory_sync_changes_delete') && localV13.includes('NOT EXISTS'), 'schema v13 must add memory sync change log, tombstones, outbox, and migration backfill');
+assert.ok(localSchema.includes('CREATE TABLE memory_sync_enabled') && localSchema.includes('sync_eligible INTEGER GENERATED ALWAYS AS') && localSchema.includes('EXISTS (SELECT 1 FROM memory_sync_enabled') && localV14.includes('DROP TRIGGER IF EXISTS memory_sync_changes_insert') && localV14.includes('DELETE FROM memory_sync_changes') && localMod.includes('schema.v14.column.sql'), 'schema v14 must gate sync triggers behind explicit activation and add generated eligibility column');
+assert.ok(localSchema.includes('CREATE TABLE IF NOT EXISTS memory_maintenance_jobs') && localV15.includes('memory_maintenance_jobs') && localV15.includes('UNIQUE (agent_did, checkpoint_id)'), 'schema v15 must add the durable memory maintenance queue');
 assert.ok(localSchema.includes('CREATE TABLE user_questions') && localV6.includes('CREATE TABLE user_questions') && localV6.includes('FOREIGN KEY (agent_did, conversation_id)'), 'schema v6 must persist session-scoped user questions');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
@@ -428,13 +465,24 @@ assert.ok(capabilitiesDocs.includes('reasoning_content') && capabilitiesDocs.inc
 
 // 12. Per-Session UI state and IPC correlation (#219 frontend slice).
 const sessionStateSource = read('ui/session-state.js');
-for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs']) {
+for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'turnArgs']) {
   assert.ok(sessionStateSource.includes(`export function ${marker}`), `session-state.js must export ${marker}`);
 }
-for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'sessionStore', 'sessionArgs']) {
+for (const marker of ['createSessionStore', 'eventMatchesTarget', 'responseMatchesTarget', 'targetArgs', 'turnArgs', 'sessionStore', 'sessionArgs']) {
   assert.ok(app.includes(marker), `app.js must wire per-session state/correlation marker ${marker}`);
 }
-assert.ok(app.includes("invoke('cancel_turn', targetArgs(target))") && app.includes("invoke('send_message', { input: outgoing, ...targetArgs(target) })") && app.includes("invoke('history', targetArgs(target))"), 'conversation IPC must carry explicit session target');
+assert.ok(
+  app.includes("invoke('cancel_turn', targetArgs(target))")
+    && app.includes("invoke('send_message', { input: outgoing, ...turnArgs(target) })")
+    && app.includes("invoke('retry_turn', turnArgs(target))")
+    && app.includes("invoke(options.command, { ...options.payload, ...turnArgs(target) })")
+    && app.includes("invoke('history', targetArgs(target))"),
+  'conversation IPC must carry explicit session target and inbox marker',
+);
+assert.ok(commands.includes('inbox: Option<bool>') && commands.includes('resolve_turn_target'), 'turn commands must accept an explicit inbox marker');
+assert.ok(commands.replace(/\s+/g, '').includes('state.sessions.run_turn(') && read('crates/host/src/lib.rs').includes('Some(ConfirmedProject(confirmed_project))'), 'SessionService must pass the confirmed project through the host TurnExecutor');
+assert.ok(commands.includes('WorkspaceError::Changed') && catalog.includes('error.workspace_changed') && commands.includes('"error.workspace_changed"'), 'workspace drift must map to a stable error key');
+assert.ok(app.includes("failure?.code === 'workspace_changed'") && app.includes('error.workspace_changed'), 'UI must handle pre-admission workspace drift separately');
 assert.ok(app.includes('sessionStore.setDraft') && app.includes('sessionStore.setScrollTop') && app.includes('sessionStore.setBusy'), 'UI must keep drafts, scroll, and busy state per session');
 assert.ok(read('.github/workflows/rust-workspace.yml').includes('node scripts/test-session-state.mjs'), 'CI must run session-state checks');
 
@@ -506,3 +554,232 @@ for (const marker of ["$('permissionMode').addEventListener('change', changePerm
 assert.ok(styleCss.includes('.composer-permission {') && styleCss.includes('margin-right: auto;'), 'composer permission switch must sit bottom-left with page-consistent styling');
 
 console.log('UI contract checks passed');
+
+// Memory lifecycle (Phase 1): candidate confirmation UI and IPC contract.
+for (const key of [
+  'memory.confirmed',
+  'memory.dismissed',
+  'error.memory_not_found',
+  'error.memory_invalid_transition',
+  'ui.memory.candidates_title',
+  'ui.memory.candidates_note',
+  'ui.memory.confirm',
+  'ui.memory.dismiss',
+  'ui.memory.edit',
+  'ui.memory.save_edit',
+  'ui.memory.cancel_edit',
+  'ui.memory.status',
+  'ui.memory.confidence',
+  'ui.memory.valid_until',
+  'ui.conversation.tool.memory_propose',
+  'ui.conversation.tool.memory_write',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+for (const command of ['memory_candidates', 'memory_confirm', 'memory_dismiss', 'memory_update']) {
+  assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
+  assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
+  assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
+}
+assert.ok(html.includes('id="memoryCandidates"') && html.includes('id="memoryCandidateList"'), 'Memory pane must render pending candidates');
+assert.ok(app.includes('renderMemoryCandidates') && app.includes('loadMemoryCandidates'), 'Memory pane must load and render candidates');
+assert.ok(app.includes('appendMemoryEditForm') && app.includes("'memory_update'"), 'Memory pane must support on-demand editing');
+assert.ok(css.includes('.memory-candidates'), 'Memory candidates need styling');
+for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write', 'session.read']) {
+  assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
+}
+
+// Per-turn hook summary: catalog keys, TurnView transport, and UI grouping.
+for (const key of [
+  'ui.hooks.summary',
+  'ui.hooks.attention',
+  'ui.hooks.source.builtin',
+  'ui.hooks.source.user',
+  'ui.hooks.source.plugin',
+  'ui.hooks.outcome.ok',
+  'ui.hooks.outcome.denied',
+  'ui.hooks.outcome.failed',
+  'ui.hooks.outcome.skipped',
+  'a11y.hook_runs',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+// Trip Dossier UI (#277).
+for (const key of [
+  'ui.control.nav.trips',
+  'ui.trips.eyebrow',
+  'ui.trips.title',
+  'ui.trips.subtitle',
+  'ui.trips.new',
+  'ui.trips.select',
+  'ui.trips.none',
+  'ui.trips.create_title',
+  'ui.trips.save',
+  'ui.trips.saved',
+  'ui.trips.title_label',
+  'ui.trips.destination',
+  'ui.trips.timezone',
+  'ui.trips.starts_at',
+  'ui.trips.ends_at',
+  'ui.trips.status',
+  'ui.trips.status.planning',
+  'ui.trips.status.active',
+  'ui.trips.status.completed',
+  'ui.trips.status.archived',
+  'ui.trips.details',
+  'ui.trips.travelers',
+  'ui.trips.travelers_empty',
+  'ui.trips.traveler_name',
+  'ui.trips.traveler_relationship',
+  'ui.trips.add_traveler',
+  'ui.trips.itinerary',
+  'ui.trips.itinerary_empty',
+  'ui.trips.item_title',
+  'ui.trips.location',
+  'ui.trips.notes',
+  'ui.trips.position',
+  'ui.trips.add_item',
+  'ui.trips.edit',
+  'ui.trips.item_status.planned',
+  'ui.trips.item_status.confirmed',
+  'ui.trips.item_status.cancelled',
+  'ui.trips.bookings',
+  'ui.trips.bookings_empty',
+  'ui.trips.booking_kind',
+  'ui.trips.booking_title',
+  'ui.trips.provider',
+  'ui.trips.confirmation_ref',
+  'ui.trips.currency',
+  'ui.trips.add_booking',
+  'ui.trips.booking_kind.flight',
+  'ui.trips.booking_kind.lodging',
+  'ui.trips.booking_kind.train',
+  'ui.trips.booking_kind.car',
+  'ui.trips.booking_kind.activity',
+  'ui.trips.booking_kind.other',
+  'ui.trips.booking_status.planned',
+  'ui.trips.booking_status.confirmed',
+  'ui.trips.booking_status.cancelled',
+  'ui.trips.tasks',
+  'ui.trips.tasks_empty',
+  'ui.trips.task_title',
+  'ui.trips.due_at',
+  'ui.trips.add_task',
+  'ui.trips.complete',
+  'ui.trips.reopen',
+  'ui.trips.task_status.open',
+  'ui.trips.task_status.done',
+  'ui.trips.task_status.cancelled',
+  'ui.trips.events',
+  'ui.trips.events_empty',
+  'ui.trips.unscheduled',
+  'a11y.trip_select',
+  'a11y.trip_dossier',
+  'error.trip_not_found',
+  'error.trip_record_not_found',
+  'error.trip_archived',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+assert.ok(commands.includes('pub hook_runs: Vec<HookRunRecord>'), 'TurnView must carry hook_runs');
+assert.ok(commands.includes('hook_runs: outcome.hook_runs'), 'completed turns must expose TurnOutcome.hook_runs');
+assert.ok(/SessionError::Executor\(HostError::Loop\(AgentLoopError::HookDenied \{[\s\S]*?hook_runs,[\s\S]*?\}\)\) => hook_runs\.clone\(\)/.test(commands), 'denied turns must keep collected hook runs');
+assert.ok(app.includes('turn.hook_runs') && app.includes('hookRuns'), 'app.js must store turn hook runs in turn metadata');
+assert.ok(app.includes("text('a11y.hook_runs')") && app.includes("formatText('ui.hooks.summary'"), 'app.js must wire hook summary labels through the catalog');
+assert.ok(read('ui/conversation.js').includes('buildHookSummary') && read('ui/conversation.js').includes('turn-hooks-toggle'), 'conversation.js must render a collapsible hook summary');
+assert.ok(css.includes('.turn-hooks-toggle') && css.includes('.hook-outcome-denied') && css.includes('.hook-outcome-failed'), 'hook summary needs collapsed and failure styles');
+for (const command of ['trip_contract', 'trips_list', 'trip_dossier', 'trip_update']) {
+  assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
+  assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
+  assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
+}
+assert.ok(
+  app.includes('ensureTripContract') &&
+    app.includes('tripContractList') &&
+    app.includes('tripOperation(') &&
+    !app.includes("['planning', 'active', 'completed', 'archived']") &&
+    !app.includes("['flight', 'lodging', 'train', 'car', 'activity', 'other']"),
+  'Trips UI must consume trip_contract metadata instead of hardcoded status/kind lists',
+);
+assert.ok(shell.includes("'trips'"), 'Control Center sections must include trips');
+assert.ok(indexHtml.includes('data-control-section="trips"') && indexHtml.includes('data-control-pane="trips"') && indexHtml.includes('id="tripDossier"') && indexHtml.includes('id="tripSelect"') && indexHtml.includes('id="tripCreateForm"'), 'Control Center must include the Trips Dossier page');
+for (const marker of ['renderTripSelect', 'loadTrips', 'loadTripDossier', 'submitTripUpdate', 'submitTripCreate', 'renderTripDossier', 'renderTripSuggestions', 'renderTripDetails', 'renderTripItinerary', 'renderTripBookings', 'renderTripTasks', 'renderTripEvents', 'memory_confirm', 'memory_dismiss']) {
+  assert.ok(app.includes(marker), `app.js must implement or call trip UI marker ${marker}`);
+}
+assert.ok(css.includes('.trip-section') && css.includes('.trip-grid'), 'Trip Dossier UI needs styles');
+assert.ok(read('docs/trip-dossier.md').includes('Desktop UI') && read('docs/trip-dossier.md').includes('Manual acceptance'), 'trip dossier docs must document UI and manual acceptance flow');
+
+
+// Memory sensitivity, redaction, and data controls (#279).
+for (const key of [
+  'ui.memory.scope_filter',
+  'ui.memory.scope.all',
+  'ui.memory.scope.global',
+  'ui.memory.scope.project',
+  'ui.memory.scope.trip',
+  'ui.memory.kind',
+  'ui.memory.kind.fact',
+  'ui.memory.kind.preference',
+  'ui.memory.kind.knowledge',
+  'ui.memory.kind.profile',
+  'ui.memory.kind.constraint',
+  'ui.memory.kind.relationship',
+  'ui.memory.kind.past_trip_insight',
+  'ui.memory.kind.note',
+  'ui.memory.source_ref',
+  'ui.memory.source_ref_placeholder',
+  'ui.memory.forget_scope',
+  'ui.memory.last_used',
+  'ui.memory.use_count',
+  'ui.memory.sensitivity',
+  'ui.memory.sensitivity.normal',
+  'ui.memory.sensitivity.sensitive',
+  'ui.memory.sensitivity.secret_ref',
+  'ui.memory.redacted',
+  'ui.memory.export',
+  'ui.memory.exported',
+  'ui.memory.forget_all',
+  'ui.memory.confirm_forget',
+  'ui.memory.forgotten',
+]) {
+  assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
+  assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
+}
+for (const command of ['memory_export', 'memory_forget', 'memory_scope_options']) {
+  assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
+  assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
+  assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
+}
+assert.ok(
+  html.includes('id="memoryCaptureKind"') &&
+    html.includes('id="memoryCaptureSourceRef"') &&
+    html.includes('value="secret_ref"'),
+  'Memory capture must expose kind, source-reference, and secret_ref sensitivity controls',
+);
+assert.ok(
+  app.includes('memory_scope_options') &&
+    !app.includes('parseMemoryScopeValue') &&
+    app.includes('memoryScopeFromIndex') &&
+    app.includes('memoryScopes'),
+  'Memory scope options must be structured host data instead of client kind:id parsing',
+);
+
+assert.ok(
+  html.includes('id="memoryExportBtn"') &&
+    html.includes('id="memoryForgetBtn"') &&
+    html.includes('id="memoryCaptureSensitivity"'),
+  'Memory pane must expose export, forget-all, and capture sensitivity controls',
+);
+for (const marker of ['exportMemory', 'memoryCaptureSensitivity', 'ui.memory.confirm_forget', 'ui.memory.redacted', 'memory.sensitivity', 'memoryScopeFilter', 'loadMemoryScopeOptions', 'memoryScopeArgs', 'ui.memory.forget_scope']) {
+  assert.ok(app.includes(marker), `app.js must wire memory privacy marker ${marker}`);
+}
+assert.ok(read('docs/memory-contract.md').includes('Sensitivity') && read('docs/memory-contract.md').includes('Export and forget'), 'memory contract docs must cover sensitivity, redaction, and data controls');
+
+
+// Retrieval tooling (#281).
+assert.ok(catalog.includes('"ui.conversation.tool.memory_get"') && commands.includes('"ui.conversation.tool.memory_get"'), 'memory_get tool title must be catalogued');
+assert.ok(app.includes('memory_get:') && app.includes('ui.conversation.tool.memory_get'), 'app.js must title memory_get tool rows');
+assert.ok(read('docs/memory-contract.md').includes('memory_get') && read('docs/memory-contract.md').includes('memory_embeddings'), 'memory docs must cover memory_get and embedding storage');

@@ -110,6 +110,7 @@ struct Rule {
 enum ActionClass {
     Local,
     Script,
+    Hook,
     Model,
     WasmRead,
     WasmOutbound,
@@ -120,11 +121,26 @@ enum ActionClass {
 impl ActionClass {
     fn for_id(action_id: &ActionId) -> Option<Self> {
         Some(match action_id.as_str() {
-            "conversation.open" | "conversation.list" | "conversation.save" | "memory.read"
-            | "memory.write" | "skill.load" | "workspace.write" | "question.ask" => Self::Local,
+            "conversation.open"
+            | "conversation.list"
+            | "conversation.save"
+            | "memory.read"
+            | "memory.write"
+            | "trip.read"
+            | "trip.write"
+            | "session.read"
+            | "skill.load"
+            | "workspace.write"
+            | "workspace.list"
+            | "workspace.list_scripts"
+            | "workspace.read"
+            | "workspace.glob"
+            | "workspace.grep"
+            | "question.ask" => Self::Local,
             "workspace.script" | "terminal.open" | "terminal.input" | "terminal.close" => {
                 Self::Script
             }
+            "hook.run" => Self::Hook,
             "model.invoke" => Self::Model,
             "wasm.memory_read" => Self::WasmRead,
             "wasm.network_outbound" => Self::WasmOutbound,
@@ -143,7 +159,9 @@ impl ActionClass {
     fn risk(&self) -> RiskLevel {
         match self {
             Self::Local | Self::WasmRead => RiskLevel::L1,
-            Self::Script | Self::Model | Self::WasmOutbound | Self::Mcp => RiskLevel::L2,
+            Self::Script | Self::Hook | Self::Model | Self::WasmOutbound | Self::Mcp => {
+                RiskLevel::L2
+            }
             Self::UserOperated => RiskLevel::L3,
         }
     }
@@ -152,6 +170,8 @@ impl ActionClass {
         matches!(
             (self, destination),
             (Self::Local | Self::Script | Self::WasmRead, ActionDestination::Local)
+                // hook.run 的 command 处理器走本地，http 处理器绑定声明的 HTTPS 端点。
+                | (Self::Hook, ActionDestination::Local | ActionDestination::Https(_))
                 | (Self::Model | Self::WasmOutbound, ActionDestination::Https(_))
                 // stdio MCP servers run locally; HTTP MCP servers stay bound to their HTTPS endpoint.
                 | (Self::Mcp, ActionDestination::Https(_) | ActionDestination::Local)
@@ -376,5 +396,263 @@ impl LocalPolicy {
             _ => return Err(PolicyReason::PluginNotAllowed),
         }
         policy.constraints(facts, capability, risk)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PolicyBuildError {
+    #[error("desktop policy composition is invalid")]
+    Invalid,
+}
+
+/// 运行时桌面策略基线版本；任何基线内容变更都必须递增，组合新规则时由 builder 继续递增。
+pub const DESKTOP_POLICY_BASE_REVISION: u64 = 13;
+/// 开发回显 provider 的默认目的地，供策略基线使用。
+pub const DESKTOP_DEV_MODEL_DESTINATION: &str = "https://provider.example/chat";
+
+const DESKTOP_BASE_ACTIONS: &[&str] = &[
+    "conversation.open",
+    "conversation.list",
+    "conversation.save",
+    "memory.read",
+    "memory.write",
+    "trip.read",
+    "trip.write",
+    "session.read",
+    "skill.load",
+    "workspace.write",
+    "workspace.list",
+    "workspace.read",
+    "workspace.glob",
+    "workspace.grep",
+    "workspace.list_scripts",
+    "question.ask",
+    "workspace.script",
+    "terminal.open",
+    "terminal.input",
+    "terminal.close",
+    "hook.run",
+];
+
+/// MCP 服务器追加到策略时只暴露最小信息，避免策略层依赖具体配置适配器。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPolicyRule {
+    pub server_id: String,
+    pub endpoint: Option<String>,
+}
+
+/// 从 `ActionClass` 目录生成桌面策略，并对模型目的地/MCP 规则等组合变化递增 revision。
+#[derive(Debug, Clone)]
+pub struct DesktopPolicyBuilder {
+    rules: Vec<serde_json::Value>,
+    revision: u64,
+}
+
+impl DesktopPolicyBuilder {
+    pub fn base() -> Self {
+        let mut rules = Vec::new();
+        for action_id in DESKTOP_BASE_ACTIONS {
+            // 固定基线必须与 ActionClass 目录一致；新增动作未登记时尽早暴露而不是静默漏配。
+            assert!(
+                ActionClass::for_id(
+                    &ActionId::try_from((*action_id).to_owned()).expect("action id")
+                )
+                .is_some(),
+                "desktop baseline action is missing from ActionClass: {action_id}"
+            );
+            rules.push(serde_json::json!({
+                "action_id": action_id,
+                "max_data_scope": "agent_private",
+            }));
+        }
+        rules.push(serde_json::json!({
+            "action_id": "model.invoke",
+            "destination": DESKTOP_DEV_MODEL_DESTINATION,
+            "max_data_scope": "agent_private",
+        }));
+        Self {
+            rules,
+            revision: DESKTOP_POLICY_BASE_REVISION,
+        }
+    }
+
+    pub fn with_model_destination(
+        mut self,
+        destination: &HttpsEndpoint,
+    ) -> Result<Self, PolicyBuildError> {
+        let mut changed = false;
+        let mut found = false;
+        for rule in &mut self.rules {
+            if rule.get("action_id").and_then(serde_json::Value::as_str) == Some("model.invoke") {
+                found = true;
+                if rule.get("destination").and_then(serde_json::Value::as_str)
+                    != Some(destination.as_str())
+                {
+                    rule["destination"] =
+                        serde_json::Value::String(destination.as_str().to_owned());
+                    changed = true;
+                }
+            }
+        }
+        if !found {
+            self.rules.push(serde_json::json!({
+                "action_id": "model.invoke",
+                "destination": destination.as_str(),
+                "max_data_scope": "agent_private",
+            }));
+            changed = true;
+        }
+        if changed {
+            self.revision = self
+                .revision
+                .checked_add(1)
+                .ok_or(PolicyBuildError::Invalid)?;
+        }
+        Ok(self)
+    }
+
+    pub fn with_mcp_servers(mut self, servers: &[McpPolicyRule]) -> Result<Self, PolicyBuildError> {
+        let mut changed = false;
+        for server in servers {
+            for rule in mcp_rules_for(server)? {
+                if !self.rules.iter().any(|existing| existing == &rule) {
+                    self.rules.push(rule);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.revision = self
+                .revision
+                .checked_add(1)
+                .ok_or(PolicyBuildError::Invalid)?;
+        }
+        Ok(self)
+    }
+
+    pub fn into_json(self) -> Result<String, PolicyBuildError> {
+        let document = serde_json::json!({
+            "schema_version": 1,
+            "revision": self.revision,
+            "rules": self.rules,
+        });
+        let encoded = serde_json::to_string(&document).map_err(|_| PolicyBuildError::Invalid)?;
+        LoadedPolicy::from_json(&encoded).map_err(|_| PolicyBuildError::Invalid)?;
+        Ok(encoded)
+    }
+}
+
+fn mcp_rules_for(server: &McpPolicyRule) -> Result<Vec<serde_json::Value>, PolicyBuildError> {
+    let resource = format!("mcp/{}", server.server_id);
+    if server.server_id.trim().is_empty() || !valid_reference(&resource) {
+        return Err(PolicyBuildError::Invalid);
+    }
+    let destination = match server.endpoint.as_deref() {
+        Some(endpoint) => Some(
+            HttpsEndpoint::try_from(endpoint)
+                .map_err(|_| PolicyBuildError::Invalid)?
+                .as_str()
+                .to_owned(),
+        ),
+        None => None,
+    };
+    let mut rules = Vec::with_capacity(2);
+    for action_id in ["mcp.invoke", "mcp.read"] {
+        let mut rule = serde_json::json!({
+            "action_id": action_id,
+            "resource": resource,
+            "max_data_scope": "agent_private",
+        });
+        if let Some(destination) = &destination {
+            rule["destination"] = serde_json::Value::String(destination.clone());
+        }
+        rules.push(rule);
+    }
+    Ok(rules)
+}
+
+/// 为现有策略文档追加 MCP 最小规则；内容变化时递增 revision 并重新验证策略。
+pub fn add_mcp_policy_rules(
+    document: &str,
+    servers: &[McpPolicyRule],
+) -> Result<String, PolicyBuildError> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(document).map_err(|_| PolicyBuildError::Invalid)?;
+    let revision = value
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|revision| *revision > 0)
+        .ok_or(PolicyBuildError::Invalid)?;
+    let rules = value
+        .get_mut("rules")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or(PolicyBuildError::Invalid)?;
+    let mut changed = false;
+    for server in servers {
+        for rule in mcp_rules_for(server)? {
+            if !rules.iter().any(|existing| existing == &rule) {
+                rules.push(rule);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let next = revision.checked_add(1).ok_or(PolicyBuildError::Invalid)?;
+        value["revision"] = serde_json::Value::from(next);
+    }
+    let encoded = serde_json::to_string(&value).map_err(|_| PolicyBuildError::Invalid)?;
+    LoadedPolicy::from_json(&encoded).map_err(|_| PolicyBuildError::Invalid)?;
+    Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_policy_builder_tracks_content_revision() {
+        let destination = HttpsEndpoint::try_from("https://api.example.test/chat").unwrap();
+        let base = DesktopPolicyBuilder::base().into_json().unwrap();
+        let base_policy = LocalPolicy::load(Some(&base));
+        assert_eq!(
+            base_policy.revision().unwrap().get(),
+            DESKTOP_POLICY_BASE_REVISION
+        );
+        let configured = DesktopPolicyBuilder::base()
+            .with_model_destination(&destination)
+            .unwrap()
+            .with_mcp_servers(&[McpPolicyRule {
+                server_id: "remote".to_owned(),
+                endpoint: Some("https://mcp.example/rpc".to_owned()),
+            }])
+            .unwrap()
+            .into_json()
+            .unwrap();
+        let configured_policy = LocalPolicy::load(Some(&configured));
+        assert_eq!(
+            configured_policy.revision().unwrap().get(),
+            DESKTOP_POLICY_BASE_REVISION + 2
+        );
+        let repeated = add_mcp_policy_rules(
+            &configured,
+            &[McpPolicyRule {
+                server_id: "remote".to_owned(),
+                endpoint: Some("https://mcp.example/rpc".to_owned()),
+            }],
+        )
+        .unwrap();
+        let repeated_policy = LocalPolicy::load(Some(&repeated));
+        assert_eq!(
+            repeated_policy.revision().unwrap().get(),
+            DESKTOP_POLICY_BASE_REVISION + 2
+        );
+        assert!(add_mcp_policy_rules(
+            &configured,
+            &[McpPolicyRule {
+                server_id: " ".to_owned(),
+                endpoint: None
+            }]
+        )
+        .is_err());
     }
 }

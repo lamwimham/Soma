@@ -2,6 +2,78 @@
 
 All notable changes are recorded here. Tags follow [versioning](docs/versioning.md).
 
+## v0.4.3 - 2026-12-30
+
+### Added
+
+- Read-only workspace tools: `workspace_list`, `workspace_read`, `workspace_glob`, and
+  `workspace_grep` (L1 policy actions `workspace.list`, `workspace.read`, `workspace.glob`,
+  `workspace.grep`) work in every permission mode with bounded, truncated results and
+  untrusted-data guidance in the tool-use policy (#261/#263/#264/#267).
+- `list_scripts` (`workspace.list_scripts`) discovers runnable workspace scripts under
+  `scripts/` in every permission mode (#270).
+
+### Fixed
+
+- `run_script` results with a non-zero or missing exit code render as failed tool rows with
+  catalogued summaries (`tool.script_completed`, `tool.script_exited`,
+  `tool.script_terminated`), while structured results sent to the model stay unchanged
+  (#262/#265).
+
+### Changed
+
+- Every tool-enabled model request states the active permission mode in the system prompt, and
+  the `run_script` description points to that mode and notes that Workspace Write and Full
+  Access allow outbound network access, so the model attempts real requests instead of
+  assuming they are blocked (#269).
+- `write_file` and `run_script` accept script files only under the workspace `scripts/`
+  directory and reject other script paths with `script_outside_scripts_dir` (#270).
+- Hook system design and implementation plan documents added (#270).
+
+## v0.4.2 - 2026-12-30
+
+### Fixed
+
+- Project switcher no longer moves keyboard focus into the search input when opened, so the
+  first click on a project row selects that row instead of first leaving the search field.
+
+## v0.4.1 - 2026-12-30
+
+### Added
+
+- Projects and sessions: Project and Session contracts with SQLite migration (#229), project
+  workspace isolation and worker sandbox boundaries (#230), session runtime isolation with
+  correlated IPC events (#231/#232), Project chip/switcher and Control Center management
+  (#234), persistent resumable batch questions with inline Lead UI (#233/#243),
+  clarification-first tool preference (#239), duplicate tool-call blocking within an execution
+  (#238), composer permission mode switch (#237), and Stop moved into the send button with live
+  turn phases (#236).
+- Artifacts shelf: produced-file allowlist (`write_file` and successful `run_script`),
+  structured normalized `path` and `exit_code` tool fields, path-merged entries, deep-link
+  locate from conversation cards, and catalogued accessibility labels (#244).
+
+### Fixed
+
+- Project switcher click and selection races (#240) and header drag-region interception:
+  `#projectSwitcher` opts out of `data-tauri-drag-region` so clicks on panel padding no longer
+  start a window drag; the main window enables `acceptFirstMouse`.
+- Composer shadow no longer covers conversation content (#235).
+
+### Changed
+
+- Desktop builds omit the optional Wasm runtime: `agent-infra`'s `wasm-runtime` feature gates
+  `wasmtime`, `agent-host` keeps `wasm-plugins` enabled by default for workspace tests, and
+  `src-tauri` disables default features and fails closed (`InvalidConfig`) when Wasm tools are
+  configured without the runtime. The desktop `Entitlements.plist` no longer requests the
+  Wasmtime JIT entitlement.
+
+### Verification
+
+- Full Rust workspace checks (`fmt`, `check --locked`, `clippy --workspace --locked -- -D warnings`,
+  `test --locked`, `+1.89.0 check --locked`), Tauri checks/tests, `agent-host --no-default-features`
+  tests, JS model/contract tests, and `python3 scripts/check-release-version.py` pass.
+- Signed local macOS `.app`/`.dmg` package `Soma_0.4.1_aarch64.dmg` is validated.
+
 ## v0.4.0 - 2026-12-29
 
 ### Added

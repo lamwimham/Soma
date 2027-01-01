@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod conversation;
 pub mod credentials;
+pub mod hook;
 pub mod identity;
 pub mod mcp;
 pub mod memory;
@@ -8,6 +9,9 @@ pub mod model;
 pub mod project;
 pub mod question;
 pub mod question_batch;
+pub mod recall;
 pub mod security;
 pub mod skill;
 pub mod task;
+pub mod trip;
+pub mod workspace;

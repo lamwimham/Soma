@@ -10,8 +10,24 @@ Tauri or webview code; the desktop shell depends on it.
   each in its own database file.
 - `SkillCatalog` over host-supplied user and project roots.
 - `LocalPolicy` from the host policy document.
+- Hook configuration (`hook_config`): loads the user, project, and local settings layers,
+  validates and merges command hook entries, and content-hash gates project-layer hooks until
+  trust for that exact file content is confirmed. It also loads a plugin manifest's optional
+  `hooks` file inside the plugin directory and drops entries not covered by the manifest
+  capabilities (`hook_*` event capabilities plus `process_spawn` for `command` or
+  `network_outbound` for `http`), and validates that `http` endpoints are absolute HTTPS URLs.
+  Config problems become diagnostics rather than errors. See [hook system](../../docs/hook-system.md).
+- User and plugin hook registration (`user_hooks`): snapshots the hook configuration and
+  `PluginHookSource` list per turn, wraps `command` and `http` hooks as
+  `Interceptor`/`Observer` values after built-ins (user priority 100 with source `user`, plugin
+  priority 200 with source `plugin`), authorizes each run as the L2 `hook.run` action before
+  spawning a process or opening a connection (local destination for `command`, the declared
+  HTTPS endpoint for `http`), projects only the documented payload fields, and appends a
+  `hook_outcome` audit event (with the endpoint for `http`; untrusted project hooks and
+  undeclared plugin hooks are audited as `skipped`). `replace_plugin_hooks` swaps the plugin
+  sources for later turns.
 - The optional `workspace_root` configuration, which registers the workspace-scoped
-  `write_file` and `run_script` tools and confines them to that directory.
+  `write_file`, `list_scripts`, and `run_script` tools and confines them to that directory.
 - The injected `ModelProvider` adapter.
 - `AgentLoop` and `PolicyAuthorizer` for the bounded turn.
 
@@ -50,9 +66,12 @@ turn times out or is cancelled. See [script execution](../docs/script-execution.
 - `capture_memory`, `search_memory`, `inspect_memory`, `delete_memory` for retained memory; all
   operations are scoped to the host agent DID.
 - `skill_summaries` for the catalog. Skill bodies load only through the `load_skill` tool.
-- `write_file` for workspace-scoped UTF-8 text writes and `run_script` for workspace `.py`,
-  `.sh`, and `.bash` files with explicit arguments. The desktop host defaults the workspace to
-  `~/SomaWorkspace`; an absolute `workspace_root` in `settings.json` overrides it.
+- `write_file` for workspace-scoped UTF-8 text writes, `list_scripts` for read-only discovery
+  of runnable `.py`, `.sh`, and `.bash` files under the workspace `scripts/` directory, and
+  `run_script` for executing those files with explicit arguments. `write_file` and `run_script`
+  reject script extensions outside `scripts/` with `script_outside_scripts_dir`. The desktop host
+  defaults the workspace to `~/SomaWorkspace`; an absolute `workspace_root` in `settings.json`
+  overrides it.
 
 ## Boundaries
 

@@ -136,6 +136,7 @@
         <nav class="cc-nav" aria-label="Control Center sections" data-i18n-aria-label="ui.control.sections">
           <input class="cc-filter" id="controlFilter" type="search" placeholder="Filter settings" data-i18n-placeholder="ui.control.filter" aria-label="Filter settings" data-i18n-aria-label="ui.control.filter">
           <button class="cc-nav-btn" type="button" data-control-section="projects" data-i18n="ui.control.nav.projects">Projects</button>
+          <button class="cc-nav-btn" type="button" data-control-section="trips" data-i18n="ui.control.nav.trips">Trips</button>
           <button class="cc-nav-btn" type="button" data-control-section="memory" data-i18n="ui.control.nav.memory">Memory</button>
           <button class="cc-nav-btn" type="button" data-control-section="skills" data-i18n="ui.control.nav.skills">Skills</button>
           <button class="cc-nav-btn" type="button" data-control-section="connections" data-i18n="ui.control.nav.connections">Connections</button>
@@ -158,17 +159,75 @@
             </div>
           </section>
 
+          <section class="cc-pane" data-control-pane="trips" hidden>
+            <p class="eyebrow" data-i18n="ui.trips.eyebrow">Travel planning</p>
+            <h2 data-i18n="ui.trips.title">Trips</h2>
+            <p class="cc-sub" data-i18n="ui.trips.subtitle">Open a trip dossier, update itinerary, bookings, and tasks.</p>
+            <div class="drawer-body trips-body">
+              <div class="skills-toolbar">
+                <button class="skill-refresh" id="tripNewBtn" type="button" data-i18n="ui.trips.new">New trip</button>
+              </div>
+              <p class="memory-status" id="tripStatus" role="status" hidden></p>
+              <p class="memory-error" id="tripError" role="alert" hidden></p>
+              <form class="trip-create-form" id="tripCreateForm" autocomplete="off" hidden>
+                <h3 class="trip-section-title" data-i18n="ui.trips.create_title">Create trip</h3>
+                <div class="trip-grid">
+                  <label class="field"><span data-i18n="ui.trips.title_label">Title</span><input id="tripCreateTitle" type="text" maxlength="200" required></label>
+                  <label class="field"><span data-i18n="ui.trips.destination">Destination</span><input id="tripCreateDestination" type="text" maxlength="200"></label>
+                  <label class="field"><span data-i18n="ui.trips.starts_at">Starts</span><input id="tripCreateStarts" type="datetime-local"></label>
+                  <label class="field"><span data-i18n="ui.trips.ends_at">Ends</span><input id="tripCreateEnds" type="datetime-local"></label>
+                  <label class="field"><span data-i18n="ui.trips.timezone">Time zone</span><input id="tripCreateTimezone" type="text" maxlength="64" placeholder="Asia/Tokyo"></label>
+                </div>
+                <div class="memory-actions">
+                  <button class="memory-submit" type="submit" data-i18n="ui.trips.save">Save</button>
+                  <button class="memory-action" id="tripCreateCancel" type="button" data-i18n="action.cancel">Cancel</button>
+                </div>
+              </form>
+              <label class="field">
+                <span data-i18n="ui.trips.select">Trip</span>
+                <select id="tripSelect" aria-label="Trip selector" data-i18n-aria-label="a11y.trip_select"></select>
+              </label>
+              <div class="trip-dossier" id="tripDossier" aria-label="Trip dossier" data-i18n-aria-label="a11y.trip_dossier"></div>
+            </div>
+          </section>
+
           <section class="cc-pane" data-control-pane="memory">
             <p class="eyebrow" data-i18n="ui.memory.eyebrow">Retained context</p>
             <h2 data-i18n="ui.memory.title">Memory</h2>
-            <p class="cc-sub" data-i18n="ui.memory.subtitle">Search, inspect, and remove what Soma remembers for this agent.</p>
+            <p class="cc-sub" data-i18n="ui.memory.subtitle">Review, search, inspect, and remove what Soma remembers for this agent.</p>
             <div class="drawer-body memory-body">
+              <div class="memory-actions memory-data-actions">
+                <select id="memoryScopeFilter" aria-label="Scope" data-i18n-aria-label="ui.memory.scope_filter"></select>
+                <button class="memory-action" id="memoryExportBtn" type="button" data-i18n="ui.memory.export">Export</button>
+                <button class="memory-action" id="memoryForgetBtn" type="button" data-i18n="ui.memory.forget_all">Forget all</button>
+              </div>
+              <section class="memory-candidates" id="memoryCandidates" hidden>
+                <h3 class="memory-candidates-title" data-i18n="ui.memory.candidates_title">Needs your attention</h3>
+                <p class="memory-candidates-note" data-i18n="ui.memory.candidates_note">Only uncertain or sensitive memories appear here.</p>
+                <div class="memory-candidates-list" id="memoryCandidateList"></div>
+              </section>
               <form class="memory-form" id="memorySearchForm" autocomplete="off">
                 <input id="memorySearchInput" type="search" placeholder="Search retained memory" data-i18n-placeholder="ui.memory_placeholder" aria-label="Search retained memory" data-i18n-aria-label="ui.memory_placeholder" maxlength="512">
                 <button class="memory-submit" type="submit" data-i18n="action.search">Search</button>
               </form>
               <form class="memory-form" id="memoryCaptureForm" autocomplete="off">
                 <input id="memoryCaptureInput" type="text" placeholder="Save a memory item" data-i18n-placeholder="ui.memory_capture_placeholder" aria-label="Save a memory item" data-i18n-aria-label="ui.memory_capture_placeholder">
+                <select id="memoryCaptureKind" aria-label="Kind" data-i18n-aria-label="ui.memory.kind">
+                  <option value="fact" data-i18n="ui.memory.kind.fact">Fact</option>
+                  <option value="preference" data-i18n="ui.memory.kind.preference">Preference</option>
+                  <option value="knowledge" data-i18n="ui.memory.kind.knowledge">Knowledge</option>
+                  <option value="profile" data-i18n="ui.memory.kind.profile">Profile</option>
+                  <option value="constraint" data-i18n="ui.memory.kind.constraint">Constraint</option>
+                  <option value="relationship" data-i18n="ui.memory.kind.relationship">Relationship</option>
+                  <option value="past_trip_insight" data-i18n="ui.memory.kind.past_trip_insight">Past trip insight</option>
+                  <option value="note" data-i18n="ui.memory.kind.note">Note</option>
+                </select>
+                <select id="memoryCaptureSensitivity" aria-label="Sensitivity" data-i18n-aria-label="ui.memory.sensitivity">
+                  <option value="normal" data-i18n="ui.memory.sensitivity.normal">Normal</option>
+                  <option value="sensitive" data-i18n="ui.memory.sensitivity.sensitive">Sensitive</option>
+                  <option value="secret_ref" data-i18n="ui.memory.sensitivity.secret_ref">Secret reference</option>
+                </select>
+                <input id="memoryCaptureSourceRef" type="text" placeholder="Opaque secret reference (required for secret refs)" data-i18n-placeholder="ui.memory.source_ref_placeholder" aria-label="Secret reference" data-i18n-aria-label="ui.memory.source_ref">
                 <button class="memory-submit" type="submit" data-i18n="action.save">Save</button>
               </form>
               <p class="memory-status" id="memoryStatus" role="status" hidden></p>
@@ -348,18 +407,6 @@
         <p class="memory-error" id="openWithError" role="alert" hidden></p>
         <div class="open-with-list" id="openWithList"></div>
       </div>
-    </div>
-  </div>
-
-  <div class="preview-modal" id="previewModal" role="dialog" aria-modal="true" aria-labelledby="previewTitle" aria-label="Result preview" data-i18n-aria-label="a11y.result_preview" hidden>
-    <div class="preview-card">
-      <header class="preview-head">
-        <p class="eyebrow" data-i18n="ui.results.preview">Result preview</p>
-        <button class="icon-btn" id="previewClose" type="button" aria-label="Close preview" data-i18n-aria-label="a11y.close">
-          <svg class="lucide lucide-x" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></svg>
-        </button>
-      </header>
-      <div class="preview-body" id="previewBody"></div>
     </div>
   </div>
 

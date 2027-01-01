@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": 7,
+  "revision": 11,
   "deny_actions": ["conversation.save"],
   "rules": [
     {"action_id": "conversation.open", "max_data_scope": "agent_private"},
@@ -10,11 +10,20 @@
     {"action_id": "memory.read", "resource": "memory/shared", "max_data_scope": "public", "risk_floor": "l2"},
     {"action_id": "memory.read", "resource": "memory/manual", "max_data_scope": "agent_private", "risk_floor": "l3"},
     {"action_id": "memory.write", "max_data_scope": "agent_private"},
+    {"action_id": "trip.read", "max_data_scope": "agent_private"},
+    {"action_id": "trip.write", "max_data_scope": "agent_private"},
+    {"action_id": "session.read", "max_data_scope": "agent_private"},
     {"action_id": "workspace.write", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.list", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.read", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.glob", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.grep", "max_data_scope": "agent_private"},
+    {"action_id": "workspace.list_scripts", "max_data_scope": "agent_private"},
     {"action_id": "workspace.script", "max_data_scope": "agent_private"},
     {"action_id": "terminal.open", "max_data_scope": "agent_private"},
     {"action_id": "terminal.input", "max_data_scope": "agent_private"},
     {"action_id": "terminal.close", "max_data_scope": "agent_private"},
+    {"action_id": "hook.run", "max_data_scope": "agent_private"},
     {
       "action_id": "model.invoke",
       "max_data_scope": "agent_private",

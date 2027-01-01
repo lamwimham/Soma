@@ -8,6 +8,7 @@ const {
   normalizeTarget,
   responseMatchesTarget,
   targetArgs,
+  turnArgs,
 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
 const projectA = 'project-a';
@@ -25,6 +26,15 @@ assert.deepEqual(targetArgs({ sessionId: sessionA, projectId: projectA }), {
 });
 assert.deepEqual(targetArgs({ sessionId: sessionA, projectId: null }), {
   sessionId: sessionA,
+});
+assert.deepEqual(turnArgs({ sessionId: sessionA, projectId: projectA }), {
+  sessionId: sessionA,
+  projectId: projectA,
+  inbox: false,
+});
+assert.deepEqual(turnArgs({ sessionId: sessionA, projectId: null }), {
+  sessionId: sessionA,
+  inbox: true,
 });
 
 const store = createSessionStore({ sessionId: sessionA, projectId: projectA });

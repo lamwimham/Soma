@@ -146,6 +146,14 @@ pub struct SessionAssignment {
     pub role: SessionRole,
 }
 
+/// 一次读取得到的会话工作区归属：无会话记录时视为 Inbox Lead。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionWorkspace {
+    pub project_id: Option<ProjectId>,
+    pub role: SessionRole,
+    pub workspace_root: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionFilter {
     Inbox,
@@ -188,12 +196,23 @@ pub trait ProjectStore: Send + Sync {
     /// 更新可变字段并刷新 `updated_at`；`project_id`、`agent_did` 与创建时间不可改。
     async fn update_project(&self, project: Project) -> Result<Project, ProjectStoreError>;
 
-    /// 删除项目记录并将其 Session 解绑到 Inbox，保留会话与历史。
+    /// 删除项目记录并将其 Session 解绑到 Inbox，保留会话与历史；同一事务内取消项目待处理提问。
     async fn delete_project(
         &self,
         agent_did: &AgentDid,
         project_id: ProjectId,
+        now: DateTime<Utc>,
     ) -> Result<(), ProjectStoreError>;
+
+    /// 在单个事务内把 source 的 Session 迁移到 target（保留角色）、取消 source 的待处理提问并归档
+    /// source；任何一步失败都回滚整个合并。
+    async fn merge_project(
+        &self,
+        agent_did: &AgentDid,
+        source_id: ProjectId,
+        target_id: ProjectId,
+        now: DateTime<Utc>,
+    ) -> Result<Project, ProjectStoreError>;
 
     /// 创建或更新 Session 归属；归档项目拒绝新的绑定。
     async fn assign_session(
@@ -208,6 +227,12 @@ pub trait ProjectStore: Send + Sync {
         &self,
         scope: &ConversationScope,
     ) -> Result<Option<SessionAssignment>, ProjectStoreError>;
+
+    /// 用单次查询读取归属、角色与项目根，避免两次读取之间项目变更产生混合结果。
+    async fn session_workspace(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<SessionWorkspace, ProjectStoreError>;
 
     async fn list_sessions(
         &self,

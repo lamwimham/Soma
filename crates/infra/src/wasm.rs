@@ -3,10 +3,15 @@
 //! 模块只能拿到显式的输入字节，通过导出的 `memory` 与 `run(ptr, len) -> i64` 返回结果；
 //! 不链接 WASI、文件系统、网络或进程宿主函数。计算受 fuel、墙钟超时、内存上限和输出上限
 //! 约束，任何超限都以稳定错误码失败，不向调用方泄露模块内部细节。
+//!
+//! `WasmModule` 由可选 feature `wasm-runtime` 控制；关闭时不链接 wasmtime，
+//! 仍保留错误类型与输出归一化等无运行时依赖的辅助函数。
 
+#[cfg(feature = "wasm-runtime")]
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
+#[cfg(feature = "wasm-runtime")]
 use wasmtime::{Config, Engine, Instance, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 /// 运行时限制。默认值面向单次工具调用，宿主可按工具覆盖。
@@ -58,12 +63,14 @@ pub enum WasmError {
 }
 
 /// 已编译的模块与共享引擎；每次调用使用独立 Store，互不共享内存或燃料。
+#[cfg(feature = "wasm-runtime")]
 pub struct WasmModule {
     engine: Engine,
     module: Module,
     limits: WasmLimits,
 }
 
+#[cfg(feature = "wasm-runtime")]
 impl WasmModule {
     pub fn compile(bytes: &[u8], limits: WasmLimits) -> Result<Self, WasmError> {
         let mut config = Config::new();
@@ -111,10 +118,12 @@ impl WasmModule {
     }
 }
 
+#[cfg(feature = "wasm-runtime")]
 struct RuntimeState {
     limits: StoreLimits,
 }
 
+#[cfg(feature = "wasm-runtime")]
 fn run(
     engine: &Engine,
     module: &Module,
@@ -150,6 +159,7 @@ fn run(
     read_output(&store, &memory, packed, limits.max_output_bytes)
 }
 
+#[cfg(feature = "wasm-runtime")]
 fn write_input(
     store: &mut Store<RuntimeState>,
     memory: &Memory,
@@ -167,6 +177,7 @@ fn write_input(
     Ok(())
 }
 
+#[cfg(feature = "wasm-runtime")]
 fn read_output(
     store: &Store<RuntimeState>,
     memory: &Memory,
@@ -192,6 +203,7 @@ fn read_output(
     Ok(data[pointer..end].to_vec())
 }
 
+#[cfg(feature = "wasm-runtime")]
 fn trap_error(error: &wasmtime::Error) -> WasmError {
     // 同时检查 Display 与 Debug：不同 wasmtime 版本把中断/燃料原因放在不同的链节点。
     let display = error.to_string();
@@ -205,7 +217,7 @@ fn trap_error(error: &wasmtime::Error) -> WasmError {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "wasm-runtime"))]
 mod tests {
     use super::*;
     use wat::parse_str;

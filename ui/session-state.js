@@ -21,6 +21,14 @@ export function targetArgs(target) {
   return args;
 }
 
+/** IPC args for turn-starting commands; `inbox` keeps an empty target from matching any project. */
+export function turnArgs(target) {
+  const normalized = normalizeTarget(target);
+  const args = targetArgs(normalized);
+  args.inbox = normalized.projectId === null;
+  return args;
+}
+
 /** Correlation filter for live events: session is required; project must match when known. */
 export function eventMatchesTarget(event, target) {
   if (!event || typeof event !== 'object') return false;

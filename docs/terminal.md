@@ -22,6 +22,19 @@ final snapshot with `status: "exited"`, `exit_code` (or `signal`), and any remai
 Invalid sizes, inputs, or malformed IDs return `invalid_input`; an eighth simultaneous session
 returns `terminal_limit_reached`; non-macOS hosts return `terminal_unavailable`.
 
+Permission-mode changes are enforced at the host boundary: `DesktopHost::set_permission_mode(mode)`
+updates the shared mode handle and closes every open terminal whose effective launch mode is wider
+than `mode` (Full Access -> Workspace Write or Read Only; any mode -> Read Only). Terminals launched
+in Workspace Write - including Worker terminals forced to Workspace Write under Full Access - stay
+usable when switching to Full Access. The mode update and terminal closure happen under the same
+terminal lock that input, read, resize, and new opens use, so input racing with a downgrade cannot
+reach a pre-downgrade process and a new terminal opened after the switch uses the new mode. Each
+forced close kills the process group and removes the session through the existing close path, and
+is audited as a `terminal.close` execution outcome with code `terminal_closed` (Cancelled); later
+`terminal_read`, `terminal_input`, and `terminal_resize` report `terminal_not_found` (Read Only
+`terminal_open`/`terminal_input` keep reporting `permission_denied`), which the terminal page
+renders as its closed state. Re-sandboxing an existing terminal in place is out of scope.
+
 ## PTY lifecycle and bounds
 
 On macOS the host starts `/bin/zsh -i +m` through `forkpty` with the workspace root as the
@@ -56,18 +69,19 @@ Terminal actions use local L2 `Script` classification in the policy catalog:
   and audit path before touching the PTY.
 - **Read Only** rejects `terminal_open` and `terminal_input` with stable `permission_denied`
   before any process or bytes are dispatched and records an `execution_outcome` denial with the
-  action binding. `terminal_close` remains allowed so existing sessions can be cleaned up.
+  action binding; switching to Read Only first closes every open terminal. `terminal_close`
+  remains allowed so existing sessions can be cleaned up.
 - **Workspace Write** (default) runs the shell under the same macOS Seatbelt boundary as workspace
   scripts: reads/writes are limited to the workspace, the per-session `0700` temporary directory,
-  system/toolchain paths, and `/dev/tty`; network access is denied; `HOME` points at the session
-  temporary directory; the child environment is rebuilt from a safe allowlist and removes host
-  secrets.
+  system/toolchain paths, and `/dev/tty`; outbound network connections are allowed while inbound
+  and bind sockets remain denied; `HOME` points at the session temporary directory; the child
+  environment is rebuilt from a safe allowlist and removes host secrets.
 - **Full Access** runs the shell directly with the user's `PATH`/`HOME`, while still clearing
   host secrets, bounding input/output, and killing the process group on close or host drop.
 - Audit stores structured decisions/outcomes and the action correlation; raw terminal input,
   output, and environment values never enter audit records. Detached processes that call
   `setsid` leave the terminal process group (same documented limit as scripts); they remain under
-  the Seatbelt file/network boundary while the profile applies.
+  the Seatbelt file restrictions and network rules while the profile applies.
 
 ## Workbench surface
 
@@ -94,8 +108,11 @@ xterm's Fit Addon and reports bounded cols/rows through `terminal_resize`.
 Host integration tests on macOS cover Read Only open/input denial and audit records, interactive
 command input with resize and multiple sessions, process-group descendant cleanup on close,
 bounded output/truncation cursors, Workspace Write Seatbelt isolation plus environment scrubbing,
-Full Access direct execution, and invalid/unknown session handling. Unit tests cover the output
-ring buffer, size/input validation, and Tauri snapshot mapping. Contract and browser mock checks
+Full Access direct execution, invalid/unknown session handling, permission-mode downgrade closure
+(Full Access -> Workspace Write with a newly sandboxed terminal, any mode -> Read Only, an input
+racing a downgrade, and a Workspace Write terminal surviving an upgrade to Full Access), forced-close
+audit records, and the mode ordering rule. Unit tests cover the output ring buffer, size/input
+validation, mode comparison, and Tauri snapshot mapping. Contract and browser mock checks
 cover the terminal tab registry, Guide availability, terminal lifecycle IPC, stale closed state,
 and cleanup on tab close. The signed-app verification is recorded in
 [desktop acceptance](desktop-acceptance.md).

@@ -1,7 +1,15 @@
 # Wasm tool runtime
 
-`agent-infra::wasm` is the sandboxed runtime for M3 Wasm tools. It is the first slice of #37 and
-is not yet wired into the tool registry or the security gateway.
+`agent-infra::wasm` is the sandboxed runtime for M3 Wasm tools. It is wired into the host tool registry and shared guarded-effect pipeline through `WasmToolSetup` / `HostWasmExecutor` when the host `wasm-plugins` feature is enabled.
+
+## Build feature
+
+The runtime is optional behind the `wasm-runtime` feature of `agent-infra` (which gates the
+`wasmtime` dependency). `agent-host` enables it by default through its `wasm-plugins` feature so
+workspace tests keep covering Wasm tools; the desktop `src-tauri` crate depends on `agent-host`
+with default features disabled, so the shipped app does not link wasmtime. Opening a host with
+configured Wasm tools while `wasm-plugins` is off fails closed with `HostError::InvalidConfig`.
+Still available without the feature are `WasmError`, `WasmLimits`, and `normalize_output`.
 
 ## Isolation
 

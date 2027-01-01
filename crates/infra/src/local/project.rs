@@ -2,14 +2,14 @@ use agent_core::conversation::ConversationScope;
 use agent_core::identity::{AgentDid, ConversationId, ProjectId};
 use agent_core::project::{
     Project, ProjectStatus, ProjectStore, ProjectStoreError, SessionAssignment, SessionFilter,
-    SessionRole, SessionSummary,
+    SessionRole, SessionSummary, SessionWorkspace,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use uuid::Uuid;
 
-use super::{question_batch, SqliteAgentStore};
+use super::{question, question_batch, SqliteAgentStore};
 
 const PROJECT_COLUMNS: &str =
     "agent_did, project_id, name, aliases, summary, workspace_root, status, created_at, updated_at";
@@ -18,7 +18,7 @@ const PROJECT_COLUMNS: &str =
 impl ProjectStore for SqliteAgentStore {
     async fn list_projects(&self, agent_did: &AgentDid) -> Result<Vec<Project>, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             list_projects_in(connection, &agent_did)
         })
         .await
@@ -30,7 +30,7 @@ impl ProjectStore for SqliteAgentStore {
         project_id: ProjectId,
     ) -> Result<Project, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             get_project(connection, &agent_did, project_id)
         })
         .await
@@ -55,8 +55,13 @@ impl ProjectStore for SqliteAgentStore {
             write(connection, |tx| {
                 update_project_row(tx, &project)?;
                 if project.status == ProjectStatus::Archived {
-                    question_batch::cancel_for_project(tx, &project.agent_did, project.project_id)
-                        .map_err(|_| unavailable())?;
+                    question::cancel_project_questions(
+                        tx,
+                        &project.agent_did,
+                        project.project_id,
+                        project.updated_at,
+                    )
+                    .map_err(|_| unavailable())?;
                 }
                 Ok(project)
             })
@@ -68,10 +73,14 @@ impl ProjectStore for SqliteAgentStore {
         &self,
         agent_did: &AgentDid,
         project_id: ProjectId,
+        now: DateTime<Utc>,
     ) -> Result<(), ProjectStoreError> {
         let agent_did = agent_did.clone();
         self.run(unavailable, move |connection| {
             write(connection, |tx| {
+                get_project(tx, &agent_did, project_id)?;
+                question::cancel_project_questions(tx, &agent_did, project_id, now)
+                    .map_err(|_| unavailable())?;
                 tx.execute(
                     "UPDATE conversations
                      SET project_id = NULL
@@ -88,9 +97,53 @@ impl ProjectStore for SqliteAgentStore {
                 if deleted == 0 {
                     return Err(ProjectStoreError::NotFound);
                 }
-                question_batch::cancel_for_project(tx, &agent_did, project_id)
-                    .map_err(|_| unavailable())?;
                 Ok(())
+            })
+        })
+        .await
+    }
+
+    async fn merge_project(
+        &self,
+        agent_did: &AgentDid,
+        source_id: ProjectId,
+        target_id: ProjectId,
+        now: DateTime<Utc>,
+    ) -> Result<Project, ProjectStoreError> {
+        if source_id == target_id {
+            return Err(ProjectStoreError::InvalidInput);
+        }
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            write(connection, |tx| {
+                let source = get_project(tx, &agent_did, source_id)?;
+                let target = get_project(tx, &agent_did, target_id)?;
+                if target.status == ProjectStatus::Archived {
+                    return Err(ProjectStoreError::Archived);
+                }
+                if default_project(tx, &agent_did)?
+                    .is_some_and(|project| project.project_id == source_id)
+                {
+                    return Err(ProjectStoreError::InvalidInput);
+                }
+                question::cancel_project_questions(tx, &agent_did, source_id, now)
+                    .map_err(|_| unavailable())?;
+                tx.execute(
+                    "UPDATE conversations
+                     SET project_id = ?3
+                     WHERE agent_did = ?1 AND project_id = ?2",
+                    params![
+                        agent_did.as_str(),
+                        Uuid::from(source_id).to_string(),
+                        Uuid::from(target_id).to_string()
+                    ],
+                )
+                .map_err(|_| unavailable())?;
+                let mut archived = source;
+                archived.status = ProjectStatus::Archived;
+                archived.updated_at = now;
+                update_project_row(tx, &archived)?;
+                Ok(target)
             })
         })
         .await
@@ -147,7 +200,7 @@ impl ProjectStore for SqliteAgentStore {
         scope: &ConversationScope,
     ) -> Result<Option<SessionAssignment>, ProjectStoreError> {
         let scope = scope.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let row = connection
                 .query_row(
                     "SELECT project_id, role FROM conversations
@@ -176,13 +229,62 @@ impl ProjectStore for SqliteAgentStore {
         .await
     }
 
+    async fn session_workspace(
+        &self,
+        scope: &ConversationScope,
+    ) -> Result<SessionWorkspace, ProjectStoreError> {
+        let scope = scope.clone();
+        self.read(unavailable, move |connection| {
+            // 以单行派生表驱动 LEFT JOIN：无会话记录时仍返回一行 Inbox Lead。
+            connection
+                .query_row(
+                    "SELECT c.project_id, c.role, p.workspace_root
+                     FROM (SELECT ?1 AS agent_did, ?2 AS conversation_id) AS requested
+                     LEFT JOIN conversations c
+                        ON c.agent_did = requested.agent_did
+                       AND c.conversation_id = requested.conversation_id
+                     LEFT JOIN projects p
+                        ON p.agent_did = c.agent_did
+                       AND p.project_id = c.project_id",
+                    params![
+                        scope.agent_did.as_str(),
+                        Uuid::from(scope.conversation_id).to_string()
+                    ],
+                    |row| {
+                        let project: Option<String> = row.get(0)?;
+                        let role: Option<String> = row.get(1)?;
+                        let workspace_root: Option<String> = row.get(2)?;
+                        Ok((project, role, workspace_root))
+                    },
+                )
+                .map_err(|_| unavailable())
+                .and_then(|(project, role, workspace_root)| {
+                    let project_id = project
+                        .map(|value| parse_uuid::<ProjectId>(&value))
+                        .transpose()?;
+                    let role = match role {
+                        Some(role) => {
+                            SessionRole::parse(&role).ok_or(ProjectStoreError::Unavailable)?
+                        }
+                        None => SessionRole::Lead,
+                    };
+                    Ok(SessionWorkspace {
+                        project_id,
+                        role,
+                        workspace_root,
+                    })
+                })
+        })
+        .await
+    }
+
     async fn list_sessions(
         &self,
         agent_did: &AgentDid,
         filter: SessionFilter,
     ) -> Result<Vec<SessionSummary>, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             let mut sessions = Vec::new();
             let (sql, values): (&str, Vec<String>) = match filter {
                 SessionFilter::Inbox => (
@@ -231,7 +333,7 @@ impl ProjectStore for SqliteAgentStore {
         agent_did: &AgentDid,
     ) -> Result<Option<Project>, ProjectStoreError> {
         let agent_did = agent_did.clone();
-        self.run(unavailable, move |connection| {
+        self.read(unavailable, move |connection| {
             default_project(connection, &agent_did)
         })
         .await
@@ -258,8 +360,9 @@ impl SqliteAgentStore {
         &self,
         agent_did: &AgentDid,
     ) -> Result<Vec<Project>, ProjectStoreError> {
-        let connection = self.connection.lock().map_err(|_| unavailable())?;
-        list_projects_in(&connection, agent_did)
+        self.read_blocking(unavailable, |connection| {
+            list_projects_in(connection, agent_did)
+        })
     }
 
     /// 同步读取默认项目：宿主启动阶段用于排除当前默认项目的重叠校验。
@@ -267,8 +370,9 @@ impl SqliteAgentStore {
         &self,
         agent_did: &AgentDid,
     ) -> Result<Option<Project>, ProjectStoreError> {
-        let connection = self.connection.lock().map_err(|_| unavailable())?;
-        default_project(&connection, agent_did)
+        self.read_blocking(unavailable, |connection| {
+            default_project(connection, agent_did)
+        })
     }
 
     /// 同步版本：宿主启动时在异步运行时之外确保默认项目存在并绑定工作区。

@@ -9,7 +9,7 @@ reopen M1.
 
 ## Scope
 
-- Entry points: `agent_host::DesktopHost` and its shared `authorize_action` path, the agent loop's
+- Entry points: `agent_host::DesktopHost` and its shared guarded-effect pipeline (`crates/host/src/guard.rs` `EffectGuard`), the agent loop's
   `AgentAuthorizer` port, the credential boundary, the grant store, and the local audit log.
 - External effects, model transports, and platform approval are fakes in the local suite; real
   provider, credential, and OS-backed verification evidence is called out separately.
@@ -26,10 +26,10 @@ reopen M1.
 | 2 | L1/L2/L3 decision table; deny unknown actions and policy errors by default | `LocalPolicy::evaluate`; `crates/core/tests/policy_contract.rs` (`scope_trust_and_revision_fail_closed`, `invalid_and_missing_policy_deny_without_a_revision`, `overlapping_rules_raise_risk_and_explicit_denial_takes_precedence`) | Implemented and test-verified |
 | 3 | Grants bound to user, agent, device, task, artifact, action, resource, expiry, and use count; atomic consumption, revocation, replay protection | `crates/infra/tests/grant_store.rs` (`concurrent_connections_finalize_at_most_one_issue_and_one_consume`, `bounded_grants_allow_at_most_the_issued_number_of_consumptions`, `restart_preserves_grant_device_and_artifact_revocation`, `scope_expiry_clock_and_revision_deny_without_restoring_permission`, `storage_failure_rolls_back_and_a_successful_consume_cannot_be_retried`) | Implemented and test-verified |
 | 4 | Credential vault port; secrets excluded from prompts, plugin payloads, logs, and sync data | `crates/core/src/credentials.rs`; `crates/infra/src/credentials.rs` inline tests; `crates/plugins/*` boundary | Implemented; platform vault adapter remains M2 |
-| 5 | One authorization path for sensitive execution, including audit evidence before L2 side effects | `crates/host/src/lib.rs` (`authorize_action`); `crates/host/tests/desktop_host.rs`; `crates/core/tests/policy_contract.rs`, `crates/infra/tests/grant_store.rs`, `crates/infra/tests/audit_log.rs`; `crates/app/src/authorization.rs` (loop port) | Implemented: the host authorizes tools and model transport through one shared function, writes decision/approval/grant/execution-outcome audit for both, and treats the loop model check as a deliberate non-decision precheck. The unused app gateway was retired in the architecture review |
+| 5 | One authorization path for sensitive execution, including audit evidence before L2 side effects | `crates/host/src/guard.rs` (`EffectGuard`, `prepare_policy_action`); `crates/host/tests/desktop_host.rs`; `crates/core/tests/policy_contract.rs`, `crates/infra/tests/grant_store.rs`, `crates/infra/tests/audit_log.rs`; `crates/app/src/authorization.rs` (loop port) | Implemented: the host authorizes tools, model transport, `mcp.read`, terminals, and user hooks through one shared guarded-effect pipeline, writes decision/approval/grant/execution-outcome audit for both, and treats the loop model check as a deliberate non-decision precheck. The unused app gateway was retired in the architecture review |
 | 6 | Append-only local audit events with integrity checking and documented guarantees | `crates/core/src/audit.rs`; `crates/infra/src/audit.rs`; `crates/infra/tests/audit_log.rs`; [audit log contract](audit-log.md) | Implemented and test-verified |
 | 7 | Audit retention, removal, and scoped export decisions and behavior | [audit retention decision](audit-retention.md); `crates/app/src/audit_maintenance.rs`; `crates/infra/tests/audit_lifecycle.rs` | Implemented and test-verified |
-| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `authorize_action` approval step in `crates/host/src/lib.rs`; desktop `AutoApprover` with app-key signing; host approval tests | Contract complete; the desktop uses automatic app-signed evidence and no longer wires an OS presence adapter |
+| 8 | Trusted approval flow for specific L2 actions; L3 requires the user to act on a trusted device | `EffectGuard::authorize` approval step in `crates/host/src/guard.rs`; desktop `AutoApprover` with app-key signing; host approval tests | Contract complete; the desktop uses automatic app-signed evidence and no longer wires an OS presence adapter |
 
 ## Business acceptance scenarios
 

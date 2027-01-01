@@ -13,14 +13,22 @@ use agent_core::conversation::{
     DispatchJournal, Execution, ExecutionState, ExecutionStop, MessageBody, ToolAttempt,
     ToolCallRecord, ToolOutcome, TurnInput, TurnUpdate, MAX_HISTORY_PAGE,
 };
+use agent_core::hook::{
+    HookCancel, HookContext, HookDenial, HookPoint, HookRunLog, HookRunRecord, HOOK_DENIED,
+    HOOK_FAILED, HOOK_INVALID_OUTPUT, HOOK_TIMEOUT, HOOK_UNAVAILABLE,
+};
 use agent_core::identity::DeviceId;
-use agent_core::memory::{MemoryStore, MAX_MEMORY_QUERY_LIMIT};
+use agent_core::memory::{
+    MemoryEmbedder, MemoryMaintenanceRequest, MemoryMaintenanceStore, MemoryStore,
+    MAX_MEMORY_QUERY_LIMIT,
+};
 use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelResponse, ModelStreamObserver,
     ModelToolCall,
 };
-use agent_core::security::DataScope;
+use agent_core::security::{DataScope, PermissionModeHandle};
 use agent_core::skill::SkillMetadata;
+use agent_core::trip::TripStore;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 use tokio::sync::Notify;
@@ -31,6 +39,12 @@ use crate::authorization::{
 };
 use crate::compaction::{self, PROMPT_VERSION};
 use crate::context::{ContextConfig, ContextError, ContextManager, ContextPlan};
+use crate::hooks::{
+    CompactionEvent, CompactionOutcome, Hooks, ModelCallEvent, ModelPurpose, PromptSubmit,
+    StopEvent, ToolResultEvent, ToolUseEvent,
+};
+use crate::memory::{MemoryExtractor, MemoryService};
+use crate::memory_hook::MemoryContextHook;
 use crate::model::{generate_reply, generate_reply_streaming};
 use crate::skill::{resolve_skill, SkillResolveError, SkillSource};
 use crate::tokens::estimate_text_tokens;
@@ -61,6 +75,21 @@ pub struct AgentLoopConfig {
     pub compaction_keep_tail_percent: u8,
     pub max_summary_bytes: usize,
     pub max_compactions_per_turn: u32,
+    /// 当前桌面权限模式；每轮组装模型上下文时读取实时值并写入系统提示。
+    pub permission_mode: PermissionModeHandle,
+    /// 是否在模型中注入当前时间与已确认的稳定画像记忆；桌面宿主开启，默认关闭以保持测试确定性。
+    pub memory_profile_enabled: bool,
+    /// 是否按当前用户消息执行记忆检索 hook；与画像注入独立配置。
+    pub memory_recall_enabled: bool,
+    /// 是否在模型中注入按时间确定性选择的 `<active-trip>` 背景段；桌面宿主开启。
+    pub trip_context_enabled: bool,
+    /// 可选的本地混合检索 embedding 端口；默认 None 表示仅 FTS/字面检索。
+    pub memory_embedder: Option<Arc<dyn MemoryEmbedder>>,
+    /// 是否在 compaction checkpoint 提交后自动抽取候选记忆并执行有界 consolidation；桌面开启。
+    pub memory_extraction_enabled: bool,
+    pub max_extracted_memory_candidates: usize,
+    /// 可选的外部抽取器；未配置或失败时回退到确定性离线抽取。
+    pub memory_extractor: Option<Arc<dyn MemoryExtractor>>,
 }
 
 impl Default for AgentLoopConfig {
@@ -85,6 +114,14 @@ impl Default for AgentLoopConfig {
             compaction_keep_tail_percent: 15,
             max_summary_bytes: 16 * 1024,
             max_compactions_per_turn: 2,
+            permission_mode: PermissionModeHandle::default(),
+            memory_profile_enabled: false,
+            memory_recall_enabled: false,
+            trip_context_enabled: false,
+            memory_embedder: None,
+            memory_extraction_enabled: false,
+            max_extracted_memory_candidates: 5,
+            memory_extractor: None,
         }
     }
 }
@@ -109,6 +146,7 @@ impl AgentLoopConfig {
             && self.compaction_keep_tail_percent < self.compaction_trigger_percent
             && self.max_summary_bytes >= 1
             && self.max_compactions_per_turn >= 1
+            && (1..=10).contains(&self.max_extracted_memory_candidates)
             && self.context_window_tokens.is_none_or(|window| {
                 window
                     > self
@@ -140,6 +178,8 @@ pub struct TurnOutcome {
     pub tool_calls: Vec<ToolCallRecord>,
     pub dropped_segments: u32,
     pub stats: TurnStats,
+    /// 本轮各 hook 点的运行记录；零 hook 时为空。
+    pub hook_runs: Vec<HookRunRecord>,
 }
 
 /// 本轮执行的轨迹统计。取消与失败也按已开始/已记录的动作计数。
@@ -181,6 +221,15 @@ pub enum AgentLoopError {
     InvalidConfig,
     #[error("the previous execution has unresolved dispatches")]
     UnreconciledDispatch,
+    /// 拦截器在 fail-closed 点拒绝本轮；`code` 保持稳定 hook 错误码。
+    #[error("a {point} hook denied the turn")]
+    HookDenied {
+        point: HookPoint,
+        code: &'static str,
+        message: String,
+        /// 到拒绝发生为止已记录的 hook 运行；UI 在失败回合仍可展示摘要。
+        hook_runs: Vec<HookRunRecord>,
+    },
 }
 
 impl From<ContextError> for AgentLoopError {
@@ -225,6 +274,17 @@ impl Cancellation {
     }
 }
 
+#[async_trait::async_trait]
+impl HookCancel for Cancellation {
+    fn is_cancelled(&self) -> bool {
+        Cancellation::is_cancelled(self)
+    }
+
+    async fn cancelled(&self) {
+        Cancellation::cancelled(self).await;
+    }
+}
+
 pub struct AgentLoop<'a> {
     provider: &'a dyn ModelProvider,
     store: &'a dyn ConversationStore,
@@ -235,6 +295,9 @@ pub struct AgentLoop<'a> {
     tools: ToolRegistry,
     journal: Option<&'a dyn DispatchJournal>,
     model_stream: Option<&'a dyn ModelStreamObserver>,
+    hooks: Hooks<'a>,
+    trips: Option<&'a dyn TripStore>,
+    memory_maintenance: Option<&'a dyn MemoryMaintenanceStore>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -277,6 +340,7 @@ impl<'a> AgentLoop<'a> {
         tools: ToolRegistry,
         journal: Option<&'a dyn DispatchJournal>,
     ) -> Self {
+        let hooks = Self::builtin_hooks(Hooks::default(), memory, &config);
         Self {
             provider,
             store,
@@ -287,12 +351,52 @@ impl<'a> AgentLoop<'a> {
             tools,
             journal,
             model_stream: None,
+            hooks,
+            trips: None,
+            memory_maintenance: None,
+        }
+    }
+
+    /// 按配置注册内置 hook；未开启任何内置能力时返回原集合（恒等）。
+    fn builtin_hooks(
+        hooks: Hooks<'a>,
+        memory: &'a dyn MemoryStore,
+        config: &AgentLoopConfig,
+    ) -> Hooks<'a> {
+        if config.memory_recall_enabled {
+            hooks.with_context(Arc::new(MemoryContextHook::with_embedder(
+                memory,
+                config.memory_embedder.clone(),
+                config.max_memory_results,
+            )))
+        } else {
+            hooks
         }
     }
 
     /// 注入文本增量观察者；宿主用它把模型读取路径中的增量转发给界面。
     pub fn with_model_stream(mut self, observer: &'a dyn ModelStreamObserver) -> Self {
         self.model_stream = Some(observer);
+        self
+    }
+
+    /// 挂载 hook 链；未调用时为空集合，保持零 hook 恒等行为。
+    /// 已开启的内置 hook 会合并进调用方的链，不会被覆盖。
+    pub fn with_hooks(mut self, hooks: Hooks<'a>) -> Self {
+        self.hooks = Self::builtin_hooks(hooks, self.memory, &self.config);
+        self
+    }
+
+    /// 注入行程存储端口：用于 `<active-trip>` 上下文和 trip 作用域记忆校验。
+    pub fn with_trips(mut self, trips: &'a dyn TripStore) -> Self {
+        self.trips = Some(trips);
+        self
+    }
+
+    /// Enqueue long-term memory work after a committed checkpoint. Headless callers without a
+    /// queue retain the synchronous fallback for deterministic tests and embedded use.
+    pub fn with_memory_maintenance(mut self, queue: &'a dyn MemoryMaintenanceStore) -> Self {
+        self.memory_maintenance = Some(queue);
         self
     }
 
@@ -314,6 +418,10 @@ impl<'a> AgentLoop<'a> {
                 return Err(AgentLoopError::UnreconciledDispatch);
             }
         }
+        let prompt = match &turn.input {
+            TurnInput::UserMessage(text) => Some(text.clone()),
+            _ => None,
+        };
         let mut execution = match self
             .store
             .admit(scope, turn.request_id, turn.input, turn.now)
@@ -336,6 +444,36 @@ impl<'a> AgentLoop<'a> {
             instructions: turn.instructions,
         };
         let mut state = LoopState::default();
+
+        let prompt_cx = HookContext {
+            scope,
+            execution_id: execution.execution_id,
+            now: turn.now,
+            cancel: cancellation,
+        };
+        if let Err(denial) = self
+            .hooks
+            .run_prompt_submit(
+                &prompt_cx,
+                PromptSubmit {
+                    execution_id: execution.execution_id,
+                    input_message_id: execution.input_message_id,
+                    prompt,
+                },
+                &mut state.hook_log,
+            )
+            .await
+        {
+            self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                .await?;
+            return Err(AgentLoopError::HookDenied {
+                point: HookPoint::UserPromptSubmit,
+                code: denial.code,
+                message: denial.message,
+                hook_runs: state.hook_log.into_records(),
+            });
+        }
+
         let mut round = 0u32;
 
         loop {
@@ -348,6 +486,7 @@ impl<'a> AgentLoop<'a> {
                         ExecutionStop::Cancelled,
                         round,
                         started,
+                        cancellation,
                         state,
                     )
                     .await;
@@ -376,6 +515,7 @@ impl<'a> AgentLoop<'a> {
                             ExecutionStop::Cancelled,
                             round,
                             started,
+                            cancellation,
                             state,
                         )
                         .await;
@@ -384,7 +524,13 @@ impl<'a> AgentLoop<'a> {
                 // 3. 组装受预算约束的请求；失败时停止运行中的执行，避免留下 Running 状态。
                 // 若仅因上下文装不下，先尝试压缩；压缩成功后在同一个 round 内重建请求。
                 let plan = match self
-                    .plan_request(&facts, &execution, state.tools_disabled)
+                    .plan_request(
+                        &facts,
+                        &execution,
+                        state.tools_disabled,
+                        cancellation,
+                        &mut state.hook_log,
+                    )
                     .await
                 {
                     Ok(plan) => plan,
@@ -392,7 +538,14 @@ impl<'a> AgentLoop<'a> {
                         if state.compactions < self.config.max_compactions_per_turn =>
                     {
                         match self
-                            .compact_context(&facts, &execution, cancellation, None)
+                            .compact_context(
+                                &facts,
+                                &execution,
+                                cancellation,
+                                round,
+                                None,
+                                &mut state.hook_log,
+                            )
                             .await
                         {
                             CompactionStep::Compacted(applied) => {
@@ -407,6 +560,7 @@ impl<'a> AgentLoop<'a> {
                                         ExecutionStop::Cancelled,
                                         round,
                                         started,
+                                        cancellation,
                                         state,
                                     )
                                     .await;
@@ -419,9 +573,20 @@ impl<'a> AgentLoop<'a> {
                                         ExecutionStop::TimedOut,
                                         round,
                                         started,
+                                        cancellation,
                                         state,
                                     )
                                     .await;
+                            }
+                            CompactionStep::Denied(denial) => {
+                                self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                    .await?;
+                                return Err(AgentLoopError::HookDenied {
+                                    point: HookPoint::PreModelCall,
+                                    code: denial.code,
+                                    message: denial.message,
+                                    hook_runs: state.hook_log.into_records(),
+                                });
                             }
                             CompactionStep::Skipped | CompactionStep::Failed => {
                                 self.commit_stop(&facts, &execution, ExecutionStop::Failed)
@@ -448,7 +613,14 @@ impl<'a> AgentLoop<'a> {
                         || plan.dropped_segments > 0);
                 if over_trigger && state.compactions < self.config.max_compactions_per_turn {
                     match self
-                        .compact_context(&facts, &execution, cancellation, None)
+                        .compact_context(
+                            &facts,
+                            &execution,
+                            cancellation,
+                            round,
+                            None,
+                            &mut state.hook_log,
+                        )
                         .await
                     {
                         CompactionStep::Compacted(applied) => {
@@ -463,6 +635,7 @@ impl<'a> AgentLoop<'a> {
                                     ExecutionStop::Cancelled,
                                     round,
                                     started,
+                                    cancellation,
                                     state,
                                 )
                                 .await;
@@ -475,9 +648,20 @@ impl<'a> AgentLoop<'a> {
                                     ExecutionStop::TimedOut,
                                     round,
                                     started,
+                                    cancellation,
                                     state,
                                 )
                                 .await;
+                        }
+                        CompactionStep::Denied(denial) => {
+                            self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                .await?;
+                            return Err(AgentLoopError::HookDenied {
+                                point: HookPoint::PreModelCall,
+                                code: denial.code,
+                                message: denial.message,
+                                hook_runs: state.hook_log.into_records(),
+                            });
                         }
                         CompactionStep::Skipped | CompactionStep::Failed => {
                             // 主动压缩不可用时退回确定性裁剪结果，不中断本轮。
@@ -507,7 +691,38 @@ impl<'a> AgentLoop<'a> {
                     return Err(AgentLoopError::ModelDenied(error));
                 }
 
-                // 5. 模型调用：取消与超时都在等待时生效。
+                // 5. PreModelCall 在授权之后、供应商调用之前必须放行；拒绝不触达供应商。
+                let model_cx = HookContext {
+                    scope,
+                    execution_id: execution.execution_id,
+                    now: facts.now,
+                    cancel: cancellation,
+                };
+                if let Err(denial) = self
+                    .hooks
+                    .run_pre_model(
+                        &model_cx,
+                        ModelCallEvent {
+                            purpose: ModelPurpose::Turn,
+                            round,
+                            usage: None,
+                            stop_reason: None,
+                        },
+                        &mut state.hook_log,
+                    )
+                    .await
+                {
+                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                        .await?;
+                    return Err(AgentLoopError::HookDenied {
+                        point: HookPoint::PreModelCall,
+                        code: denial.code,
+                        message: denial.message,
+                        hook_runs: state.hook_log.into_records(),
+                    });
+                }
+
+                // 6. 模型调用：取消与超时都在等待时生效。
                 let model_stream = self.model_stream;
                 let call = tokio::select! {
                     biased;
@@ -540,6 +755,7 @@ impl<'a> AgentLoop<'a> {
                                 ExecutionStop::Cancelled,
                                 round,
                                 started,
+                                cancellation,
                                 state,
                             )
                             .await;
@@ -552,6 +768,7 @@ impl<'a> AgentLoop<'a> {
                                 ExecutionStop::TimedOut,
                                 round,
                                 started,
+                                cancellation,
                                 state,
                             )
                             .await;
@@ -565,6 +782,7 @@ impl<'a> AgentLoop<'a> {
                                     ExecutionStop::Cancelled,
                                     round,
                                     started,
+                                    cancellation,
                                     state,
                                 )
                                 .await;
@@ -582,7 +800,14 @@ impl<'a> AgentLoop<'a> {
                             // 供应商已拒绝请求：尽量只保留当前执行区间，确保压缩后能重试。
                             let keep_tail = Some(0);
                             match self
-                                .compact_context(&facts, &execution, cancellation, keep_tail)
+                                .compact_context(
+                                    &facts,
+                                    &execution,
+                                    cancellation,
+                                    round,
+                                    keep_tail,
+                                    &mut state.hook_log,
+                                )
                                 .await
                             {
                                 CompactionStep::Compacted(applied) => {
@@ -597,6 +822,7 @@ impl<'a> AgentLoop<'a> {
                                             ExecutionStop::Cancelled,
                                             round,
                                             started,
+                                            cancellation,
                                             state,
                                         )
                                         .await;
@@ -609,9 +835,20 @@ impl<'a> AgentLoop<'a> {
                                             ExecutionStop::TimedOut,
                                             round,
                                             started,
+                                            cancellation,
                                             state,
                                         )
                                         .await;
+                                }
+                                CompactionStep::Denied(denial) => {
+                                    self.commit_stop(&facts, &execution, ExecutionStop::Failed)
+                                        .await?;
+                                    return Err(AgentLoopError::HookDenied {
+                                        point: HookPoint::PreModelCall,
+                                        code: denial.code,
+                                        message: denial.message,
+                                        hook_runs: state.hook_log.into_records(),
+                                    });
                                 }
                                 CompactionStep::Skipped | CompactionStep::Failed => {
                                     self.commit_stop(&facts, &execution, ExecutionStop::Failed)
@@ -624,7 +861,18 @@ impl<'a> AgentLoop<'a> {
                             .await?;
                         return Err(AgentLoopError::Provider(error));
                     }
-                    Some(Ok(Ok(response))) => break 'attempts response,
+                    Some(Ok(Ok(response))) => {
+                        let post_event = ModelCallEvent {
+                            purpose: ModelPurpose::Turn,
+                            round,
+                            usage: response.usage,
+                            stop_reason: Some(response.stop_reason),
+                        };
+                        self.hooks
+                            .run_post_model(&model_cx, &post_event, &mut state.hook_log)
+                            .await;
+                        break 'attempts response;
+                    }
                 }
             };
             // 模型响应可能与取消竞态；取消已发出时以取消为准，不进入后续解析或工具派发。
@@ -636,6 +884,7 @@ impl<'a> AgentLoop<'a> {
                         ExecutionStop::Cancelled,
                         round,
                         started,
+                        cancellation,
                         state,
                     )
                     .await;
@@ -680,6 +929,7 @@ impl<'a> AgentLoop<'a> {
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
                     stats,
+                    hook_runs: state.hook_log.into_records(),
                 });
             }
 
@@ -706,6 +956,7 @@ impl<'a> AgentLoop<'a> {
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
                     stats,
+                    hook_runs: state.hook_log.into_records(),
                 });
             }
             let committed = self
@@ -733,11 +984,20 @@ impl<'a> AgentLoop<'a> {
                     tool_calls: state.accumulated,
                     dropped_segments: state.dropped_segments,
                     stats,
+                    hook_runs: state.hook_log.into_records(),
                 });
             }
             if let Some(reason) = batch.stop {
                 return self
-                    .stop_outcome(&facts, execution, reason, round, started, state)
+                    .stop_outcome(
+                        &facts,
+                        execution,
+                        reason,
+                        round,
+                        started,
+                        cancellation,
+                        state,
+                    )
                     .await;
             }
             if batch.tools_disabled {
@@ -752,6 +1012,7 @@ impl<'a> AgentLoop<'a> {
                         ExecutionStop::Failed,
                         round,
                         started,
+                        cancellation,
                         state,
                     )
                     .await;
@@ -807,6 +1068,7 @@ impl<'a> AgentLoop<'a> {
             tool_calls,
             dropped_segments: 0,
             stats,
+            hook_runs: Vec::new(),
         })
     }
 
@@ -828,6 +1090,7 @@ impl<'a> AgentLoop<'a> {
             .await?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stop_outcome(
         &self,
         facts: &TurnFacts<'_>,
@@ -835,7 +1098,8 @@ impl<'a> AgentLoop<'a> {
         reason: ExecutionStop,
         model_rounds: u32,
         started: Instant,
-        state: LoopState,
+        cancellation: &Cancellation,
+        mut state: LoopState,
     ) -> Result<TurnOutcome, AgentLoopError> {
         let stats = turn_stats(
             model_rounds,
@@ -843,6 +1107,22 @@ impl<'a> AgentLoop<'a> {
             elapsed_ms(started),
             &state,
         );
+        // Stop 观察器在终态提交前看到最终事实，不能修改即将提交的状态。
+        let hook_cx = HookContext {
+            scope: facts.scope,
+            execution_id: execution.execution_id,
+            now: facts.now,
+            cancel: cancellation,
+        };
+        let event = StopEvent {
+            reason,
+            model_rounds: stats.model_rounds,
+            tool_calls: stats.tool_calls,
+            duration_ms: stats.duration_ms,
+        };
+        self.hooks
+            .run_stop(&hook_cx, &event, &mut state.hook_log)
+            .await;
         let committed = self
             .store
             .commit(
@@ -859,6 +1139,7 @@ impl<'a> AgentLoop<'a> {
             tool_calls: state.accumulated,
             dropped_segments: state.dropped_segments,
             stats,
+            hook_runs: state.hook_log.into_records(),
         })
     }
 
@@ -881,18 +1162,39 @@ impl<'a> AgentLoop<'a> {
         facts: &TurnFacts<'_>,
         execution: &Execution,
         tools_disabled: bool,
+        cancellation: &Cancellation,
+        hook_log: &mut HookRunLog,
     ) -> Result<ContextPlan, AgentLoopError> {
-        let context = ContextManager::new(
+        let mut context = ContextManager::new(
             self.store,
             self.skills,
             &self.tools,
             self.context_config(),
             facts.instructions,
+            self.config.permission_mode.get(),
         );
-        context
+        if self.config.memory_profile_enabled {
+            context = context.with_memory_context(self.memory, &facts.scope.agent_did, facts.now);
+        }
+        if self.config.trip_context_enabled {
+            if let Some(trips) = self.trips {
+                context = context.with_trip_context(trips, facts.now);
+            }
+        }
+        let plan = context
             .plan(facts.scope, execution.input_message_id, tools_disabled)
             .await
-            .map_err(AgentLoopError::from)
+            .map_err(AgentLoopError::from)?;
+        let hook_cx = HookContext {
+            scope: facts.scope,
+            execution_id: execution.execution_id,
+            now: facts.now,
+            cancel: cancellation,
+        };
+        Ok(self
+            .hooks
+            .run_context_assemble(&hook_cx, plan, self.config.max_request_bytes, hook_log)
+            .await)
     }
 
     async fn compact_context(
@@ -900,7 +1202,57 @@ impl<'a> AgentLoop<'a> {
         facts: &TurnFacts<'_>,
         execution: &Execution,
         cancellation: &Cancellation,
+        round: u32,
         keep_tail_override: Option<usize>,
+        hook_log: &mut HookRunLog,
+    ) -> CompactionStep {
+        let hook_cx = HookContext {
+            scope: facts.scope,
+            execution_id: execution.execution_id,
+            now: facts.now,
+            cancel: cancellation,
+        };
+        self.hooks
+            .run_pre_compact(
+                &hook_cx,
+                &CompactionEvent {
+                    trigger_round: round,
+                    outcome: CompactionOutcome::Started,
+                },
+                hook_log,
+            )
+            .await;
+        let step = self
+            .compact_context_inner(
+                facts,
+                execution,
+                cancellation,
+                round,
+                keep_tail_override,
+                hook_log,
+            )
+            .await;
+        self.hooks
+            .run_post_compact(
+                &hook_cx,
+                &CompactionEvent {
+                    trigger_round: round,
+                    outcome: compaction_outcome(&step),
+                },
+                hook_log,
+            )
+            .await;
+        step
+    }
+
+    async fn compact_context_inner(
+        &self,
+        facts: &TurnFacts<'_>,
+        execution: &Execution,
+        cancellation: &Cancellation,
+        round: u32,
+        keep_tail_override: Option<usize>,
+        hook_log: &mut HookRunLog,
     ) -> CompactionStep {
         let scope = facts.scope;
         let active = match self.store.active_history(scope, MAX_HISTORY_PAGE).await {
@@ -946,6 +1298,28 @@ impl<'a> AgentLoop<'a> {
             {
                 return CompactionStep::Failed;
             }
+            let hook_cx = HookContext {
+                scope,
+                execution_id: execution.execution_id,
+                now: facts.now,
+                cancel: cancellation,
+            };
+            if let Err(denial) = self
+                .hooks
+                .run_pre_model(
+                    &hook_cx,
+                    ModelCallEvent {
+                        purpose: ModelPurpose::Compaction,
+                        round,
+                        usage: None,
+                        stop_reason: None,
+                    },
+                    hook_log,
+                )
+                .await
+            {
+                return CompactionStep::Denied(denial);
+            }
             let call = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => None,
@@ -960,6 +1334,15 @@ impl<'a> AgentLoop<'a> {
                 Some(Ok(Err(_error))) => return CompactionStep::Failed,
                 Some(Ok(Ok(response))) => response,
             };
+            let post_event = ModelCallEvent {
+                purpose: ModelPurpose::Compaction,
+                round,
+                usage: response.usage,
+                stop_reason: Some(response.stop_reason),
+            };
+            self.hooks
+                .run_post_model(&hook_cx, &post_event, hook_log)
+                .await;
             if cancellation.is_cancelled() {
                 return CompactionStep::Cancelled;
             }
@@ -985,10 +1368,39 @@ impl<'a> AgentLoop<'a> {
                         .commit_compaction(scope, previous, draft, facts.now)
                         .await
                     {
-                        Ok(_) => CompactionStep::Compacted(CompactionApplied {
-                            compacted_messages: prepared.shadowed_messages,
-                            summary_tokens: u32::try_from(summary_tokens).unwrap_or(u32::MAX),
-                        }),
+                        Ok(checkpoint) => {
+                            if self.config.memory_extraction_enabled {
+                                if let Some(queue) = self.memory_maintenance {
+                                    let _ = queue
+                                        .enqueue_memory_maintenance(MemoryMaintenanceRequest {
+                                            agent_did: facts.scope.agent_did.clone(),
+                                            checkpoint_id: checkpoint.checkpoint_id,
+                                            summary: checkpoint.summary.clone(),
+                                            created_at: facts.now,
+                                        })
+                                        .await;
+                                } else {
+                                    let service = MemoryService::new(self.memory);
+                                    let _ = service
+                                        .extract_candidates_from_summary(
+                                            &facts.scope.agent_did,
+                                            checkpoint.checkpoint_id,
+                                            &checkpoint.summary,
+                                            facts.now,
+                                            self.config.max_extracted_memory_candidates,
+                                            self.config.memory_extractor.as_deref(),
+                                        )
+                                        .await;
+                                    let _ = service
+                                        .consolidate(&facts.scope.agent_did, facts.now, 100)
+                                        .await;
+                                }
+                            }
+                            CompactionStep::Compacted(CompactionApplied {
+                                compacted_messages: prepared.shadowed_messages,
+                                summary_tokens: u32::try_from(summary_tokens).unwrap_or(u32::MAX),
+                            })
+                        }
                         Err(_) => CompactionStep::Failed,
                     };
                 }
@@ -1195,7 +1607,12 @@ impl<'a> AgentLoop<'a> {
                         }
                     }
                 }
-                Invocation::MemorySearch { .. } | Invocation::External { .. } => None,
+                Invocation::MemorySearch { .. }
+                | Invocation::MemoryPropose { .. }
+                | Invocation::MemoryWrite { .. }
+                | Invocation::MemoryGet { .. }
+                | Invocation::Local(_)
+                | Invocation::External { .. } => None,
             };
 
             if let Err(error) = self
@@ -1226,15 +1643,46 @@ impl<'a> AgentLoop<'a> {
                 continue;
             }
 
+            let effect = tool.effect();
+            let hook_event = ToolUseEvent {
+                execution_id: execution.execution_id,
+                call_id: call.call_id.clone(),
+                tool_name: call.name.clone(),
+                arguments: call.arguments.clone(),
+                effect,
+            };
+            let hook_cx = HookContext {
+                scope: facts.scope,
+                execution_id: execution.execution_id,
+                now: facts.now,
+                cancel: cancellation,
+            };
+            if let Err(denial) = self
+                .hooks
+                .run_pre_tool(&hook_cx, hook_event.clone(), &mut state.hook_log)
+                .await
+            {
+                self.finish_tool_call(
+                    call,
+                    crate::tools::error(hook_denial_code(&denial)),
+                    None,
+                    &mut calls,
+                    state,
+                    Some(&fingerprint),
+                );
+                continue;
+            }
             let context = ToolContext {
                 memory: self.memory,
+                memory_embedder: self.config.memory_embedder.clone(),
+                trips: self.trips,
                 skills: self.skills,
                 agent_did: &facts.scope.agent_did,
                 scope: facts.scope,
                 task_id: execution.task_id,
                 max_skill_bytes: self.config.max_skill_bytes,
+                now,
             };
-            let effect = tool.effect();
             let attempt = ToolAttempt {
                 execution_id: execution.execution_id,
                 call_id: call.call_id.clone(),
@@ -1304,6 +1752,14 @@ impl<'a> AgentLoop<'a> {
             let duration_ms = Some(elapsed_ms(tool_started));
             let outcome = self
                 .record_tool_outcome(facts, execution, tool, call, skill, outcome)
+                .await;
+            let result_event = ToolResultEvent {
+                call: hook_event,
+                outcome: outcome.clone(),
+                duration_ms,
+            };
+            self.hooks
+                .run_post_tool(&hook_cx, &result_event, &mut state.hook_log)
                 .await;
             if cancelled_during_tool {
                 stop = Some(ExecutionStop::Cancelled);
@@ -1472,6 +1928,7 @@ struct LoopState {
     compacted_messages: u32,
     summary_tokens: u32,
     overflow_recovery_attempted: bool,
+    hook_log: HookRunLog,
 }
 
 impl LoopState {
@@ -1495,6 +1952,18 @@ enum CompactionStep {
     Failed,
     Cancelled,
     TimedOut,
+    Denied(HookDenial),
+}
+
+fn compaction_outcome(step: &CompactionStep) -> CompactionOutcome {
+    match step {
+        CompactionStep::Compacted(_) => CompactionOutcome::Compacted,
+        CompactionStep::Skipped => CompactionOutcome::Skipped,
+        CompactionStep::Failed => CompactionOutcome::Failed,
+        CompactionStep::Cancelled => CompactionOutcome::Cancelled,
+        CompactionStep::TimedOut => CompactionOutcome::TimedOut,
+        CompactionStep::Denied(_) => CompactionOutcome::Denied,
+    }
 }
 
 fn apply_compaction(state: &mut LoopState, applied: CompactionApplied) {
@@ -1554,6 +2023,16 @@ fn record(call: &ModelToolCall, outcome: ToolOutcome, duration_ms: Option<u64>) 
 
 fn non_empty_reasoning(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_owned())
+}
+
+/// 把拦截器拒绝码映射为工具错误码：仅透传稳定 hook 错误码，其余一律按 `hook_denied` 拒绝。
+fn hook_denial_code(denial: &HookDenial) -> &'static str {
+    match denial.code {
+        HOOK_DENIED | HOOK_TIMEOUT | HOOK_FAILED | HOOK_INVALID_OUTPUT | HOOK_UNAVAILABLE => {
+            denial.code
+        }
+        _ => crate::tools::HOOK_DENIED,
+    }
 }
 
 fn authorization_code(error: AuthorizationError) -> &'static str {

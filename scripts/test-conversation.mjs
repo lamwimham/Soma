@@ -13,9 +13,11 @@ const markedUrl = moduleUrl(read('ui/vendor/marked.esm.js'));
 const markdownUrl = moduleUrl(
   read('ui/markdown.js').replace("'./vendor/marked.esm.js'", JSON.stringify(markedUrl)),
 );
+const workbenchUrl = moduleUrl(read('ui/workbench.js'));
 const conversationSource = read('ui/conversation.js')
   .replace("'./dom.js'", JSON.stringify(domUrl))
-  .replace("'./markdown.js'", JSON.stringify(markdownUrl));
+  .replace("'./markdown.js'", JSON.stringify(markdownUrl))
+  .replace("'./workbench.js'", JSON.stringify(workbenchUrl));
 const conversation = await import(moduleUrl(conversationSource));
 const model = await import(moduleUrl(read('ui/conversation-model.js')));
 const { renderQuestionBatch } = await import(moduleUrl(
@@ -79,7 +81,7 @@ const labels = {
   cardInstructions: 'Instructions',
   cardDuration: 'Duration',
   cardTruncated: 'Truncated',
-  openResults: 'View in Results',
+  openResults: 'View in Artifacts',
   formatDuration: (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)}s`),
   turnLabel: (index) => `Turn ${index}`,
   toolTitle: (name) =>
@@ -89,6 +91,16 @@ const labels = {
       memory_search: 'Search memory',
       load_skill: 'Load skill',
     })[name] || name,
+  hookSummary: (count) => `Hooks · ${count}`,
+  hookAttention: (count) => `${count} failed or denied`,
+  hookDetails: 'Hook runs for this turn',
+  hookSourceBuiltin: 'built-in',
+  hookSourceUser: 'user',
+  hookSourcePlugin: 'plugin',
+  hookOutcomeOk: 'ok',
+  hookOutcomeDenied: 'denied',
+  hookOutcomeFailed: 'failed',
+  hookOutcomeSkipped: 'skipped',
 };
 
 function createFakeDocument() {
@@ -384,7 +396,7 @@ function renderTurns(messages, options = {}) {
     markdownLabels,
     actions: {
       openFile: (path) => opened.push(path),
-      openResults: (callId) => results.push(callId),
+      openResults: (callId, path) => results.push([callId, path]),
     },
   });
   return { document, container, turns, opened, results };
@@ -416,6 +428,7 @@ function baseMessages(extraAssistant = {}) {
           name: 'write_file',
           outcome: 'result',
           summary: 'File written: notes/todo.txt',
+          path: 'notes/todo.txt',
           body: '{"path":"notes/todo.txt","bytes":3}',
           duration_ms: 45,
         },
@@ -844,6 +857,8 @@ check('renders specialized tool result cards with bounded safe fallbacks', () =>
           name: 'run_script',
           outcome: 'result',
           summary: 'Tool completed.',
+          path: 'scripts/check.py',
+          exit_code: 0,
           body: JSON.stringify({
             path: 'scripts/check.py',
             interpreter: 'python3',
@@ -858,6 +873,8 @@ check('renders specialized tool result cards with bounded safe fallbacks', () =>
           name: 'run_script',
           outcome: 'result',
           summary: 'Tool completed.',
+          path: 'scripts/fail.sh',
+          exit_code: 3,
           body: JSON.stringify({
             path: 'scripts/fail.sh',
             interpreter: '/bin/sh',
@@ -984,10 +1001,91 @@ check('renders specialized tool result cards with bounded safe fallbacks', () =>
   assert.ok(generic.textContent.includes('mcp/alpha/echo'));
   assert.ok(generic.textContent.includes('Echoed text.'));
   assert.ok(generic.querySelector('pre').textContent.includes('"text": "hi"'));
-  const resultsButton = generic.querySelector('.tool-card-open-results');
-  assert.ok(resultsButton);
-  resultsButton.click();
-  assert.deepEqual(rendered.results, ['mcp']);
+  assert.equal(
+    generic.querySelector('.tool-card-open-results'),
+    null,
+    'MCP retrieval is process data, not an artifact',
+  );
+});
+
+check('artifact action appears only on successful produced files and passes the structured target', () => {
+  const messages = [
+    { message_id: 60, role: 'user', text: 'produce artifacts' },
+    {
+      message_id: 61,
+      role: 'assistant',
+      tool_calls: [
+        {
+          call_id: 'write_ok',
+          name: 'write_file',
+          outcome: 'result',
+          summary: 'File written: notes/todo.txt',
+          path: 'notes/todo.txt',
+          body: '{"path":"notes/todo.txt","bytes":3}',
+        },
+        {
+          call_id: 'write_err',
+          name: 'write_file',
+          outcome: 'error',
+          summary: 'Tool failed: permission_denied',
+          path: 'notes/blocked.txt',
+          body: 'permission_denied',
+        },
+        {
+          call_id: 'script_ok',
+          name: 'run_script',
+          outcome: 'result',
+          summary: 'Tool completed.',
+          path: 'scripts/ok.py',
+          exit_code: 0,
+          body: '{"path":"scripts/ok.py","exit_code":0,"stdout":"","stderr":""}',
+        },
+        {
+          call_id: 'script_fail',
+          name: 'run_script',
+          outcome: 'result',
+          summary: 'Tool completed.',
+          path: 'scripts/fail.py',
+          exit_code: 2,
+          body: '{"path":"scripts/fail.py","exit_code":2,"stdout":"","stderr":"failed"}',
+        },
+        {
+          call_id: 'ask',
+          name: 'ask_question',
+          outcome: 'result',
+          summary: 'Asked a question.',
+          body: '{"batch_id":"batch"}',
+        },
+        {
+          call_id: 'search',
+          name: 'mcp/tavily/tavily_search',
+          outcome: 'result',
+          summary: 'Tool completed.',
+          body: '{"results":[]}',
+        },
+      ],
+    },
+  ];
+  const rendered = renderTurns(messages);
+  const rows = rendered.container.querySelectorAll('.tool-row');
+  const cardFor = (callId) => {
+    const row = rows.find((entry) => entry.dataset.callId === callId);
+    assert.ok(row, `missing row ${callId}`);
+    row.querySelector('.tool-line').click();
+    return row.querySelector('.tool-row-detail');
+  };
+  const writeButton = cardFor('write_ok').querySelector('.tool-card-open-results');
+  assert.ok(writeButton, 'successful write_file offers View in Artifacts');
+  writeButton.click();
+  assert.deepEqual(rendered.results, [['write_ok', 'notes/todo.txt']]);
+  assert.ok(cardFor('script_ok').querySelector('.tool-card-open-results'), 'successful script run offers View in Artifacts');
+  for (const callId of ['write_err', 'script_fail', 'ask', 'search']) {
+    assert.equal(
+      cardFor(callId).querySelector('.tool-card-open-results'),
+      null,
+      `${callId} must not offer View in Artifacts`,
+    );
+  }
 });
 
 await (async () => {
@@ -1100,6 +1198,102 @@ check('saves incomplete question batches and displays the submitted card in the 
   } finally {
     globalThis.document = previousDoc;
   }
+});
+
+check('renders a collapsible hook summary with visible denied and failed outcomes', () => {
+  const hookRuns = [
+    {
+      point: 'post_tool_use',
+      name: 'memory-context',
+      source: 'builtin',
+      duration_ms: 3,
+      outcome: 'ok',
+    },
+    {
+      point: 'pre_tool_use',
+      name: 'guard',
+      source: 'user',
+      duration_ms: 12,
+      outcome: 'denied',
+      decision_code: 'hook_denied',
+    },
+    {
+      point: 'post_model_call',
+      name: 'audit',
+      source: 'user',
+      duration_ms: 850,
+      outcome: 'failed',
+      decision_code: 'hook_timeout',
+    },
+  ];
+  const { container } = renderTurns(
+    [
+      { message_id: 1, role: 'user', text: 'use a hook' },
+      { message_id: 2, role: 'assistant', text: 'Done.' },
+    ],
+    { turnMeta: { 'turn-1': { status: 'completed', hookRuns } } },
+  );
+  const toggle = container.querySelector('.turn-hooks-toggle');
+  assert.ok(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.match(toggle.textContent, /Hooks · 3/);
+  assert.match(toggle.textContent, /2 failed or denied/);
+  const body = container.querySelector('.turn-hooks-body');
+  assert.equal(body.hidden, true);
+  assert.equal(toggle.getAttribute('aria-controls'), body.id);
+
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(body.hidden, false);
+  const rows = container.querySelectorAll('.hook-run');
+  assert.equal(rows.length, 3);
+  assert.deepEqual(
+    rows.map((row) => row.dataset.outcome),
+    ['ok', 'denied', 'failed'],
+  );
+  assert.match(rows[0].textContent, /memory-context/);
+  assert.match(rows[0].textContent, /built-in/);
+  assert.match(rows[0].textContent, /3 ms/);
+  assert.match(rows[1].textContent, /denied/);
+  assert.match(rows[1].textContent, /guard/);
+  assert.match(rows[1].textContent, /hook_denied/);
+  assert.ok(rows[1].dataset.point === 'pre_tool_use');
+  assert.match(rows[2].textContent, /failed/);
+  assert.match(rows[2].textContent, /hook_timeout/);
+  assert.match(rows[2].textContent, /850 ms/);
+});
+
+check('keeps hook summary visible on a failed turn without assistant steps', () => {
+  const { container } = renderTurns(
+    [{ message_id: 1, role: 'user', text: 'blocked prompt' }],
+    {
+      turnMeta: {
+        'turn-1': {
+          status: 'failed',
+          hookRuns: [
+            {
+              point: 'user_prompt_submit',
+              name: 'block-prompt',
+              source: 'user',
+              duration_ms: 5,
+              outcome: 'denied',
+              decision_code: 'hook_denied',
+            },
+          ],
+        },
+      },
+    },
+  );
+  const toggle = container.querySelector('.turn-hooks-toggle');
+  assert.ok(toggle);
+  assert.match(toggle.textContent, /Hooks · 1/);
+  assert.match(toggle.textContent, /1 failed or denied/);
+  toggle.click();
+  assert.equal(container.querySelector('.turn-hooks-body').hidden, false);
+  const row = container.querySelector('.hook-run');
+  assert.equal(row.dataset.outcome, 'denied');
+  assert.equal(row.dataset.source, 'user');
+  assert.match(row.textContent, /block-prompt/);
 });
 
 console.log(`\n${passed} conversation rendering checks passed`);
