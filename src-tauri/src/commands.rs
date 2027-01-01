@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation};
 use agent_app::catalog::{CatalogError, Translator};
-use agent_app::memory::MemoryServiceError;
+use agent_app::memory::{MemoryDraft, MemoryServiceError};
 use agent_app::skill::{SkillLoadError, SkillResolveError};
+use agent_app::trip::{TripOperation, DEFAULT_TRIP_QUERY_LIMIT, MAX_TRIP_QUERY_LIMIT};
 use agent_core::conversation::{
     assistant_blocks, AssistantBlock, CompactionCheckpoint, ConversationMessage, ConversationScope,
     ConversationStoreError, DispatchRecord, ExecutionState, ExecutionStop, MessageBody,
@@ -32,11 +33,10 @@ use agent_core::question_batch::{
 };
 use agent_core::security::PermissionMode;
 use agent_core::skill::{SkillId, SkillScope};
-use agent_core::trip::{
-    Trip, TripBooking, TripEvent, TripId, TripItineraryItem, TripTask, TripTraveler,
-};
+use agent_core::trip::{Trip, TripId};
 use agent_host::{
-    ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError, TerminalSnapshot,
+    trip_error_ipc, ConfirmedProject, DesktopHost, HostError, ProjectDraft, TerminalError,
+    TerminalSnapshot, TripContract, TripDossier,
 };
 use agent_infra::mcp::{
     McpLoadedRemoteSkill, McpPromptResult, McpRemoteSkill, McpRemoteSkillFileContent,
@@ -170,6 +170,17 @@ const UI_KEYS: &[&str] = &[
     "ui.memory.scope.global",
     "ui.memory.scope.project",
     "ui.memory.scope.trip",
+    "ui.memory.kind",
+    "ui.memory.kind.fact",
+    "ui.memory.kind.preference",
+    "ui.memory.kind.knowledge",
+    "ui.memory.kind.profile",
+    "ui.memory.kind.constraint",
+    "ui.memory.kind.relationship",
+    "ui.memory.kind.past_trip_insight",
+    "ui.memory.kind.note",
+    "ui.memory.source_ref",
+    "ui.memory.source_ref_placeholder",
     "ui.memory.forget_scope",
     "ui.memory.last_used",
     "ui.memory.use_count",
@@ -823,14 +834,11 @@ pub struct MemoryView {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct TripDossierView {
-    pub trip: Trip,
-    pub travelers: Vec<TripTraveler>,
-    pub itinerary_items: Vec<TripItineraryItem>,
-    pub bookings: Vec<TripBooking>,
-    pub tasks: Vec<TripTask>,
-    pub events: Vec<TripEvent>,
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MemoryScopeOptionView {
+    pub scope_kind: Option<String>,
+    pub scope_id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2357,25 +2365,66 @@ pub async fn memory_search(
 }
 
 #[tauri::command]
+pub async fn memory_scope_options(
+    state: State<'_, AppState>,
+) -> Result<Vec<MemoryScopeOptionView>, UiError> {
+    let options = state
+        .host()
+        .memory_scope_options()
+        .await
+        .map_err(|error| ui_error(&state, &error))?;
+    Ok(options
+        .into_iter()
+        .map(|option| MemoryScopeOptionView {
+            scope_kind: option.scope_kind.map(|kind| kind.as_str().to_owned()),
+            scope_id: option.scope_id,
+            name: option.name,
+        })
+        .collect())
+}
+
+#[tauri::command]
 pub async fn memory_capture(
     state: State<'_, AppState>,
     content: String,
+    kind: Option<String>,
+    scope_kind: Option<String>,
+    scope_id: Option<String>,
     sensitivity: Option<String>,
+    source_ref: Option<String>,
 ) -> Result<MemoryView, UiError> {
-    let sensitivity = match sensitivity.as_deref() {
-        None | Some("normal") => MemorySensitivity::Normal,
-        Some("sensitive") => MemorySensitivity::Sensitive,
-        Some(_) => return Err(invalid_input(&state)),
+    let kind = match kind.as_deref() {
+        None => MemoryKind::Fact,
+        Some(value) => MemoryKind::parse(value.trim()).ok_or_else(|| invalid_input(&state))?,
     };
+    let sensitivity = match sensitivity.as_deref() {
+        None => MemorySensitivity::Normal,
+        Some(value) => {
+            MemorySensitivity::parse(value.trim()).ok_or_else(|| invalid_input(&state))?
+        }
+    };
+    let (scope_kind, scope_id) = parse_memory_scope(&state, scope_kind, scope_id)?;
+    let scope_kind = scope_kind.unwrap_or(MemoryScopeKind::Global);
+    let source_ref = source_ref
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let now = state
+        .host()
+        .current_time()
+        .map_err(|error| ui_error(&state, &error))?;
+    let draft = MemoryDraft::new(
+        state.host().agent_did().clone(),
+        kind,
+        content.trim().to_owned(),
+        MemoryProvenance::UserAuthored,
+        now,
+    )
+    .with_scope(scope_kind, scope_id)
+    .with_sensitivity(sensitivity)
+    .with_source_ref(source_ref);
     let item = state
         .host()
-        .capture_memory_with_sensitivity(
-            MemoryKind::Fact,
-            content.trim().to_owned(),
-            sensitivity,
-            MemoryProvenance::UserAuthored,
-            Some("desktop".to_owned()),
-        )
+        .capture_memory(draft)
         .await
         .map_err(|error| ui_error(&state, &error))?;
     Ok(memory_view(item))
@@ -2469,11 +2518,18 @@ pub async fn memory_dismiss(
 }
 
 #[tauri::command]
+pub async fn trip_contract() -> TripContract {
+    agent_host::trip_contract()
+}
+
+#[tauri::command]
 pub async fn trips_list(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<Vec<Trip>, UiError> {
-    let limit = limit.unwrap_or(50).clamp(1, 100);
+    let limit = limit
+        .unwrap_or(DEFAULT_TRIP_QUERY_LIMIT)
+        .clamp(1, MAX_TRIP_QUERY_LIMIT);
     state
         .host()
         .list_trips(limit)
@@ -2486,36 +2542,28 @@ pub async fn trip_dossier(
     state: State<'_, AppState>,
     trip_id: String,
     limit: Option<usize>,
-) -> Result<TripDossierView, UiError> {
+) -> Result<TripDossier, UiError> {
     let trip_id = parse_trip_id(&state, &trip_id)?;
-    let limit = limit.unwrap_or(50).clamp(1, 100);
-    let dossier = state
+    let limit = limit
+        .unwrap_or(DEFAULT_TRIP_QUERY_LIMIT)
+        .clamp(1, MAX_TRIP_QUERY_LIMIT);
+    state
         .host()
         .trip_dossier(trip_id, limit)
         .await
-        .map_err(|error| ui_error(&state, &error))?;
-    Ok(TripDossierView {
-        trip: dossier.trip,
-        travelers: dossier.travelers,
-        itinerary_items: dossier.itinerary_items,
-        bookings: dossier.bookings,
-        tasks: dossier.tasks,
-        events: dossier.events,
-    })
+        .map_err(|error| ui_error(&state, &error))
 }
 
 #[tauri::command]
 pub async fn trip_update(
     state: State<'_, AppState>,
-    input: serde_json::Value,
+    input: TripOperation,
 ) -> Result<serde_json::Value, UiError> {
-    if !input.is_object() {
-        return Err(invalid_input(&state));
-    }
     state
         .host()
-        .apply_trip_update(input)
+        .apply_trip_operation(input)
         .await
+        .map(agent_app::trip::TripOperationResult::into_value)
         .map_err(|error| ui_error(&state, &error))
 }
 
@@ -2827,7 +2875,9 @@ fn parse_memory_scope(
         (None, None) => Ok((None, None)),
         (None, Some(_)) => Err(invalid_input(state)),
         (Some(kind), scope_id) => {
-            let kind = MemoryScopeKind::parse(kind.trim()).ok_or_else(|| invalid_input(state))?;
+            let kind = MemoryScopeKind::parse(kind.trim())
+                .filter(|kind| kind.is_addressable())
+                .ok_or_else(|| invalid_input(state))?;
             let scope_id = scope_id
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty());
@@ -3487,13 +3537,10 @@ fn ui_error(state: &AppState, error: &HostError) -> UiError {
             "memory_invalid_transition",
             "error.memory_invalid_transition",
         ),
-        HostError::TripTool(code) => match *code {
-            "invalid_arguments" => ("invalid_input", "error.invalid_input"),
-            "trip_not_found" => ("trip_not_found", "error.trip_not_found"),
-            "trip_record_not_found" => ("trip_record_not_found", "error.trip_record_not_found"),
-            "trip_archived" => ("trip_archived", "error.trip_archived"),
-            _ => ("generic", "error.generic"),
-        },
+        HostError::Memory(MemoryServiceError::Item(_) | MemoryServiceError::Query(_)) => {
+            ("invalid_input", "error.invalid_input")
+        }
+        HostError::Trip(error) => trip_error_ipc(error),
         _ => ("generic", "error.generic"),
     };
     UiError {

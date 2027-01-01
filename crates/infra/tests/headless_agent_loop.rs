@@ -1406,7 +1406,7 @@ async fn skill_text_cannot_change_authority_or_return_code() {
     );
 
     let policy = LocalPolicy::load(Some(include_str!(
-        "../../core/tests/fixtures/desktop-policy-v1.json"
+        "../../core/tests/fixtures/policy-contract-v1.json"
     )));
     let action = prepared_memory_read();
     let before = policy.evaluate(&action, SubjectTrust::Verified, None);
@@ -5009,7 +5009,8 @@ async fn builtin_memory_context_hook_injects_hits_only_into_tagged_user_context(
     let memory = TestMemory::new(store.clone());
     let authorizer = RecordingAuthorizer::default();
     let mut config = default_config();
-    config.memory_context_enabled = true;
+    config.memory_profile_enabled = true;
+    config.memory_recall_enabled = true;
     let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
     let scope = new_scope();
     let outcome = run_turn(
@@ -5143,7 +5144,7 @@ async fn builtin_memory_context_hook_store_error_is_fail_open() {
     let skills = NoSkills;
     let authorizer = RecordingAuthorizer::default();
     let mut config = default_config();
-    config.memory_context_enabled = true;
+    config.memory_recall_enabled = true;
     let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
     let outcome = run_turn(
         &agent_loop,
@@ -5194,7 +5195,7 @@ async fn builtin_memory_context_hook_bounds_hit_count_and_size() {
     let skills = NoSkills;
     let authorizer = RecordingAuthorizer::default();
     let mut config = default_config();
-    config.memory_context_enabled = true;
+    config.memory_recall_enabled = true;
     config.max_memory_results = 2;
     let agent_loop = AgentLoop::new(&provider, &store, &memory, &skills, &authorizer, config);
     let outcome = run_turn(

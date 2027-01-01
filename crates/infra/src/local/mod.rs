@@ -15,13 +15,14 @@ mod memory_sync;
 mod project;
 mod question;
 mod question_batch;
-pub use episodic::{
-    SessionEntry, SessionHitKind, SessionSearchHit, SessionSearchQuery, MAX_SESSION_SEARCH_LIMIT,
+pub use agent_core::recall::{
+    SessionEntry, SessionHitKind, SessionRecallStore, SessionSearchHit, SessionSearchQuery,
+    MAX_SESSION_QUERY_BYTES, MAX_SESSION_SEARCH_LIMIT,
 };
 mod trip;
 
 const APPLICATION_ID: u32 = u32::from_be_bytes(*b"SOMA");
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
 const READER_CONNECTIONS: usize = 4;
 
 struct ReaderPool {
@@ -104,8 +105,27 @@ impl SqliteAgentStore {
                     include_str!("schema.v12.sql"),
                     include_str!("schema.v13.sql"),
                     include_str!("schema.v14.sql"),
+                    include_str!("schema.v15.sql"),
                 ];
-                for migration in &migrations[version as usize - 1..] {
+                for (offset, migration) in migrations[version as usize - 1..].iter().enumerate() {
+                    // v14 需要给旧库 memory_items 增加虚生成列；SQLite 不支持 ADD COLUMN IF NOT EXISTS，
+                    // 因此由版本迁移循环先检查列是否存在，保证旧库升级与迁移重放测试都幂等。
+                    if version as usize + offset + 1 == 14 {
+                        let has_column: bool = tx
+                            .query_row(
+                                "SELECT EXISTS(
+                                     SELECT 1 FROM pragma_table_xinfo('memory_items')
+                                     WHERE name = 'sync_eligible'
+                                 )",
+                                [],
+                                |row| row.get(0),
+                            )
+                            .map_err(conversation_unavailable)?;
+                        if !has_column {
+                            tx.execute_batch(include_str!("schema.v14.column.sql"))
+                                .map_err(conversation_unavailable)?;
+                        }
+                    }
                     tx.execute_batch(migration)
                         .map_err(conversation_unavailable)?;
                 }

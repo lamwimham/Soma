@@ -2,18 +2,22 @@
 //!
 //! 结果只作为不可信参考数据返回；不读取 provider reasoning、工具原始正文或系统提示词。
 
+use std::sync::Arc;
+
 use agent_app::agent::AgentLoopConfig;
+use agent_app::session_recall::SessionRecallService;
 use agent_app::{
-    Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, SESSION_ENTRY_NOT_FOUND, TOOL_FAILED,
+    local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
+    SESSION_ENTRY_NOT_FOUND, TOOL_FAILED,
 };
 use agent_core::conversation::{ConversationStoreError, ToolOutcome};
 use agent_core::identity::{ConversationId, ProjectId};
 use agent_core::model::ModelToolDefinition;
-use agent_core::skill::SkillMetadata;
-use agent_infra::local::{
-    SessionEntry, SessionHitKind, SessionSearchHit, SessionSearchQuery, SqliteAgentStore,
-    MAX_SESSION_SEARCH_LIMIT,
+use agent_core::recall::{
+    SessionEntry, SessionHitKind, SessionRecallStore, SessionSearchHit, SessionSearchQuery,
+    MAX_SESSION_QUERY_BYTES, MAX_SESSION_SEARCH_LIMIT,
 };
+use agent_core::skill::SkillMetadata;
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -24,7 +28,6 @@ pub(crate) const SESSION_READ_ACTION: &str = "session.read";
 pub(crate) const SESSION_HISTORY_RESOURCE: &str = "session/history";
 
 const DEFAULT_SEARCH_LIMIT: usize = 5;
-const MAX_QUERY_BYTES: usize = 512;
 const MAX_GET_CONTENT_BYTES: usize = 8192;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +54,7 @@ pub(crate) fn session_search_definition() -> ModelToolDefinition {
             "additionalProperties": false,
             "required": ["query"],
             "properties": {
-                "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES},
+                "query": {"type": "string", "minLength": 1, "maxLength": MAX_SESSION_QUERY_BYTES},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SESSION_SEARCH_LIMIT},
                 "conversation_id": {"type": "string", "minLength": 1, "maxLength": 64},
                 "project_id": {"type": "string", "minLength": 1, "maxLength": 64},
@@ -78,13 +81,16 @@ pub(crate) fn session_get_definition() -> ModelToolDefinition {
 }
 
 pub(crate) struct SessionRecallExecutor {
-    store: SqliteAgentStore,
+    store: Arc<dyn SessionRecallStore>,
     tool: SessionTool,
 }
 
 impl SessionRecallExecutor {
-    pub(crate) fn new(store: SqliteAgentStore, tool: SessionTool) -> Self {
-        Self { store, tool }
+    pub(crate) fn new(store: impl SessionRecallStore + 'static, tool: SessionTool) -> Self {
+        Self {
+            store: Arc::new(store),
+            tool,
+        }
     }
 }
 
@@ -98,6 +104,11 @@ struct GetArguments {
     checkpoint_id: Option<Uuid>,
 }
 
+enum SessionRecallInvocation {
+    Search(SearchArguments),
+    Get(GetArguments),
+}
+
 fn parse_search(arguments: &Value) -> Result<SearchArguments, &'static str> {
     let object = arguments.as_object().ok_or(INVALID_ARGUMENTS)?;
     reject_unknown_keys(object, &["query", "limit", "conversation_id", "project_id"])?;
@@ -106,7 +117,7 @@ fn parse_search(arguments: &Value) -> Result<SearchArguments, &'static str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .ok_or(INVALID_ARGUMENTS)?;
-    if text.is_empty() || text.len() > MAX_QUERY_BYTES {
+    if text.is_empty() || text.len() > MAX_SESSION_QUERY_BYTES {
         return Err(INVALID_ARGUMENTS);
     }
     let limit = match object.get("limit") {
@@ -192,18 +203,14 @@ impl ToolExecutor for SessionRecallExecutor {
         arguments: &Value,
         _config: &AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
-        match self.tool {
-            SessionTool::Search => {
-                parse_search(arguments)?;
-            }
-            SessionTool::Get => {
-                parse_get(arguments)?;
-            }
-        }
-        Ok(Invocation::External {
-            name: self.tool.name().to_owned(),
-            arguments: arguments.clone(),
-        })
+        let invocation = match self.tool {
+            SessionTool::Search => SessionRecallInvocation::Search(parse_search(arguments)?),
+            SessionTool::Get => SessionRecallInvocation::Get(parse_get(arguments)?),
+        };
+        Ok(Invocation::Local(LocalInvocation::new(
+            self.tool.name(),
+            invocation,
+        )))
     }
 
     async fn execute(
@@ -212,55 +219,41 @@ impl ToolExecutor for SessionRecallExecutor {
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
-        let Invocation::External { name, arguments } = invocation else {
+        let Some(invocation) =
+            local_payload::<SessionRecallInvocation>(invocation, self.tool.name())
+        else {
             return tool_error(TOOL_FAILED);
         };
-        if name != self.tool.name() {
-            return tool_error(TOOL_FAILED);
-        }
-        match self.tool {
-            SessionTool::Search => {
-                let parsed = match parse_search(arguments) {
-                    Ok(parsed) => parsed,
-                    Err(code) => return tool_error(code),
-                };
-                match self
-                    .store
-                    .search_sessions(context.agent_did, parsed.query)
-                    .await
-                {
-                    Ok(hits) => ToolOutcome::Result {
-                        value: json!({
-                            "matches": hits.iter().map(hit_value).collect::<Vec<_>>()
-                        }),
-                    },
-                    Err(ConversationStoreError::InvalidInput) => tool_error(INVALID_ARGUMENTS),
-                    Err(_) => tool_error(TOOL_FAILED),
-                }
-            }
-            SessionTool::Get => {
-                let parsed = match parse_get(arguments) {
-                    Ok(parsed) => parsed,
-                    Err(code) => return tool_error(code),
-                };
-                match self
-                    .store
-                    .session_entry(
-                        context.agent_did,
-                        parsed.conversation_id,
-                        parsed.message_id,
-                        parsed.checkpoint_id,
-                    )
-                    .await
-                {
-                    Ok(entry) => ToolOutcome::Result {
-                        value: json!({ "entry": entry_value(&entry) }),
-                    },
-                    Err(ConversationStoreError::NotFound) => tool_error(SESSION_ENTRY_NOT_FOUND),
-                    Err(ConversationStoreError::InvalidInput) => tool_error(INVALID_ARGUMENTS),
-                    Err(_) => tool_error(TOOL_FAILED),
-                }
-            }
+        let service = SessionRecallService::new(self.store.as_ref());
+        match invocation {
+            SessionRecallInvocation::Search(parsed) => match service
+                .search(context.agent_did, parsed.query.clone())
+                .await
+            {
+                Ok(hits) => ToolOutcome::Result {
+                    value: json!({
+                        "matches": hits.iter().map(hit_value).collect::<Vec<_>>()
+                    }),
+                },
+                Err(ConversationStoreError::InvalidInput) => tool_error(INVALID_ARGUMENTS),
+                Err(_) => tool_error(TOOL_FAILED),
+            },
+            SessionRecallInvocation::Get(parsed) => match service
+                .entry(
+                    context.agent_did,
+                    parsed.conversation_id,
+                    parsed.message_id,
+                    parsed.checkpoint_id,
+                )
+                .await
+            {
+                Ok(entry) => ToolOutcome::Result {
+                    value: json!({ "entry": entry_value(&entry) }),
+                },
+                Err(ConversationStoreError::NotFound) => tool_error(SESSION_ENTRY_NOT_FOUND),
+                Err(ConversationStoreError::InvalidInput) => tool_error(INVALID_ARGUMENTS),
+                Err(_) => tool_error(TOOL_FAILED),
+            },
         }
     }
 }
@@ -318,7 +311,39 @@ fn tool_error(code: &str) -> ToolOutcome {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use agent_infra::local::SqliteAgentStore;
+
     use super::*;
+
+    fn temp_store() -> (PathBuf, SqliteAgentStore) {
+        let path = std::env::temp_dir().join(format!(
+            "soma-session-recall-invocation-{}.sqlite",
+            Uuid::now_v7()
+        ));
+        let store = SqliteAgentStore::open(&path).unwrap();
+        (path, store)
+    }
+
+    #[test]
+    fn prepare_returns_typed_local_invocation_and_rejects_invalid_arguments() {
+        let (path, store) = temp_store();
+        let executor = SessionRecallExecutor::new(store, SessionTool::Search);
+        let config = AgentLoopConfig::default();
+        let invocation = executor
+            .prepare(&json!({"query": "Kyoto"}), &config)
+            .unwrap();
+        assert!(matches!(invocation, Invocation::Local(_)));
+        assert!(
+            local_payload::<SessionRecallInvocation>(&invocation, SESSION_SEARCH_TOOL).is_some()
+        );
+        assert_eq!(
+            executor.prepare(&json!({"query": "  "}), &config).err(),
+            Some(INVALID_ARGUMENTS)
+        );
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn validates_session_search_and_get_arguments() {
@@ -335,7 +360,7 @@ mod tests {
         for invalid in [
             json!({}),
             json!({"query": "  "}),
-            json!({"query": "a".repeat(MAX_QUERY_BYTES + 1)}),
+            json!({"query": "a".repeat(MAX_SESSION_QUERY_BYTES + 1)}),
             json!({"query": "Kyoto", "limit": 0}),
             json!({"query": "Kyoto", "limit": MAX_SESSION_SEARCH_LIMIT + 1}),
             json!({"query": "Kyoto", "limit": "5"}),

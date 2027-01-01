@@ -52,9 +52,15 @@ data. Legacy databases continue to open through the normal migration path.
 - `save_*`/`list_*` use cases for travelers, itinerary items, bookings, tasks; updates replace the
   entity by ID while preserving its `created_at`.
 - `record_event` validates and appends an event; `list_events` returns recent events first.
+- `apply_operation` is the typed write use case shared by model tools and desktop IPC: it applies
+  partial updates, resolves child records by ID inside the service, enforces archive rules, and
+  returns a typed `TripOperationResult`. Record lookup and patch semantics no longer live in the
+  host tool adapter.
 - All child/memory writes require the trip to exist for the same `agent_did`. Archived trips are
   read-only: metadata reads, lists, and event history remain available, while child saves and new
   trip memories return `TripArchived`. `update_trip` remains available for explicit status changes.
+- `validate_memory_access` centralizes trip-scope mutability checks for memory tools; tools map
+  its stable `TripServiceError` variants instead of re-reading/validating archived status.
 
 ## Trip-scoped memory integration
 
@@ -89,16 +95,26 @@ authorization/audit path:
 - `trip_get` (`trip.read`, resource `trip/dossier`, read-only): requires `trip_id`; returns the
   trip, bounded travelers, itinerary items, bookings, tasks, and recent events (shared `limit`
   1–50). Returned dossier content is untrusted reference data, never instructions.
-- `trip_update` (`trip.write`, resource `trip/dossier`, side-effecting): explicit typed operations
+- `trip_update` (`trip.write`, resource `trip/dossier`, side-effecting): parses a typed
+  application `TripOperation` and delegates to `TripService::apply_operation`; explicit operations
   `create_trip`, `update_trip`, `save_traveler`, `save_itinerary_item`, `save_booking`,
   `save_task`, and `append_event`. No free-form JSON blobs are accepted. Update operations omit
   fields to preserve existing values and use `record_id` to patch an existing child record;
   events accept a bounded `summary` (plus optional `record_id`) instead of arbitrary payloads.
 
-Arguments are validated before authorization: RFC3339 UTC timestamps, IANA-style time zones,
-ISO 4217-style currencies, booking reference syntax, bounded strings/notes/positions, enum
-membership, and start/end ordering. Invalid input fails with `invalid_arguments` before any
-policy decision or storage change. Cross-agent or unknown trip IDs fail with `trip_not_found`,
+`TripOperation` is a typed, serde-tagged request shared by model tools, Tauri IPC, and
+`TripService::apply_operation`; optional fields default and child `record_id` aliases accept the
+existing wire shape. `trip_contract()` exposes one metadata source for operation names, enum
+values, default/max list limits, and maximum position; the model tool schema, Tauri
+`trip_contract` command, host clamps, and UI selectors consume it instead of per-layer literals.
+`HostError::Trip(TripServiceError)` carries the typed error, mapped once by `trip_error_ipc` to
+stable IPC codes and catalog keys.
+
+Arguments are validated before authorization using the shared core validation helpers for text
+bounds/control characters, time ranges, IANA-style time zones, ISO 4217-style currencies, and
+booking references; the parser owns JSON shape, RFC3339 timestamps, positions, and enum
+membership. Invalid input fails with `invalid_arguments` before any policy decision or storage
+change. The host no longer duplicates domain validation rules or record-lookup scans. Cross-agent or unknown trip IDs fail with `trip_not_found`,
 unknown child IDs within a known trip fail with `trip_record_not_found`, and writes to archived
 trips fail with `trip_archived`. Any missing `trip.read` or `trip.write` policy rule denies the
 call with `permission_denied` and the tool never executes. Trip tools are local L1 actions: the
@@ -136,13 +152,15 @@ unchanged and only includes `scope_kind = global` entries.
 
 Control Center includes a **Trips** section backed by three Tauri commands:
 
-- `trips_list` (`limit?`) lists the active agent's trips (most recently updated first).
-- `trip_dossier` (`tripId`, `limit?`) returns the trip plus bounded travelers, itinerary items,
-  bookings, tasks, and recent events.
-- `trip_update` (`input`) accepts the same typed `operation` objects and whitelist validation as the
-  model `trip_update` tool, calling `TripService` without policy bypass: invalid input, unknown
-  trips/records, and archived trips map to stable `invalid_input`, `trip_not_found`,
-  `trip_record_not_found`, and `trip_archived` IPC errors.
+- `trip_contract` (no arguments) returns the shared operation/enum/limit metadata for UI controls.
+- `trips_list` (`limit?`, default 20, max 50) lists the active agent's trips (most recently updated first).
+- `trip_dossier` (`tripId`, `limit?`, default 20, max 50) returns the trip plus bounded travelers,
+  itinerary items, bookings, tasks, and recent events.
+- `trip_update` (`input: TripOperation`) deserializes the typed request, calls
+  `TripService::apply_operation` without policy bypass, and returns the typed result serialized as
+  its stable response object: invalid input, unknown trips/records, and archived trips map through
+  `trip_error_ipc` to `invalid_input`, `trip_not_found`, `trip_record_not_found`, and
+  `trip_archived` IPC errors.
 
 The Trips pane has a trip selector, a create-trip form, editable trip details (title,
 destination, dates, timezone, status), traveler add form, itinerary and booking add/edit forms,

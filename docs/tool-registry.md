@@ -14,7 +14,9 @@
 - Duplicate names fail registration; the registry keeps registration order because definition
   order is part of the model-visible contract.
 - `prepare` validates arguments and returns a typed invocation; the loop authorizes the call
-  between `prepare` and `execute`. Unknown tools and invalid arguments never reach an executor.
+  between `prepare` and `execute`. Built-in and host-local tools return `Invocation::Local`,
+  whose payload is the already-parsed typed arguments and is consumed directly by `execute`
+  without a second JSON parse. Unknown tools and invalid arguments never reach an executor.
 - `remove` is the catalog-removal seam used by the host's MCP catalogue synchronization
   (`DesktopHost::sync_mcp_tools`): connect, disconnect, enable, disable, remove, shutdown, and
   credential-change paths remove previously registered MCP tools and re-register tools for ready
@@ -87,9 +89,11 @@
 ## Current integration
 
 The loop asks the registry for definitions, lookup, preparation, and execution, and
-`AgentLoop::with_tools` accepts a registry that includes external executors. External
-executors validate their own JSON into `Invocation::External` and receive the same
-`ToolContext`; the loop authorizes the call between preparation and execution, so a denied
+`AgentLoop::with_tools` accepts a registry that includes external executors. Host-local
+executors (trips, session recall, workspace, scripts, questions) parse once in `prepare` into
+`Invocation::Local` payloads and their `execute` downcasts the same validated request. External
+MCP/Wasm/network executors validate their own JSON into `Invocation::External` and receive the
+same `ToolContext`; the loop authorizes the call between preparation and execution, so a denied
 call never reaches the executor. Integration tests cover allowed-once, denied-zero, and
 invalid-arguments-zero dispatch. Wasm and MCP external executors use the same host
 guarded-effect pipeline (`crates/host/src/guard.rs`): action preparation, policy, approval,
@@ -164,7 +168,7 @@ See [script execution](script-execution.md).
 
 ## Runtime memory context
 
-When `AgentLoopConfig.memory_context_enabled` is true, `ContextManager` appends a tagged
+When `AgentLoopConfig.memory_profile_enabled` is true, `ContextManager` appends a tagged
 user-role `<runtime-context>` message containing the current UTC time and a bounded
 `<memory-profile>` summary of confirmed active global profile/preference/constraint/relationship/
 fact entries. When `AgentLoopConfig.trip_context_enabled` is true and a trip store is attached,
@@ -172,10 +176,10 @@ the same runtime message includes a bounded `<active-trip>` section for the dete
 selected ongoing/upcoming trip. The desktop host enables both flags; defaults stay off for
 deterministic headless callers. The blocks are untrusted reference data, never part of the system
 prompt, and exclude candidates, expired/superseded entries, non-global profile entries, and
-archived/far-future trips. Under the same `memory_context_enabled` flag the loop also registers
-the built-in `memory-context` hook, which appends query-relevant **global** `MemoryStore::search`
-hits as a separate `<hook-context source="memory">` user message (bounded, fail-open, placed
-after `<runtime-context>`). See [local memory contract](memory-contract.md),
+archived/far-future trips. When `AgentLoopConfig.memory_recall_enabled` is true, the loop registers the built-in
+`memory-context` hook independently from profile injection; it appends query-relevant **global**
+retrieval hits through `MemoryRetrievalService` as a separate `<hook-context source="memory">`
+user message (bounded, fail-open, placed after `<runtime-context>`). See [local memory contract](memory-contract.md),
 [trip dossier](trip-dossier.md), and [hook system](hook-system.md).
 
 ## Remaining #37 work

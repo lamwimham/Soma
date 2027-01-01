@@ -13,6 +13,47 @@ use super::SqliteAgentStore;
 
 #[async_trait]
 impl MemorySyncStore for SqliteAgentStore {
+    async fn enable_sync(
+        &self,
+        agent_did: &AgentDid,
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError> {
+        let agent_did = agent_did.clone();
+        self.run(unavailable, move |connection| {
+            let tx = connection.transaction().map_err(|_| unavailable())?;
+            let inserted = tx
+                .execute(
+                    "INSERT INTO memory_sync_enabled (agent_did, enabled_at)
+                     VALUES (?1, ?2)
+                     ON CONFLICT (agent_did) DO NOTHING",
+                    params![agent_did.as_str(), now.to_rfc3339()],
+                )
+                .map_err(|_| unavailable())?;
+            if inserted > 0 {
+                // 只在首次开启时回填既有条目；后续写入已由触发器记录，避免重复回填远端落盘条目。
+                tx.execute(
+                    "INSERT INTO memory_sync_changes
+                         (agent_did, memory_id, revision, origin_device_id, changed_at, deleted, record)
+                     SELECT
+                         m.agent_did,
+                         m.memory_id,
+                         COALESCE(json_extract(m.record, '$.revision'), 0),
+                         json_extract(m.record, '$.origin_device_id'),
+                         COALESCE(json_extract(m.record, '$.updated_at'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                         0,
+                         m.record
+                     FROM memory_items m
+                     WHERE m.agent_did = ?1
+                       AND m.sync_eligible = 1",
+                    params![agent_did.as_str()],
+                )
+                .map_err(|_| unavailable())?;
+            }
+            tx.commit().map_err(|_| unavailable())
+        })
+        .await
+    }
+
     async fn sync_state(
         &self,
         agent_did: &AgentDid,
@@ -260,25 +301,30 @@ impl MemorySyncStore for SqliteAgentStore {
     async fn apply_remote_sync_document(
         &self,
         agent_did: &AgentDid,
-        device_id: &str,
         mut document: MemorySyncDocument,
-        cursor: u64,
         now: DateTime<Utc>,
     ) -> Result<(), MemoryStoreError> {
         if let Some(item) = document.item.as_mut() {
             item.sanitize_secrets();
             item.validate().map_err(MemoryStoreError::InvalidItem)?;
         }
-        let cursor = i64::try_from(cursor).map_err(|_| unavailable())?;
         let agent_did = agent_did.clone();
-        let device_id = device_id.to_owned();
         self.run(unavailable, move |connection| {
             let tx = connection.transaction().map_err(|_| unavailable())?;
-            let now_text = now.to_rfc3339();
+            let before_seq: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM memory_sync_changes WHERE agent_did = ?1",
+                    params![agent_did.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(|_| unavailable())?;
             if document.deleted_at.is_some() {
                 tx.execute(
                     "DELETE FROM memory_items WHERE agent_did = ?1 AND memory_id = ?2",
-                    params![agent_did.as_str(), Uuid::from(document.memory_id).to_string()],
+                    params![
+                        agent_did.as_str(),
+                        Uuid::from(document.memory_id).to_string()
+                    ],
                 )
                 .map_err(|_| unavailable())?;
                 let deleted_at = document.deleted_at.unwrap_or(now);
@@ -323,29 +369,17 @@ impl MemorySyncStore for SqliteAgentStore {
                 .map_err(|_| unavailable())?;
                 tx.execute(
                     "DELETE FROM memory_sync_tombstones WHERE agent_did = ?1 AND memory_id = ?2",
-                    params![agent_did.as_str(), Uuid::from(document.memory_id).to_string()],
+                    params![
+                        agent_did.as_str(),
+                        Uuid::from(document.memory_id).to_string()
+                    ],
                 )
                 .map_err(|_| unavailable())?;
             }
-            // 应用远端文档会触发本地变更触发器；把游标推进到当前最大 seq，避免回声再次入队。
+            // 远端落盘触发的本地变更行属于回声，在同一事务内删除，避免触碰本地消费水位。
             tx.execute(
-                "INSERT INTO memory_sync_state
-                     (agent_did, device_id, last_change_seq, last_pull_cursor, updated_at)
-                 VALUES (
-                     ?1, ?2,
-                     (SELECT COALESCE(MAX(seq), 0) FROM memory_sync_changes WHERE agent_did = ?1),
-                     ?3, ?4
-                 )
-                 ON CONFLICT (agent_did, device_id) DO UPDATE SET
-                     last_change_seq = MAX(memory_sync_state.last_change_seq, excluded.last_change_seq),
-                     last_pull_cursor = MAX(memory_sync_state.last_pull_cursor, excluded.last_pull_cursor),
-                     updated_at = excluded.updated_at",
-                params![
-                    agent_did.as_str(),
-                    device_id,
-                    cursor,
-                    now_text,
-                ],
+                "DELETE FROM memory_sync_changes WHERE agent_did = ?1 AND seq > ?2",
+                params![agent_did.as_str(), before_seq],
             )
             .map_err(|_| unavailable())?;
             tx.commit().map_err(|_| unavailable())

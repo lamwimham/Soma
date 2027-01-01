@@ -94,15 +94,15 @@ development-only.
 `agent-host::assemble_model` owns model composition so the desktop shell only reads environment
 configuration and supplies platform adapters:
 
-- `ModelSetup::Development` selects the local echo provider and the development policy
-  (`crates/host/src/dev-policy.json`); no network access.
+- `ModelSetup::Development` selects the local echo provider and the development policy generated
+  by `DesktopPolicyBuilder::base()`; no network access.
 - `ModelSetup::Configured { provider_id, model_name, destination, api_key, catalog, secrets,
   transport, context_window_tokens, max_output_tokens }` derives the stable UUIDv5 credential
   reference, registers it through
   `CredentialCatalog::register`, optionally provisions the API key through
   `CredentialSecretStore::store_secret`, and enables the configured provider only when the secret
-  can be resolved (`provisioned || load_secret`). The development policy is rewritten to the
-  configured destination; the credential proxy (`HostCredentialBoundary`) is built in the host.
+  can be resolved (`provisioned || load_secret`). The builder applies the configured
+  destination and increments the policy revision; the credential proxy (`HostCredentialBoundary`) is built in the host.
 - `ModelAssembly` carries the optional model limits (`context_window_tokens`,
   `max_output_tokens`) so the shell can seed the context budget without duplicating provider
   knowledge. Invalid limits (zero, out of range, or a window that leaves no room beyond the

@@ -570,7 +570,8 @@ fn build_runtime(
         reserved_output_tokens: assembly
             .max_output_tokens
             .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-        memory_context_enabled: true,
+        memory_profile_enabled: true,
+        memory_recall_enabled: true,
         trip_context_enabled: true,
         memory_extraction_enabled: true,
         ..Default::default()

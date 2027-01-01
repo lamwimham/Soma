@@ -20,7 +20,7 @@ mod workspace;
 
 pub use model_setup::{assemble_model, ModelAssembly, ModelSetup, DEFAULT_INSTRUCTIONS};
 pub use terminal::{TerminalError, TerminalOpened, TerminalSnapshot, TerminalStatus};
-pub use trips::TripDossier;
+pub use trips::{trip_contract, trip_error_ipc, TripContract, TripDossier};
 pub use workspace::{WorkspaceEntry, WorkspaceError, WorkspaceFile};
 
 use std::collections::HashMap;
@@ -35,12 +35,16 @@ use agent_app::authorization::{
 };
 use agent_app::hooks::Hooks;
 use agent_app::mcp::{AgentMcpContext, McpServerStatus, McpToolRoute};
-use agent_app::memory::{MemoryExtractor, MemoryService, MemoryServiceError};
+use agent_app::memory::{
+    MemoryDraft, MemoryExtractor, MemoryRetrievalService, MemoryService, MemoryServiceError,
+};
 use agent_app::skill::{
     LoadedSkill, SkillCatalog, SkillDiscoveryError, SkillLoadError, SkillResolveError, SkillRoot,
     SkillSource,
 };
-use agent_app::trip::TripService;
+use agent_app::trip::{
+    TripOperation, TripOperationResult, TripService, TripServiceError, MAX_TRIP_QUERY_LIMIT,
+};
 use agent_app::{
     Invocation, ToolContext, ToolEffect, ToolExecutor, ToolRegistry, INVALID_ARGUMENTS, TIMEOUT,
     TOOL_FAILED, UNKNOWN_TOOL,
@@ -59,8 +63,8 @@ use agent_core::identity::{
     AgentDid, ConversationId, DeviceId, ExecutionId, ProjectId, QuestionId, TaskId, UserId,
 };
 use agent_core::memory::{
-    MemoryId, MemoryItem, MemoryKind, MemoryMaintenanceJob, MemoryMatch, MemoryProvenance,
-    MemoryQuery, MemoryScopeKind, MemorySensitivity,
+    MemoryId, MemoryItem, MemoryMaintenanceJob, MemoryMatch, MemoryQuery, MemoryScopeKind,
+    MemorySensitivity,
 };
 use agent_core::model::{ModelProvider, ModelRequest, ModelStreamObserver, ModelToolDefinition};
 use agent_core::project::{
@@ -118,8 +122,8 @@ pub enum HostError {
     Loop(#[from] agent_app::agent::AgentLoopError),
     #[error(transparent)]
     Memory(#[from] MemoryServiceError),
-    #[error("trip operation failed: {0}")]
-    TripTool(&'static str),
+    #[error(transparent)]
+    Trip(#[from] TripServiceError),
     #[error(transparent)]
     SkillDiscovery(#[from] SkillDiscoveryError),
     #[error(transparent)]
@@ -297,6 +301,13 @@ pub struct ModelCredential {
     pub reference: CredentialReference,
     pub proxy: Arc<dyn CredentialProxy>,
     pub model_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryScopeOption {
+    pub scope_kind: Option<MemoryScopeKind>,
+    pub scope_id: Option<String>,
+    pub name: Option<String>,
 }
 
 pub struct DesktopHost {
@@ -1459,39 +1470,6 @@ impl DesktopHost {
             .await?)
     }
 
-    /// 只读列出工作区目录；未配置工作区或路径越界时返回稳定错误。
-    pub fn workspace_list(&self, relative: Option<&str>) -> Result<Vec<WorkspaceEntry>, HostError> {
-        let root = self
-            .config
-            .workspace_root
-            .as_ref()
-            .ok_or(HostError::InvalidConfig)?;
-        let root = workspace::canonical_root(root)?;
-        Ok(workspace::list_entries(&root, relative)?)
-    }
-
-    /// 解析工作区内的普通文件为规范化绝对路径，供桌面宿主以系统应用打开。
-    pub fn workspace_resolve_file(&self, relative: &str) -> Result<PathBuf, HostError> {
-        let root = self
-            .config
-            .workspace_root
-            .as_ref()
-            .ok_or(HostError::InvalidConfig)?;
-        let root = workspace::canonical_root(root)?;
-        Ok(workspace::resolve_file(&root, relative)?)
-    }
-
-    /// 只读读取工作区内的文本文件（上限 128 KiB，二进制返回元数据）。
-    pub fn workspace_read(&self, relative: &str) -> Result<WorkspaceFile, HostError> {
-        let root = self
-            .config
-            .workspace_root
-            .as_ref()
-            .ok_or(HostError::InvalidConfig)?;
-        let root = workspace::canonical_root(root)?;
-        Ok(workspace::read_file(&root, relative)?)
-    }
-
     /// 按 Session 的 Project 归属只读列出工作区目录。
     pub async fn workspace_list_for(
         &self,
@@ -2167,45 +2145,16 @@ impl DesktopHost {
         Ok(())
     }
 
-    pub async fn capture_memory(
-        &self,
-        kind: MemoryKind,
-        content: String,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-    ) -> Result<MemoryItem, HostError> {
-        self.capture_memory_with_sensitivity(
-            kind,
-            content,
-            MemorySensitivity::Normal,
-            provenance,
-            source_ref,
-        )
-        .await
+    pub fn current_time(&self) -> Result<DateTime<Utc>, HostError> {
+        self.now()
     }
 
-    pub async fn capture_memory_with_sensitivity(
-        &self,
-        kind: MemoryKind,
-        content: String,
-        sensitivity: MemorySensitivity,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-    ) -> Result<MemoryItem, HostError> {
-        let now = self.now()?;
-        Ok(MemoryService::new(&self.store)
-            .capture_scoped_with_sensitivity(
-                self.config.agent_did.clone(),
-                MemoryScopeKind::Global,
-                None,
-                kind,
-                content,
-                sensitivity,
-                provenance,
-                source_ref,
-                now,
-            )
-            .await?)
+    pub async fn capture_memory(&self, mut draft: MemoryDraft) -> Result<MemoryItem, HostError> {
+        if draft.agent_did != self.config.agent_did {
+            return Err(HostError::Denied);
+        }
+        draft.now = self.now()?;
+        Ok(MemoryService::new(&self.store).capture(draft).await?)
     }
 
     pub async fn search_memory(
@@ -2215,9 +2164,45 @@ impl DesktopHost {
         if query.as_of.is_none() {
             query.as_of = Some(self.now()?);
         }
-        Ok(MemoryService::new(&self.store)
-            .search(&self.config.agent_did, query)
-            .await?)
+        Ok(MemoryRetrievalService::with_embedder(
+            &self.store,
+            self.config.loop_config.memory_embedder.as_deref(),
+        )
+        .search(&self.config.agent_did, query)
+        .await?)
+    }
+
+    pub async fn memory_scope_options(&self) -> Result<Vec<MemoryScopeOption>, HostError> {
+        let mut options = vec![
+            MemoryScopeOption {
+                scope_kind: None,
+                scope_id: None,
+                name: None,
+            },
+            MemoryScopeOption {
+                scope_kind: Some(MemoryScopeKind::Global),
+                scope_id: None,
+                name: None,
+            },
+        ];
+        for project in self.store.list_projects(&self.config.agent_did).await? {
+            options.push(MemoryScopeOption {
+                scope_kind: Some(MemoryScopeKind::Project),
+                scope_id: Some(Uuid::from(project.project_id).to_string()),
+                name: Some(project.name),
+            });
+        }
+        let trips = TripService::new(&self.store, &self.store)
+            .list_trips(&self.config.agent_did, MAX_TRIP_LIST_LIMIT)
+            .await?;
+        for trip in trips {
+            options.push(MemoryScopeOption {
+                scope_kind: Some(MemoryScopeKind::Trip),
+                scope_id: Some(Uuid::from(trip.trip_id).to_string()),
+                name: Some(trip.title),
+            });
+        }
+        Ok(options)
     }
 
     pub async fn list_memory_candidates(&self, limit: usize) -> Result<Vec<MemoryItem>, HostError> {
@@ -2291,12 +2276,9 @@ impl DesktopHost {
     }
 
     pub async fn list_trips(&self, limit: usize) -> Result<Vec<Trip>, HostError> {
-        let limit = limit.clamp(1, MAX_TRIP_LIST_LIMIT);
+        let limit = limit.clamp(1, MAX_TRIP_QUERY_LIMIT);
         let service = TripService::new(&self.store, &self.store);
-        service
-            .list_trips(&self.config.agent_did, limit)
-            .await
-            .map_err(|error| HostError::TripTool(trips::trip_service_error_code(error)))
+        Ok(service.list_trips(&self.config.agent_did, limit).await?)
     }
 
     pub async fn trip_dossier(
@@ -2304,24 +2286,20 @@ impl DesktopHost {
         trip_id: TripId,
         limit: usize,
     ) -> Result<TripDossier, HostError> {
-        let limit = limit.clamp(1, MAX_TRIP_LIST_LIMIT);
-        trips::load_dossier(&self.store, &self.config.agent_did, trip_id, limit)
-            .await
-            .map_err(|error| HostError::TripTool(trips::trip_service_error_code(error)))
+        let limit = limit.clamp(1, MAX_TRIP_QUERY_LIMIT);
+        Ok(trips::load_dossier(&self.store, &self.config.agent_did, trip_id, limit).await?)
     }
 
-    /// 桌面 UI 的行程写入入口，与模型工具共享同一套白名单校验与 TripService 用例。
-    pub async fn apply_trip_update(
+    /// 桌面 IPC 的 typed 行程写入入口，与模型工具共享同一 `TripService::apply_operation` 用例。
+    pub async fn apply_trip_operation(
         &self,
-        arguments: serde_json::Value,
-    ) -> Result<serde_json::Value, HostError> {
+        operation: TripOperation,
+    ) -> Result<TripOperationResult, HostError> {
         let now = self.now()?;
-        match trips::run_update(&self.store, &self.config.agent_did, now, &arguments).await {
-            ToolOutcome::Result { value } => Ok(value),
-            ToolOutcome::Error { code } => {
-                Err(HostError::TripTool(trips::stable_error_code(&code)))
-            }
-        }
+        let service = TripService::new(&self.store, &self.store);
+        Ok(service
+            .apply_operation(self.config.agent_did.clone(), now, operation)
+            .await?)
     }
 
     fn now(&self) -> Result<DateTime<Utc>, HostError> {

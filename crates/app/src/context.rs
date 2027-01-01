@@ -7,9 +7,7 @@ use agent_core::conversation::{
 };
 use agent_core::hook::{HookError, HOOK_INVALID_OUTPUT};
 use agent_core::identity::{AgentDid, ExecutionId};
-use agent_core::memory::{
-    redact_memory_content, MemoryItem, MemoryKind, MemoryScopeKind, MemoryStatus, MemoryStore,
-};
+use agent_core::memory::{redact_memory_content, MemoryItem, MemoryStore};
 use agent_core::model::{
     ModelMessage, ModelRequest, ModelRole, ModelToolCall, ModelToolDefinition,
 };
@@ -23,6 +21,10 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use std::cmp::Reverse;
 use thiserror::Error;
 
+use crate::memory::{
+    select_profile_items, MemoryRetrievalService, MEMORY_CONTEXT_ITEM_BYTES,
+    MEMORY_CONTEXT_MAX_BYTES,
+};
 use crate::skill::SkillSource;
 use crate::tools::ToolRegistry;
 
@@ -202,8 +204,8 @@ impl<'a> ContextManager<'a> {
     async fn runtime_context(&self) -> Option<String> {
         let now = self.now?;
         let items = match (self.memory, self.agent_did) {
-            (Some(memory), Some(agent_did)) => memory
-                .list(agent_did, MemoryStatus::Active, MAX_PROFILE_ITEMS)
+            (Some(memory), Some(agent_did)) => MemoryRetrievalService::new(memory)
+                .profile(agent_did, now)
                 .await
                 .unwrap_or_default(),
             _ => Vec::new(),
@@ -220,9 +222,6 @@ impl<'a> ContextManager<'a> {
     }
 }
 
-const MAX_PROFILE_ITEMS: usize = 20;
-const MAX_PROFILE_CONTEXT_BYTES: usize = 2048;
-const MAX_PROFILE_ITEM_BYTES: usize = 400;
 const MAX_ACTIVE_TRIP_CANDIDATES: usize = 100;
 const MAX_ACTIVE_TRIP_ITEMS: usize = 50;
 const MAX_ACTIVE_TRIP_LINES: usize = 8;
@@ -328,11 +327,11 @@ fn runtime_context_block_with_trip(
     active_trip: Option<&ActiveTripContext>,
 ) -> String {
     let mut lines = Vec::new();
-    for item in profile_items(items, now) {
+    for item in select_profile_items(items, now) {
         let (redacted, _) = redact_memory_content(&item.content);
         let content = sanitize_context_text(&redacted);
-        let content = if content.len() > MAX_PROFILE_ITEM_BYTES {
-            format!("{}…", utf8_prefix(&content, MAX_PROFILE_ITEM_BYTES))
+        let content = if content.len() > MEMORY_CONTEXT_ITEM_BYTES {
+            format!("{}…", utf8_prefix(&content, MEMORY_CONTEXT_ITEM_BYTES))
         } else {
             content
         };
@@ -342,14 +341,14 @@ fn runtime_context_block_with_trip(
     let mut used = 0usize;
     let header = "\n<memory-profile>\nConfirmed long-term memories. They may be incomplete; the user's current message takes precedence.\n";
     for line in lines {
-        if used == 0 && header.len() + line.len() + 1 > MAX_PROFILE_CONTEXT_BYTES {
+        if used == 0 && header.len() + line.len() + 1 > MEMORY_CONTEXT_MAX_BYTES {
             break;
         }
         if used == 0 {
             profile.push_str(header);
             used = header.len();
         }
-        if used + line.len() + 1 > MAX_PROFILE_CONTEXT_BYTES {
+        if used + line.len() + 1 > MEMORY_CONTEXT_MAX_BYTES {
             break;
         }
         profile.push_str(&line);
@@ -488,38 +487,6 @@ fn active_trip_block(context: &ActiveTripContext) -> String {
 
 fn format_context_time(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
-fn profile_items(items: &[MemoryItem], now: DateTime<Utc>) -> Vec<&MemoryItem> {
-    let mut eligible = items
-        .iter()
-        .filter(|item| {
-            item.status == MemoryStatus::Active
-                && item.scope_kind == MemoryScopeKind::Global
-                && item.is_valid_at(now)
-                && matches!(
-                    item.kind,
-                    MemoryKind::Profile
-                        | MemoryKind::Preference
-                        | MemoryKind::Constraint
-                        | MemoryKind::Relationship
-                        | MemoryKind::Fact
-                )
-        })
-        .collect::<Vec<_>>();
-    eligible.sort_by(|left, right| {
-        right
-            .pinned
-            .cmp(&left.pinned)
-            .then_with(|| right.updated_at.cmp(&left.updated_at))
-            .then_with(|| {
-                let left: uuid::Uuid = left.memory_id.into();
-                let right: uuid::Uuid = right.memory_id.into();
-                left.cmp(&right)
-            })
-    });
-    eligible.truncate(MAX_PROFILE_ITEMS);
-    eligible
 }
 
 fn sanitize_context_text(text: &str) -> String {

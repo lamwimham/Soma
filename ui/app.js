@@ -80,10 +80,12 @@ const state = {
     memoryCandidates: [],
     memoryQuery: '',
     memoryScope: { kind: '', id: '' },
+    memoryScopes: [],
     memoryBusy: false,
     trips: [],
     selectedTripId: null,
     tripDossier: null,
+    tripContract: null,
     tripSuggestions: [],
     tripLoading: false,
     tripEditingItineraryId: null,
@@ -3001,7 +3003,7 @@ const state = {
       showTripStatus('');
       showTripError('');
       renderTripSelect();
-      loadTrips();
+      loadTripContractAndTrips();
     } else if (section === 'memory') {
       renderMemoryList();
       renderMemoryCandidates();
@@ -3061,13 +3063,19 @@ const state = {
     }
   }
 
-  function parseMemoryScopeValue(value) {
-    const raw = String(value || '');
-    if (!raw) return { kind: '', id: '' };
-    if (raw === 'global') return { kind: 'global', id: '' };
-    const index = raw.indexOf(':');
-    if (index < 0) return { kind: '', id: '' };
-    return { kind: raw.slice(0, index), id: raw.slice(index + 1) };
+  function memoryScopeFromIndex(value) {
+    const option = state.memoryScopes[Number(value)];
+    if (!option) return { kind: '', id: '' };
+    return {
+      kind: option.scope_kind || '',
+      id: option.scope_id || '',
+    };
+  }
+
+  function memoryScopeOptionLabel(option) {
+    if (!option || !option.scope_kind) return text('ui.memory.scope.all');
+    const kindLabel = text(`ui.memory.scope.${option.scope_kind}`, option.scope_kind);
+    return option.scope_id && option.name ? `${kindLabel}: ${option.name}` : kindLabel;
   }
 
   function memoryScopeArgs() {
@@ -3095,42 +3103,34 @@ const state = {
   async function loadMemoryScopeOptions() {
     const select = $('memoryScopeFilter');
     if (!select) return;
-    const options = [
-      { value: '', label: text('ui.memory.scope.all') },
-      { value: 'global', label: text('ui.memory.scope.global') },
-    ];
+    let options = [];
     try {
-      const trips = await invoke('trips_list', { limit: 50 });
-      (Array.isArray(trips) ? trips : []).forEach((trip) => {
-        options.push({
-          value: `trip:${trip.trip_id}`,
-          label: `${text('ui.memory.scope.trip')}: ${trip.title}`,
-        });
-      });
+      options = await invoke('memory_scope_options');
     } catch (_) {
-      /* trips are optional scope options */
+      /* scope options fall back to the core defaults */
     }
-    try {
-      const overview = await invoke('projects_overview');
-      const projects = overview && Array.isArray(overview.projects) ? overview.projects : [];
-      projects.forEach((project) => {
-        options.push({
-          value: `project:${project.project_id}`,
-          label: `${text('ui.memory.scope.project')}: ${project.name}`,
-        });
-      });
-    } catch (_) {
-      /* projects are optional scope options */
+    if (!Array.isArray(options) || options.length === 0) {
+      options = [
+        { scope_kind: null, scope_id: null, name: null },
+        { scope_kind: 'global', scope_id: null, name: null },
+      ];
     }
-    const current = select.value || '';
+    const previous = state.memoryScope || { kind: '', id: '' };
+    state.memoryScopes = options;
     select.replaceChildren();
-    options.forEach((option) => {
-      const node = create('option', '', option.label);
-      node.value = option.value;
+    options.forEach((option, index) => {
+      const node = create('option', '', memoryScopeOptionLabel(option));
+      node.value = String(index);
       select.append(node);
     });
-    select.value = options.some((option) => option.value === current) ? current : '';
-    state.memoryScope = parseMemoryScopeValue(select.value);
+    const selected = options.findIndex(
+      (option) =>
+        (option.scope_kind || '') === (previous.kind || '') &&
+        (option.scope_id || '') === (previous.id || ''),
+    );
+    const index = selected >= 0 ? selected : 0;
+    select.value = String(index);
+    state.memoryScope = memoryScopeFromIndex(index);
   }
 
   function memoryScopeLabel(item) {
@@ -3433,13 +3433,26 @@ const state = {
     showMemoryError('');
     showMemoryStatus('');
     try {
+      const kind = $('memoryCaptureKind')?.value || 'fact';
       const sensitivity = $('memoryCaptureSensitivity').value || 'normal';
-      const created = await invoke('memory_capture', { content, sensitivity });
+      const sourceRefInput = $('memoryCaptureSourceRef');
+      const sourceRef = sourceRefInput ? sourceRefInput.value.trim() : '';
+      const scope = state.memoryScope || { kind: '', id: '' };
+      const created = await invoke('memory_capture', {
+        content,
+        kind,
+        scopeKind: scope.kind || null,
+        scopeId: scope.id || null,
+        sensitivity,
+        sourceRef: sourceRef || null,
+      });
       input.value = '';
+      if (sourceRefInput) sourceRefInput.value = '';
       if (state.memoryQuery) {
         const matches = await invoke('memory_search', {
           query: state.memoryQuery,
           limit: 20,
+          ...memoryScopeArgs(),
         });
         state.memoryItems = Array.isArray(matches) ? matches : [];
         renderMemoryList();
@@ -3514,6 +3527,36 @@ const state = {
     return input;
   }
 
+  async function ensureTripContract() {
+    if (state.tripContract) return state.tripContract;
+    state.tripContract = await invoke('trip_contract');
+    return state.tripContract;
+  }
+
+  async function loadTripContractAndTrips() {
+    try {
+      await ensureTripContract();
+      await loadTrips();
+    } catch (error) {
+      showTripError(tripErrorMessage(error));
+    }
+  }
+
+  function tripOperation(name) {
+    const operations = state.tripContract && Array.isArray(state.tripContract.operations)
+      ? state.tripContract.operations
+      : [];
+    if (!operations.includes(name)) {
+      throw new Error(text('error.invalid_input'));
+    }
+    return name;
+  }
+
+  function tripContractList(key) {
+    const values = state.tripContract && state.tripContract[key];
+    return Array.isArray(values) ? values : [];
+  }
+
   function tripSelectControl(options, value, labelPrefix) {
     const select = create('select');
     options.forEach((option) => {
@@ -3561,7 +3604,8 @@ const state = {
     if (state.tripLoading) return;
     state.tripLoading = true;
     try {
-      const trips = await invoke('trips_list', { limit: 50 });
+      const contract = await ensureTripContract();
+      const trips = await invoke('trips_list', { limit: contract.max_limit });
       state.trips = Array.isArray(trips) ? trips : [];
       if (!state.trips.some((trip) => trip.trip_id === state.selectedTripId)) {
         const preferred =
@@ -3585,8 +3629,9 @@ const state = {
   }
 
   async function loadTripDossier(tripId) {
+    const contract = await ensureTripContract();
     const [dossier, candidates] = await Promise.all([
-      invoke('trip_dossier', { tripId, limit: 50 }),
+      invoke('trip_dossier', { tripId, limit: contract.max_limit }),
       invoke('memory_candidates', { limit: 50 }).catch(() => []),
     ]);
     if (state.selectedTripId !== tripId) return;
@@ -3622,7 +3667,7 @@ const state = {
       showTripError(text('error.invalid_input'));
       return;
     }
-    const input = { operation: 'create_trip', title };
+    const input = { operation: tripOperation('create_trip'), title };
     const destination = $('tripCreateDestination').value.trim();
     if (destination) input.destination = destination;
     const timezone = $('tripCreateTimezone').value.trim();
@@ -3708,7 +3753,7 @@ const state = {
     const starts = tripDateInput(trip.starts_at);
     const ends = tripDateInput(trip.ends_at);
     const status = tripSelectControl(
-      ['planning', 'active', 'completed', 'archived'],
+      tripContractList('trip_statuses'),
       trip.status,
       'ui.trips.status',
     );
@@ -3734,7 +3779,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'update_trip',
+        operation: tripOperation('update_trip'),
         trip_id: trip.trip_id,
         title: trimmed,
         status: status.value,
@@ -3786,7 +3831,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'save_traveler',
+        operation: tripOperation('save_traveler'),
         trip_id: dossier.trip.trip_id,
         name: trimmed,
       };
@@ -3844,14 +3889,14 @@ const state = {
     const starts = tripDateInput(editing ? editing.starts_at : null);
     const ends = tripDateInput(editing ? editing.ends_at : null);
     const status = tripSelectControl(
-      ['planned', 'confirmed', 'cancelled'],
+      tripContractList('itinerary_statuses'),
       editing ? editing.status : 'planned',
       'ui.trips.item_status',
     );
     const position = tripTextInput(editing ? String(editing.position) : '0');
     position.type = 'number';
     position.min = '0';
-    position.max = '100000';
+    position.max = String(state.tripContract ? state.tripContract.max_position : 100000);
     const grid = create('div', 'trip-grid');
     grid.append(
       tripField('ui.trips.item_title', title),
@@ -3883,7 +3928,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'save_itinerary_item',
+        operation: tripOperation('save_itinerary_item'),
         trip_id: dossier.trip.trip_id,
         title: trimmed,
         status: status.value,
@@ -3946,7 +3991,7 @@ const state = {
     const form = create('form', 'trip-inline-form');
     form.autocomplete = 'off';
     const kind = tripSelectControl(
-      ['flight', 'lodging', 'train', 'car', 'activity', 'other'],
+      tripContractList('booking_kinds'),
       editing ? editing.kind : 'flight',
       'ui.trips.booking_kind',
     );
@@ -3958,7 +4003,7 @@ const state = {
     const starts = tripDateInput(editing ? editing.starts_at : null);
     const ends = tripDateInput(editing ? editing.ends_at : null);
     const status = tripSelectControl(
-      ['planned', 'confirmed', 'cancelled'],
+      tripContractList('booking_statuses'),
       editing ? editing.status : 'planned',
       'ui.trips.booking_status',
     );
@@ -3995,7 +4040,7 @@ const state = {
         return;
       }
       const input = {
-        operation: 'save_booking',
+        operation: tripOperation('save_booking'),
         trip_id: dossier.trip.trip_id,
         kind: kind.value,
         title: trimmed,
@@ -4041,7 +4086,7 @@ const state = {
         toggle.addEventListener('click', () => {
           submitTripUpdate(
             {
-              operation: 'save_task',
+              operation: tripOperation('save_task'),
               trip_id: dossier.trip.trip_id,
               record_id: task.task_id,
               status: task.status === 'done' ? 'open' : 'done',
@@ -4072,7 +4117,7 @@ const state = {
         showTripError(text('error.invalid_input'));
         return;
       }
-      const input = { operation: 'save_task', trip_id: dossier.trip.trip_id, title: trimmed };
+      const input = { operation: tripOperation('save_task'), trip_id: dossier.trip.trip_id, title: trimmed };
       const dueAt = tripDateIso(due);
       if (dueAt) input.due_at = dueAt;
       submitTripUpdate(input, 'ui.trips.saved');
@@ -5112,7 +5157,7 @@ const state = {
       }
     });
     $('memoryScopeFilter').addEventListener('change', (event) => {
-      state.memoryScope = parseMemoryScopeValue(event.target.value);
+      state.memoryScope = memoryScopeFromIndex(event.target.value);
       resetMemoryForgetButton();
       renderMemoryCandidates();
       if (state.memoryQuery) loadMemories(state.memoryQuery);

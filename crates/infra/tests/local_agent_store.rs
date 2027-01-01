@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use agent_app::memory::MemoryService;
+use agent_app::memory::{MemoryDraft, MemoryService};
 use agent_core::conversation::{
     assistant_blocks, Admission, AssistantBlock, ConversationScope, ConversationStore,
     ConversationStoreError as StoreError, Execution, ExecutionState, ExecutionStop, MessageBody,
@@ -324,12 +324,14 @@ async fn confirmed_memory_reopens_searches_in_stable_order_and_deletes_in_scope(
     let memory = MemoryService::new(&store);
     let retained = memory
         .capture(
-            scope.agent_did.clone(),
-            MemoryKind::Preference,
-            "Green TEA 绿茶 %_".into(),
-            MemoryProvenance::AgentConfirmed,
-            Some(format!("message:{}", source.input_message_id)),
-            now(),
+            MemoryDraft::new(
+                scope.agent_did.clone(),
+                MemoryKind::Preference,
+                "Green TEA 绿茶 %_".into(),
+                MemoryProvenance::AgentConfirmed,
+                now(),
+            )
+            .with_source_ref(Some(format!("message:{}", source.input_message_id))),
         )
         .await
         .unwrap();
@@ -510,13 +512,13 @@ fn rejects_foreign_future_corrupt_and_unavailable_databases() {
     let future = db.0.join("future.db");
     drop(SqliteAgentStore::open(&future).unwrap());
     let connection = Connection::open(&future).unwrap();
-    connection.pragma_update(None, "user_version", 15).unwrap();
+    connection.pragma_update(None, "user_version", 16).unwrap();
     unavailable(&future);
     assert_eq!(
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        15
+        16
     );
 }
 
@@ -675,7 +677,7 @@ async fn persists_ordered_blocks_and_tool_durations_and_migrates_v3_legacy_rows(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let blocks_column: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM pragma_table_info('conversation_messages') WHERE name = 'blocks'",
@@ -701,11 +703,14 @@ async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_
     let memory = MemoryService::new(&store);
     let candidate = memory
         .propose(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Prefers aisle seats near the window".to_owned(),
-            Some("conversation:1".to_owned()),
-            now(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers aisle seats near the window".to_owned(),
+                MemoryProvenance::AgentInferred,
+                now(),
+            )
+            .with_source_ref(Some("conversation:1".to_owned())),
         )
         .await
         .unwrap();
@@ -760,12 +765,14 @@ async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_
 
     let mut expiring = memory
         .capture(
-            agent.clone(),
-            MemoryKind::Constraint,
-            "Trip flight departs Friday".into(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Constraint,
+                "Trip flight departs Friday".into(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -789,11 +796,14 @@ async fn candidates_stay_out_of_search_until_confirmed_and_validity_is_enforced_
 
     let mut replacement = memory
         .propose(
-            agent.clone(),
-            MemoryKind::Preference,
-            "Prefers exit row seats".into(),
-            None,
-            now(),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers exit row seats".into(),
+                MemoryProvenance::AgentInferred,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -878,7 +888,7 @@ async fn schema_v9_migration_backfills_existing_memory_into_fts() {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let indexed: i64 = connection
         .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| row.get(0))
         .unwrap();

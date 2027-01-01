@@ -11,6 +11,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const PROPOSED_MEMORY_CONFIDENCE: f64 = 0.6;
+pub const MEMORY_QUERY_MAX_BYTES: usize = 512;
+pub const MEMORY_CONTEXT_ITEM_BYTES: usize = 400;
+pub const MEMORY_CONTEXT_MAX_BYTES: usize = 2048;
+pub const MEMORY_PROFILE_MAX_ITEMS: usize = 20;
 
 #[derive(Debug, Error)]
 pub enum MemoryServiceError {
@@ -70,6 +74,159 @@ pub trait MemoryExtractor: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<ExtractedCandidate>, MemoryExtractionError>;
 }
 
+/// 统一的记忆写入草稿；所有入口用同一选项对象，避免组合式方法爆炸。
+#[derive(Debug, Clone)]
+pub struct MemoryDraft {
+    pub agent_did: AgentDid,
+    pub kind: MemoryKind,
+    pub content: String,
+    pub provenance: MemoryProvenance,
+    pub source_ref: Option<String>,
+    pub scope_kind: MemoryScopeKind,
+    pub scope_id: Option<String>,
+    pub sensitivity: MemorySensitivity,
+    pub now: DateTime<Utc>,
+}
+
+impl MemoryDraft {
+    pub fn new(
+        agent_did: AgentDid,
+        kind: MemoryKind,
+        content: String,
+        provenance: MemoryProvenance,
+        now: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            agent_did,
+            kind,
+            content,
+            provenance,
+            source_ref: None,
+            scope_kind: MemoryScopeKind::Global,
+            scope_id: None,
+            sensitivity: MemorySensitivity::Normal,
+            now,
+        }
+    }
+
+    pub fn with_source_ref(mut self, source_ref: Option<String>) -> Self {
+        self.source_ref = source_ref;
+        self
+    }
+
+    pub fn with_scope(mut self, scope_kind: MemoryScopeKind, scope_id: Option<String>) -> Self {
+        self.scope_kind = scope_kind;
+        self.scope_id = scope_id;
+        self
+    }
+
+    pub fn with_sensitivity(mut self, sensitivity: MemorySensitivity) -> Self {
+        self.sensitivity = sensitivity;
+        self
+    }
+
+    fn into_item(
+        self,
+        provenance: MemoryProvenance,
+        status: MemoryStatus,
+        confidence: Option<f64>,
+    ) -> Result<MemoryItem, MemoryServiceError> {
+        let mut item = MemoryItem::new(
+            self.agent_did,
+            self.kind,
+            self.content,
+            provenance,
+            self.source_ref,
+            self.now,
+        )?;
+        item.scope_kind = self.scope_kind;
+        item.scope_id = self.scope_id.map(|value| value.trim().to_owned());
+        item.sensitivity = self.sensitivity;
+        item.status = status;
+        if let Some(confidence) = confidence {
+            item.confidence = confidence;
+        }
+        item.sanitize_secrets();
+        item.validate()?;
+        Ok(item)
+    }
+}
+
+/// 统一检索策略：查询路径共享查询上限、混合排序与 embedding 行为，profile 共享筛选规则。
+pub struct MemoryRetrievalService<'a> {
+    store: &'a dyn MemoryStore,
+    embedder: Option<&'a dyn MemoryEmbedder>,
+}
+
+impl<'a> MemoryRetrievalService<'a> {
+    pub fn new(store: &'a dyn MemoryStore) -> Self {
+        Self {
+            store,
+            embedder: None,
+        }
+    }
+
+    pub fn with_embedder(
+        store: &'a dyn MemoryStore,
+        embedder: Option<&'a dyn MemoryEmbedder>,
+    ) -> Self {
+        Self { store, embedder }
+    }
+
+    pub async fn search(
+        &self,
+        agent_did: &AgentDid,
+        query: MemoryQuery,
+    ) -> Result<Vec<MemoryMatch>, MemoryServiceError> {
+        MemoryService::new(self.store)
+            .search_with_embedder(agent_did, query, self.embedder)
+            .await
+    }
+
+    pub async fn profile(
+        &self,
+        agent_did: &AgentDid,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<MemoryItem>, MemoryServiceError> {
+        MemoryService::new(self.store)
+            .profile(agent_did, as_of)
+            .await
+    }
+}
+
+/// 画像注入的确定性筛选与排序；context、服务和其他注入路径共用此规则。
+pub fn select_profile_items(items: &[MemoryItem], as_of: DateTime<Utc>) -> Vec<MemoryItem> {
+    let mut eligible = items
+        .iter()
+        .filter(|item| {
+            item.status == MemoryStatus::Active
+                && item.scope_kind == MemoryScopeKind::Global
+                && item.is_valid_at(as_of)
+                && matches!(
+                    item.kind,
+                    MemoryKind::Profile
+                        | MemoryKind::Preference
+                        | MemoryKind::Constraint
+                        | MemoryKind::Relationship
+                        | MemoryKind::Fact
+                )
+        })
+        .collect::<Vec<_>>();
+    eligible.sort_by(|left, right| {
+        right
+            .pinned
+            .cmp(&left.pinned)
+            .then_with(|| right.updated_at.cmp(&left.updated_at))
+            .then_with(|| {
+                let left: Uuid = left.memory_id.into();
+                let right: Uuid = right.memory_id.into();
+                left.cmp(&right)
+            })
+    });
+    eligible.truncate(MEMORY_PROFILE_MAX_ITEMS);
+    eligible.into_iter().cloned().collect()
+}
+
 pub struct MemoryService<'a> {
     store: &'a dyn MemoryStore,
 }
@@ -79,96 +236,11 @@ impl<'a> MemoryService<'a> {
         Self { store }
     }
 
-    pub async fn capture(
-        &self,
-        agent_did: AgentDid,
-        kind: MemoryKind,
-        content: String,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        let item = MemoryItem::new(agent_did, kind, content, provenance, source_ref, now)?;
+    pub async fn capture(&self, draft: MemoryDraft) -> Result<MemoryItem, MemoryServiceError> {
+        let provenance = draft.provenance.clone();
+        let item = draft.into_item(provenance, MemoryStatus::Active, None)?;
         self.store.upsert(item.clone()).await?;
         Ok(item)
-    }
-
-    /// 写入指定作用域的记忆；作用域与 scope_id 的一致性由 MemoryItem 校验。
-    #[allow(clippy::too_many_arguments)]
-    pub async fn capture_scoped(
-        &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        self.capture_scoped_with_sensitivity(
-            agent_did,
-            scope_kind,
-            scope_id,
-            kind,
-            content,
-            MemorySensitivity::Normal,
-            provenance,
-            source_ref,
-            now,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn capture_scoped_with_sensitivity(
-        &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        sensitivity: MemorySensitivity,
-        provenance: MemoryProvenance,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        let mut item = MemoryItem::new(agent_did, kind, content, provenance, source_ref, now)?;
-        item.scope_kind = scope_kind;
-        item.scope_id = scope_id.map(|value| value.trim().to_owned());
-        item.sensitivity = sensitivity;
-        item.sanitize_secrets();
-        item.validate()?;
-        self.store.upsert(item.clone()).await?;
-        Ok(item)
-    }
-
-    /// Store a low-risk inferred memory as active. The caller must apply the
-    /// automatic-memory policy before using this path.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn capture_inferred_scoped_with_sensitivity(
-        &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        sensitivity: MemorySensitivity,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        self.capture_scoped_with_sensitivity(
-            agent_did,
-            scope_kind,
-            scope_id,
-            kind,
-            content,
-            sensitivity,
-            MemoryProvenance::AgentInferred,
-            source_ref,
-            now,
-        )
-        .await
     }
 
     /// Automatic memory is limited to durable, low-risk preference-like facts.
@@ -180,151 +252,47 @@ impl<'a> MemoryService<'a> {
             )
     }
 
-    /// 模型提出的记忆按自动记忆策略决定是否立即生效。
-    pub async fn propose(
+    /// 模型提出的记忆按自动记忆策略决定是否立即生效；不确定或敏感的条目保留待确认。
+    pub async fn capture_inferred(
         &self,
-        agent_did: AgentDid,
-        kind: MemoryKind,
-        content: String,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
+        draft: MemoryDraft,
     ) -> Result<MemoryItem, MemoryServiceError> {
-        self.propose_scoped(
-            agent_did,
-            MemoryScopeKind::Global,
-            None,
-            kind,
-            content,
-            source_ref,
-            now,
-        )
-        .await
+        if !Self::should_auto_activate(draft.kind, draft.sensitivity) {
+            return self.propose(draft).await;
+        }
+        let item = draft.into_item(MemoryProvenance::AgentInferred, MemoryStatus::Active, None)?;
+        self.store.upsert(item.clone()).await?;
+        Ok(item)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn propose_scoped(
-        &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        self.propose_scoped_with_sensitivity(
-            agent_did,
-            scope_kind,
-            scope_id,
-            kind,
-            content,
-            MemorySensitivity::Normal,
-            source_ref,
-            now,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn propose_scoped_with_sensitivity(
-        &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        sensitivity: MemorySensitivity,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        let mut item = MemoryItem::new(
-            agent_did,
-            kind,
-            content,
+    /// 模型提出的记忆先进入 candidate，必须由用户确认后才会生效。
+    pub async fn propose(&self, draft: MemoryDraft) -> Result<MemoryItem, MemoryServiceError> {
+        let item = draft.into_item(
             MemoryProvenance::AgentInferred,
-            source_ref,
-            now,
+            MemoryStatus::Candidate,
+            Some(PROPOSED_MEMORY_CONFIDENCE),
         )?;
-        item.scope_kind = scope_kind;
-        item.scope_id = scope_id.map(|value| value.trim().to_owned());
-        item.sensitivity = sensitivity;
-        item.status = MemoryStatus::Candidate;
-        item.confidence = PROPOSED_MEMORY_CONFIDENCE;
-        item.sanitize_secrets();
-        item.validate()?;
         self.store.upsert(item.clone()).await?;
         Ok(item)
     }
 
     /// 用户明确要求记住的内容可直接生效；模型调用路径由工具描述与策略约束。
-    pub async fn write(
-        &self,
-        agent_did: AgentDid,
-        kind: MemoryKind,
-        content: String,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        self.write_scoped(
-            agent_did,
-            MemoryScopeKind::Global,
-            None,
-            kind,
-            content,
-            source_ref,
-            now,
-        )
-        .await
+    pub async fn write(&self, draft: MemoryDraft) -> Result<MemoryItem, MemoryServiceError> {
+        let item = draft.into_item(MemoryProvenance::AgentConfirmed, MemoryStatus::Active, None)?;
+        self.store.upsert(item.clone()).await?;
+        Ok(item)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn write_scoped(
+    pub async fn profile(
         &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        self.write_scoped_with_sensitivity(
-            agent_did,
-            scope_kind,
-            scope_id,
-            kind,
-            content,
-            MemorySensitivity::Normal,
-            source_ref,
-            now,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn write_scoped_with_sensitivity(
-        &self,
-        agent_did: AgentDid,
-        scope_kind: MemoryScopeKind,
-        scope_id: Option<String>,
-        kind: MemoryKind,
-        content: String,
-        sensitivity: MemorySensitivity,
-        source_ref: Option<String>,
-        now: DateTime<Utc>,
-    ) -> Result<MemoryItem, MemoryServiceError> {
-        self.capture_scoped_with_sensitivity(
-            agent_did,
-            scope_kind,
-            scope_id,
-            kind,
-            content,
-            sensitivity,
-            MemoryProvenance::AgentConfirmed,
-            source_ref,
-            now,
-        )
-        .await
+        agent_did: &AgentDid,
+        as_of: DateTime<Utc>,
+    ) -> Result<Vec<MemoryItem>, MemoryServiceError> {
+        let items = self
+            .store
+            .list(agent_did, MemoryStatus::Active, MEMORY_PROFILE_MAX_ITEMS)
+            .await?;
+        Ok(select_profile_items(&items, as_of))
     }
 
     pub async fn confirm(
@@ -452,7 +420,7 @@ impl<'a> MemoryService<'a> {
     }
 
     /// 可选 embedding 的混合检索；embedder 缺失或失败时与纯关键词检索保持一致。
-    pub async fn search_with_embedder(
+    async fn search_with_embedder(
         &self,
         agent_did: &AgentDid,
         query: MemoryQuery,

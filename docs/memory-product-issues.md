@@ -158,7 +158,7 @@ Raise automatic memory quality by combining independent user evidence instead of
 The current slice is complete when the following implementation and verification items
 remain true.
 
-- `agent-core` exposes durable maintenance request and job ports, and schema v14 stores
+- `agent-core` exposes durable maintenance request and job ports, and schema v15 stores
   one idempotent job per Agent/checkpoint with bounded summaries, retry state, and backoff.
 - `agent-app` applies one automatic-memory policy to model proposals and compaction
   extraction. Low-risk entries activate after redaction and validation. Facts, sensitive

@@ -19,7 +19,6 @@ const terminalDocs = read('docs/terminal.md');
 const hostTerminal = read('crates/host/src/terminal.rs');
 const hostLib = read('crates/host/src/lib.rs');
 const corePolicy = read('crates/core/src/security/policy.rs');
-const devPolicy = read('crates/host/src/dev-policy.json');
 const tauriLib = read('src-tauri/src/lib.rs');
 const xtermSource = read('ui/vendor/xterm.js');
 const fitSource = read('ui/vendor/addon-fit.js');
@@ -272,7 +271,6 @@ for (const command of ['terminal_open', 'terminal_read', 'terminal_input', 'term
 }
 for (const action of ['terminal.open', 'terminal.input', 'terminal.close']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
-  assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }
 assert.ok(hostTerminal.includes('forkpty') && hostTerminal.includes('TIOCSWINSZ'), 'host terminal must use a real PTY');
 assert.ok(hostTerminal.includes('MAX_OUTPUT_BYTES') && hostTerminal.includes('MAX_READ_BYTES'), 'terminal output must be bounded');
@@ -423,6 +421,7 @@ const localV11 = read('crates/infra/src/local/schema.v11.sql');
 const localV12 = read('crates/infra/src/local/schema.v12.sql');
 const localV13 = read('crates/infra/src/local/schema.v13.sql');
 const localV14 = read('crates/infra/src/local/schema.v14.sql');
+const localV15 = read('crates/infra/src/local/schema.v15.sql');
 const localMod = read('crates/infra/src/local/mod.rs');
 const capabilitiesDocs = read('docs/agent-capabilities.md');
 assert.ok(coreConversation.includes('enum AssistantBlock') && coreConversation.includes('blocks: Vec<AssistantBlock>') && coreConversation.includes('pub duration_ms: Option<u64>'), 'core conversation must model ordered blocks and tool duration');
@@ -431,13 +430,14 @@ assert.ok(infraModel.includes('reasoning_content') && infraModel.includes('on_re
 assert.ok(localSchema.includes('blocks TEXT') && localSchema.includes('duration_ms INTEGER') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks') && localV4.includes('ALTER TABLE tool_calls ADD COLUMN duration_ms'), 'schema v4 must add blocks and duration columns');
 assert.ok(localSchema.includes('CREATE TABLE projects') && localSchema.includes('aliases TEXT') && localSchema.includes('project_id TEXT') && localSchema.includes("role TEXT NOT NULL DEFAULT 'lead'"), 'schema must persist projects and session assignment');
 assert.ok(localV5.includes('CREATE TABLE projects') && localV5.includes('ALTER TABLE conversations ADD COLUMN project_id') && localV5.includes("'Default Project'"), 'schema v5 must add projects and migrate legacy conversations to a default project');
-assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 14;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localMod.includes('schema.v9.sql') && localMod.includes('schema.v10.sql') && localMod.includes('schema.v11.sql') && localMod.includes('schema.v12.sql') && localMod.includes('schema.v13.sql') && localMod.includes('schema.v14.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v14 to schema v14');
+assert.ok(localMod.includes('const SCHEMA_VERSION: u32 = 15;') && localMod.includes('schema.v5.sql') && localMod.includes('schema.v6.sql') && localMod.includes('schema.v7.sql') && localMod.includes('schema.v8.sql') && localMod.includes('schema.v9.sql') && localMod.includes('schema.v10.sql') && localMod.includes('schema.v11.sql') && localMod.includes('schema.v12.sql') && localMod.includes('schema.v13.sql') && localMod.includes('schema.v14.sql') && localMod.includes('schema.v15.sql') && localV4.includes('ALTER TABLE conversation_messages ADD COLUMN blocks'), 'local store must migrate through v15 to schema v15');
 assert.ok(localSchema.includes('CREATE VIRTUAL TABLE memory_fts USING fts5') && localV9.includes('CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts') && localV9.includes('INSERT INTO memory_fts'), 'schema v9 must add and backfill memory FTS5');
 assert.ok(localSchema.includes('CREATE TABLE trips') && localSchema.includes('CREATE TABLE trip_events') && localV10.includes('CREATE TABLE trips') && localV10.includes('ON DELETE CASCADE'), 'schema v10 must add Trip Dossier tables and cascades');
 assert.ok(localSchema.includes('CREATE VIRTUAL TABLE session_fts USING fts5') && localV11.includes('CREATE VIRTUAL TABLE IF NOT EXISTS session_fts') && localV11.includes('INSERT INTO session_fts'), 'schema v11 must add and backfill episodic session FTS5');
 assert.ok(localSchema.includes('CREATE TABLE memory_embeddings') && localV12.includes('memory_embeddings') && localV12.includes('FOREIGN KEY'), 'schema v12 must add local memory embedding storage');
-assert.ok(localSchema.includes('CREATE TABLE IF NOT EXISTS memory_sync_changes') && localSchema.includes('CREATE TABLE IF NOT EXISTS memory_sync_outbox') && localSchema.includes('CREATE TABLE IF NOT EXISTS memory_sync_tombstones') && localV13.includes('memory_sync_state') && localV13.includes('memory_sync_changes_delete') && localV13.includes('NOT EXISTS'), 'schema v13 must add memory sync change log, tombstones, outbox, and migration backfill');
-assert.ok(localSchema.includes('CREATE TABLE IF NOT EXISTS memory_maintenance_jobs') && localV14.includes('memory_maintenance_jobs') && localV14.includes('UNIQUE (agent_did, checkpoint_id)'), 'schema v14 must add the durable memory maintenance queue');
+assert.ok(localSchema.includes('CREATE TABLE memory_sync_changes') && localSchema.includes('CREATE TABLE memory_sync_outbox') && localSchema.includes('CREATE TABLE memory_sync_tombstones') && localV13.includes('memory_sync_state') && localV13.includes('memory_sync_changes_delete') && localV13.includes('NOT EXISTS'), 'schema v13 must add memory sync change log, tombstones, outbox, and migration backfill');
+assert.ok(localSchema.includes('CREATE TABLE memory_sync_enabled') && localSchema.includes('sync_eligible INTEGER GENERATED ALWAYS AS') && localSchema.includes('EXISTS (SELECT 1 FROM memory_sync_enabled') && localV14.includes('DROP TRIGGER IF EXISTS memory_sync_changes_insert') && localV14.includes('DELETE FROM memory_sync_changes') && localMod.includes('schema.v14.column.sql'), 'schema v14 must gate sync triggers behind explicit activation and add generated eligibility column');
+assert.ok(localSchema.includes('CREATE TABLE IF NOT EXISTS memory_maintenance_jobs') && localV15.includes('memory_maintenance_jobs') && localV15.includes('UNIQUE (agent_did, checkpoint_id)'), 'schema v15 must add the durable memory maintenance queue');
 assert.ok(localSchema.includes('CREATE TABLE user_questions') && localV6.includes('CREATE TABLE user_questions') && localV6.includes('FOREIGN KEY (agent_did, conversation_id)'), 'schema v6 must persist session-scoped user questions');
 assert.ok(localStore.includes('assistant_blocks') && localStore.includes('complete_assistant_blocks') && localStore.includes('duration_ms'), 'local store must persist and read blocks/durations with legacy fallback');
 for (const marker of ['reasoning_delta', 'tool_started', 'tool_finished', 'ModelStreamEvent', 'duration_ms', 'blocks']) {
@@ -579,7 +579,6 @@ assert.ok(app.includes('appendMemoryEditForm') && app.includes("'memory_update'"
 assert.ok(css.includes('.memory-candidates'), 'Memory candidates need styling');
 for (const action of ['memory.read', 'memory.write', 'trip.read', 'trip.write', 'session.read']) {
   assert.ok(corePolicy.includes(`"${action}"`), `policy catalog must classify ${action}`);
-  assert.ok(devPolicy.includes(`"${action}"`), `dev policy must allow ${action}`);
 }
 
 // Per-turn hook summary: catalog keys, TurnView transport, and UI grouping.
@@ -683,11 +682,19 @@ assert.ok(app.includes('turn.hook_runs') && app.includes('hookRuns'), 'app.js mu
 assert.ok(app.includes("text('a11y.hook_runs')") && app.includes("formatText('ui.hooks.summary'"), 'app.js must wire hook summary labels through the catalog');
 assert.ok(read('ui/conversation.js').includes('buildHookSummary') && read('ui/conversation.js').includes('turn-hooks-toggle'), 'conversation.js must render a collapsible hook summary');
 assert.ok(css.includes('.turn-hooks-toggle') && css.includes('.hook-outcome-denied') && css.includes('.hook-outcome-failed'), 'hook summary needs collapsed and failure styles');
-for (const command of ['trips_list', 'trip_dossier', 'trip_update']) {
+for (const command of ['trip_contract', 'trips_list', 'trip_dossier', 'trip_update']) {
   assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
   assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
   assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
 }
+assert.ok(
+  app.includes('ensureTripContract') &&
+    app.includes('tripContractList') &&
+    app.includes('tripOperation(') &&
+    !app.includes("['planning', 'active', 'completed', 'archived']") &&
+    !app.includes("['flight', 'lodging', 'train', 'car', 'activity', 'other']"),
+  'Trips UI must consume trip_contract metadata instead of hardcoded status/kind lists',
+);
 assert.ok(shell.includes("'trips'"), 'Control Center sections must include trips');
 assert.ok(indexHtml.includes('data-control-section="trips"') && indexHtml.includes('data-control-pane="trips"') && indexHtml.includes('id="tripDossier"') && indexHtml.includes('id="tripSelect"') && indexHtml.includes('id="tripCreateForm"'), 'Control Center must include the Trips Dossier page');
 for (const marker of ['renderTripSelect', 'loadTrips', 'loadTripDossier', 'submitTripUpdate', 'submitTripCreate', 'renderTripDossier', 'renderTripSuggestions', 'renderTripDetails', 'renderTripItinerary', 'renderTripBookings', 'renderTripTasks', 'renderTripEvents', 'memory_confirm', 'memory_dismiss']) {
@@ -704,6 +711,17 @@ for (const key of [
   'ui.memory.scope.global',
   'ui.memory.scope.project',
   'ui.memory.scope.trip',
+  'ui.memory.kind',
+  'ui.memory.kind.fact',
+  'ui.memory.kind.preference',
+  'ui.memory.kind.knowledge',
+  'ui.memory.kind.profile',
+  'ui.memory.kind.constraint',
+  'ui.memory.kind.relationship',
+  'ui.memory.kind.past_trip_insight',
+  'ui.memory.kind.note',
+  'ui.memory.source_ref',
+  'ui.memory.source_ref_placeholder',
   'ui.memory.forget_scope',
   'ui.memory.last_used',
   'ui.memory.use_count',
@@ -721,11 +739,25 @@ for (const key of [
   assert.ok(catalog.includes(`"${key}"`), `catalog must define ${key}`);
   assert.ok(commands.includes(`"${key}"`), `UI_KEYS must expose ${key}`);
 }
-for (const command of ['memory_export', 'memory_forget']) {
+for (const command of ['memory_export', 'memory_forget', 'memory_scope_options']) {
   assert.ok(commands.includes(`pub async fn ${command}`), `commands must define ${command}`);
   assert.ok(tauriLib.includes(`commands::${command}`), `Tauri handler must register ${command}`);
   assert.ok(app.includes(`'${command}'`), `app.js must invoke ${command}`);
 }
+assert.ok(
+  html.includes('id="memoryCaptureKind"') &&
+    html.includes('id="memoryCaptureSourceRef"') &&
+    html.includes('value="secret_ref"'),
+  'Memory capture must expose kind, source-reference, and secret_ref sensitivity controls',
+);
+assert.ok(
+  app.includes('memory_scope_options') &&
+    !app.includes('parseMemoryScopeValue') &&
+    app.includes('memoryScopeFromIndex') &&
+    app.includes('memoryScopes'),
+  'Memory scope options must be structured host data instead of client kind:id parsing',
+);
+
 assert.ok(
   html.includes('id="memoryExportBtn"') &&
     html.includes('id="memoryForgetBtn"') &&

@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_app::agent::{AgentLoopError, Cancellation, TurnOutcome};
+use agent_app::memory::MemoryDraft;
 use agent_app::security::ApprovalService;
 use agent_app::skill::SkillRoot;
-use agent_app::trip::TripService;
+use agent_app::trip::{TripOperation, TripOperationResult, TripService, TripServiceError};
 use agent_core::conversation::{
     Admission, ConversationScope, ConversationStore, ExecutionState, ExecutionStop, ToolOutcome,
     TurnInput,
@@ -18,7 +19,7 @@ use agent_core::credentials::{
 use agent_core::identity::{AgentDid, ConversationId, DeviceId, UserId};
 use agent_core::memory::{
     MemoryKind, MemoryMaintenanceRequest, MemoryMaintenanceStore, MemoryProvenance, MemoryQuery,
-    MemorySensitivity, MemoryStatus, MemoryStore,
+    MemoryScopeKind, MemorySensitivity, MemoryStatus, MemoryStore,
 };
 use agent_core::model::ModelToolDefinition;
 use agent_core::model::{
@@ -590,10 +591,14 @@ async fn memory_search_is_agent_scoped_and_survives_restart() {
         );
         let item = host
             .capture_memory(
-                MemoryKind::Fact,
-                "Tea is preferred.".to_owned(),
-                MemoryProvenance::UserAuthored,
-                Some("turn:1".to_owned()),
+                agent_app::memory::MemoryDraft::new(
+                    agent.clone(),
+                    MemoryKind::Fact,
+                    "Tea is preferred.".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    clock.now().unwrap(),
+                )
+                .with_source_ref(Some("turn:1".to_owned())),
             )
             .await
             .unwrap();
@@ -663,7 +668,7 @@ async fn model_memory_propose_auto_activates_low_risk_memory_and_profile_injects
         Ok(text_response("Noted for later.")),
     ]);
     let mut config = host_config(&directory, &agent, Vec::new(), &clock);
-    config.loop_config.memory_context_enabled = true;
+    config.loop_config.memory_profile_enabled = true;
     let host = open_host(config, Arc::clone(&provider), &clock);
     let outcome = run_turn(
         &host,
@@ -692,7 +697,7 @@ async fn model_memory_propose_auto_activates_low_risk_memory_and_profile_injects
     let host = open_host(
         {
             let mut config = host_config(&directory, &agent, Vec::new(), &clock);
-            config.loop_config.memory_context_enabled = true;
+            config.loop_config.memory_profile_enabled = true;
             config
         },
         Arc::clone(&provider),
@@ -785,10 +790,14 @@ async fn memory_edit_preserves_identity_and_updates_future_search() {
     );
     let item = host
         .capture_memory(
-            MemoryKind::Preference,
-            "Prefers aisle seats".to_owned(),
-            MemoryProvenance::UserAuthored,
-            Some("desktop".to_owned()),
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers aisle seats".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(Some("desktop".to_owned())),
         )
         .await
         .unwrap();
@@ -6314,7 +6323,7 @@ async fn active_trip_context_is_user_background_and_reflects_in_trip_changes() {
     ]);
     let mut config = host_config(&directory, &agent, Vec::new(), &clock);
     config.loop_config.max_model_rounds = 10;
-    config.loop_config.memory_context_enabled = true;
+    config.loop_config.memory_profile_enabled = true;
     config.loop_config.trip_context_enabled = true;
     let host = open_host(config, Arc::clone(&provider), &clock);
     run_turn(&host, TurnInput::UserMessage("Finish my tasks.".to_owned()))
@@ -6362,7 +6371,7 @@ async fn active_trip_context_is_absent_when_no_trip_is_selected() {
     let agent = did("did:web:agent.example");
     let provider = ScriptedProvider::scripted(vec![Ok(text_response("Hello."))]);
     let mut config = host_config(&directory, &agent, Vec::new(), &clock);
-    config.loop_config.memory_context_enabled = true;
+    config.loop_config.memory_profile_enabled = true;
     config.loop_config.trip_context_enabled = true;
     let host = open_host(config, Arc::clone(&provider), &clock);
     run_turn(&host, TurnInput::UserMessage("Hello".to_owned()))
@@ -6410,14 +6419,18 @@ async fn memory_tools_target_trip_scope_while_global_profile_excludes_trip_memor
     ]);
     let mut config = host_config(&directory, &agent, Vec::new(), &clock);
     config.loop_config.max_model_rounds = 10;
-    config.loop_config.memory_context_enabled = true;
+    config.loop_config.memory_profile_enabled = true;
     config.loop_config.trip_context_enabled = true;
     let host = open_host(config, Arc::clone(&provider), &clock);
     host.capture_memory(
-        MemoryKind::Preference,
-        "Prefers tea globally".to_owned(),
-        MemoryProvenance::UserAuthored,
-        Some("turn:global".to_owned()),
+        agent_app::memory::MemoryDraft::new(
+            agent.clone(),
+            MemoryKind::Preference,
+            "Prefers tea globally".to_owned(),
+            MemoryProvenance::UserAuthored,
+            clock.now().unwrap(),
+        )
+        .with_source_ref(Some("turn:global".to_owned())),
     )
     .await
     .unwrap();
@@ -7698,32 +7711,42 @@ async fn host_trip_ui_api_lists_dossier_and_reuses_typed_update_validation() {
     assert_eq!(dossier.tasks.len(), 1);
     assert_eq!(dossier.bookings.len(), 1);
     let updated = host
-        .apply_trip_update(json!({
-            "operation": "save_task",
-            "trip_id": trip.trip_id.to_string(),
-            "record_id": task.task_id.to_string(),
-            "status": "done"
-        }))
+        .apply_trip_operation(TripOperation::SaveTask {
+            trip_id: trip.trip_id,
+            task_id: Some(task.task_id),
+            title: None,
+            due_at: None,
+            notes: None,
+            status: Some(agent_core::trip::TripTaskStatus::Done),
+        })
         .await
-        .unwrap();
+        .unwrap()
+        .into_value();
     assert_eq!(updated["task"]["status"], "done");
     assert!(matches!(
-        host.apply_trip_update(json!({
-            "operation": "create_trip",
-            "title": "Bad",
-            "timezone": "Mars/Olympus Mons"
-        }))
+        host.apply_trip_operation(TripOperation::CreateTrip {
+            title: "Bad".to_owned(),
+            destination: None,
+            starts_at: None,
+            ends_at: None,
+            timezone: Some("Mars/Olympus Mons".to_owned()),
+        })
         .await,
-        Err(HostError::TripTool("invalid_arguments"))
+        Err(HostError::Trip(TripServiceError::Validation(_)))
     ));
     assert!(matches!(
-        host.apply_trip_update(json!({
-            "operation": "save_task",
-            "trip_id": Uuid::from_u128(404).to_string(),
-            "title": "Missing"
-        }))
+        host.apply_trip_operation(TripOperation::SaveTask {
+            trip_id: agent_core::trip::TripId::from(Uuid::from_u128(404)),
+            task_id: None,
+            title: Some("Missing".to_owned()),
+            due_at: None,
+            notes: None,
+            status: None,
+        })
         .await,
-        Err(HostError::TripTool("trip_not_found"))
+        Err(HostError::Trip(TripServiceError::Store(
+            agent_core::trip::TripStoreError::NotFound
+        )))
     ));
 }
 
@@ -7868,12 +7891,16 @@ async fn memory_sensitivity_redaction_export_and_forget_are_agent_scoped() {
         &clock,
     );
     let sensitive = host
-        .capture_memory_with_sensitivity(
-            MemoryKind::Note,
-            "api_key=sk-123456 password=hunter2 remember tea".to_owned(),
-            MemorySensitivity::Sensitive,
-            MemoryProvenance::UserAuthored,
-            Some("desktop".to_owned()),
+        .capture_memory(
+            agent_app::memory::MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "api_key=sk-123456 password=hunter2 remember tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                clock.now().unwrap(),
+            )
+            .with_sensitivity(MemorySensitivity::Sensitive)
+            .with_source_ref(Some("desktop".to_owned())),
         )
         .await
         .unwrap();
@@ -7928,12 +7955,14 @@ async fn memory_get_tool_returns_active_entry_and_records_usage_feedback() {
         let memory = agent_app::memory::MemoryService::new(&store);
         memory
             .capture(
-                agent.clone(),
-                MemoryKind::Preference,
-                "Tea is preferred".to_owned(),
-                MemoryProvenance::UserAuthored,
-                Some("turn:1".to_owned()),
-                test_now(),
+                MemoryDraft::new(
+                    agent.clone(),
+                    MemoryKind::Preference,
+                    "Tea is preferred".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    test_now(),
+                )
+                .with_source_ref(Some("turn:1".to_owned())),
             )
             .await
             .unwrap()
@@ -8730,4 +8759,116 @@ async fn retry_after_merge_pins_new_project_and_writes_there() {
         "from retry"
     );
     assert!(!project_a.join("retry.txt").exists());
+}
+
+#[tokio::test]
+async fn memory_scope_options_and_structured_capture_cover_projects_and_trips() {
+    let directory = TempDirectory::new("memory-scope-options");
+    let clock = Clock::new();
+    let agent = did("did:web:agent.example");
+    let host = open_host(
+        host_config(&directory, &agent, Vec::new(), &clock),
+        ScriptedProvider::scripted(Vec::new()),
+        &clock,
+    );
+    let created_trip = host
+        .apply_trip_operation(TripOperation::CreateTrip {
+            title: "Osaka".to_owned(),
+            destination: None,
+            starts_at: None,
+            ends_at: None,
+            timezone: None,
+        })
+        .await
+        .unwrap();
+    let TripOperationResult::Trip(created_trip) = created_trip else {
+        panic!("expected trip result");
+    };
+    let trip_id = created_trip.trip_id.to_string();
+    let options = host.memory_scope_options().await.unwrap();
+    assert_eq!(options[0].scope_kind, None);
+    assert_eq!(options[1].scope_kind, Some(MemoryScopeKind::Global));
+    let project = options
+        .iter()
+        .find(|option| option.scope_kind == Some(MemoryScopeKind::Project))
+        .expect("default project scope");
+    let trip = options
+        .iter()
+        .find(|option| option.scope_kind == Some(MemoryScopeKind::Trip))
+        .expect("trip scope");
+    assert_eq!(trip.scope_id.as_deref(), Some(trip_id.as_str()));
+    assert_eq!(trip.name.as_deref(), Some("Osaka"));
+    assert!(options
+        .iter()
+        .all(|option| option.scope_kind != Some(MemoryScopeKind::Session)));
+
+    let project_item = host
+        .capture_memory(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Preference,
+                "Prefers quiet hotels".to_owned(),
+                MemoryProvenance::UserAuthored,
+                clock.now().unwrap(),
+            )
+            .with_scope(MemoryScopeKind::Project, project.scope_id.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(project_item.scope_kind, MemoryScopeKind::Project);
+    assert_eq!(project_item.kind, MemoryKind::Preference);
+    let project_matches = host
+        .search_memory(
+            MemoryQuery::new("quiet".to_owned(), 5)
+                .unwrap()
+                .with_scope(MemoryScopeKind::Project, project.scope_id.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(project_matches
+        .iter()
+        .any(|hit| hit.item.memory_id == project_item.memory_id));
+
+    let secret = host
+        .capture_memory(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Door code stored behind vault reference".to_owned(),
+                MemoryProvenance::UserAuthored,
+                clock.now().unwrap(),
+            )
+            .with_scope(MemoryScopeKind::Trip, Some(trip_id))
+            .with_sensitivity(MemorySensitivity::SecretRef)
+            .with_source_ref(Some("vault:entry-1".to_owned())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(secret.sensitivity, MemorySensitivity::SecretRef);
+    assert_eq!(secret.source_ref.as_deref(), Some("vault:entry-1"));
+    let missing_source = host
+        .capture_memory(
+            MemoryDraft::new(
+                agent.clone(),
+                MemoryKind::Note,
+                "Invalid secret without reference".to_owned(),
+                MemoryProvenance::UserAuthored,
+                clock.now().unwrap(),
+            )
+            .with_sensitivity(MemorySensitivity::SecretRef),
+        )
+        .await;
+    assert!(missing_source.is_err());
+    let other_agent = did("did:web:other.example");
+    assert!(matches!(
+        host.capture_memory(MemoryDraft::new(
+            other_agent,
+            MemoryKind::Fact,
+            "Wrong agent".to_owned(),
+            MemoryProvenance::UserAuthored,
+            clock.now().unwrap(),
+        ))
+        .await,
+        Err(agent_host::HostError::Denied)
+    ));
 }

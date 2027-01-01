@@ -30,10 +30,10 @@ optional `source_ref`, and UTC timestamps. Phase 1 adds:
   older entry `superseded` immediately, while an uncertain replacement does so when confirmed.
   Self-supersession is rejected.
 - **User control and sync readiness:** `pinned`, `origin_device_id`, and a monotonically
-  increasing `revision` are persisted. Schema v13 adds the outbox, change log, tombstone, and
-  conflict-resolution foundation described under [Multi-device sync](#multi-device-sync). Schema
-  v14 adds the durable memory maintenance queue with idempotent Agent/checkpoint keys, retry state,
-  and bounded summary snapshots.
+  increasing `revision` are persisted. Schema v14 adds the gated outbox, change log, tombstone,
+  and conflict-resolution foundation described under [Multi-device sync](#multi-device-sync);
+  schema v15 adds the durable memory maintenance queue with idempotent Agent/checkpoint keys,
+  retry state, and bounded summary snapshots.
 
 Old JSON rows without the new fields deserialize with defaults (`global`, `active`, confidence
 `1.0`, no expiry, unpinned, revision `0`), so databases created before schema v9 remain readable
@@ -44,13 +44,22 @@ without rewriting their payloads.
 Raw prompts, model responses, Skill content, and tool results are not stored verbatim as durable
 memory. The application exposes explicit saves plus bounded, policy-limited inference:
 
-1. **Explicit user save** (`memory_capture`) creates an active, user-authored entry.
+All three write paths share `MemoryDraft` (`agent_did`, kind, content, provenance, source
+reference, scope, sensitivity, timestamp) and a single `MemoryService::capture` / `propose` /
+`write` API instead of combinatorial scoped/sensitivity methods. Public tools, IPC, and UI use
+the addressable scopes `global`, `project`, and `trip` (`MemoryScopeKind::is_addressable`);
+`session` remains internal/local-only storage vocabulary and is rejected by public entry points.
+
+1. **Explicit user save** (`memory_capture`) creates an active, user-authored entry; Tauri/UI
+   accept structured kind, scope, sensitivity (`normal`/`sensitive`/`secret_ref`), and opaque
+   `source_ref` fields (required by core for `secret_ref`).
 2. **Model proposal** (`memory_propose`, action `memory.write`) automatically activates clear,
    low-risk preference, constraint, and past-trip-insight entries with provenance
    `agent_inferred`. Uncertain, sensitive, and higher-impact proposals remain `candidate` entries
-   for the optional `memory_confirm`/`memory_dismiss` review surface. Candidates are excluded from
-   search and model context until confirmed. Confirmation changes provenance to `agent_confirmed`
-   and applies supersession.
+   for the optional `memory_confirm`/`memory_dismiss` review surface. Candidates are excluded
+   from search and model context until confirmed (`memory_confirm`) or dismissed
+   (`memory_dismiss`, which archives the entry). Confirmation changes provenance to
+   `agent_confirmed` and applies supersession.
 3. **Explicit remember** (`memory_write`, action `memory.write`) creates an active entry and is
    reserved for cases where the user explicitly asks Soma to remember something or confirms a
    fact. The tool description states this boundary; the host still enforces the policy rule,
@@ -80,7 +89,10 @@ punctuation queries such as `%_` that a token index cannot answer. FTS and trigg
 memory UUID.
 
 `MemoryStore::list(agent_did, status, limit)` returns entries in the same stable order for the
-candidate review surface and runtime profile selection.
+candidate review surface and runtime profile selection. `MemoryRetrievalService` is the shared
+application retrieval entry point: query paths share query bounds/embedder behavior, and
+`select_profile_items` owns the deterministic profile filter/order used by the service and
+context assembly.
 
 ## Sensitivity, redaction, and data controls
 
@@ -95,12 +107,14 @@ cards surface sensitivity and redaction cues, while inspect views show both fiel
 
 IPC data controls are agent-scoped and user-initiated: `memory_export` returns active retained
 entries (optionally filtered by `global` or a scoped `scope_id`, at most 100), and `memory_forget`
-deletes matching entries or all entries for the active agent. The Memory pane provides an
-**Export** download and a two-click **Forget all/Forget scope** confirmation; a scope filter
-(All/Global/Project/Trip) applies to search, export, forget, and pending candidate display;
-candidate items show sensitivity labels and inspect shows sensitivity, redaction, last-used, and
-use-count metadata. Export and forget never cross `agent_did` boundaries and never bypass local storage
-ownership.
+deletes matching entries or all entries for the active agent. The Memory pane provides structured
+scope options from `memory_scope_options` (all/global plus the agent's projects and trips, without
+client-side `kind:id` parsing or a 50-trip truncation), an **Export** download, and a two-click
+**Forget all/Forget scope** confirmation; the selected scope applies to search, export, forget,
+capture, and pending candidate display. Capture exposes kind, scope, sensitivity, and secret
+reference fields. Candidate items show sensitivity labels and inspect shows sensitivity,
+redaction, last-used, and use-count metadata. Export and forget never cross `agent_did` boundaries
+and never bypass local storage ownership.
 
 ## Retrieval, usage feedback, and hybrid ranking
 
@@ -114,7 +128,8 @@ validity at `as_of`. `memory_search` exposes optional scope/kind filters while a
 candidate/archived/superseded/expired exclusions remain enforced.
 
 Hybrid retrieval is opt-in through `AgentLoopConfig.memory_embedder` (an `Arc<dyn MemoryEmbedder>`
-port defaulting to `None`). The local SQLite adapter stores per-entry vectors in the schema v12
+port defaulting to `None`) and is applied consistently by `MemoryRetrievalService` for tools, the
+query-recall hook, and host search. The local SQLite adapter stores per-entry vectors in the schema v12
 `memory_embeddings` table (cascade-deleted with the entry) and falls back to FTS5/literal search
 when no embedder is configured or embedding fails. When embeddings succeed, results rank by a
 weighted blend of lexical match, cosine similarity, confidence, recency, and pinning with stable
@@ -150,18 +165,23 @@ Memory is shared across devices under one `agent_did`; each device is a local SQ
 the relay only stores opaque ciphertext envelopes. The memory-side protocol lives in
 `agent_core::memory` ports and `agent_app::memory_sync::MemorySyncService`:
 
-- **Selective sync:** only `user_authored` and `agent_confirmed` entries in `global`, `project`,
-  or `trip` scope, status `active`/`archived`/`superseded`, and sensitivity `normal`/`sensitive`
-  are eligible. Candidates, session-scoped entries, `secret_ref` entries, imported/tool/inferred
-  provenance, and local `last_used_at`/`use_count` updates never enter the change log or outbox.
-  When an eligible entry leaves the sync set (for example sensitivity becomes `secret_ref`), a
-  tombstone change withdraws the remote copy while the local entry remains.
-- **Outbox and cursor:** SQLite schema v13 adds `memory_sync_changes`, a durable per-device
-  `memory_sync_outbox` keyed by `(agent_did, device_id)`, `memory_sync_state` cursors, and
-  `memory_sync_tombstones`. Triggers enqueue eligible local changes transactionally; the v13
-  migration backfills existing eligible entries idempotently. Pending outbox rows are only
-  marked acknowledged after transport push succeeds, so failed pushes retry on the next
-  bounded sync pass (`SYNC_BATCH_LIMIT` = 100).
+- **Selective sync:** only `user_authored` and `agent_confirmed` entries in `global` scope,
+  status `active`/`archived`/`superseded`, and sensitivity `normal`/`sensitive` are eligible.
+  Candidates, `project`/`trip`/`session`-scoped entries, `secret_ref` entries,
+  imported/tool/inferred provenance, and local `last_used_at`/`use_count` updates never enter
+  the change log or outbox. Project and trip containers do not have a sync model yet, so their
+  scoped memories stay local until containers sync. When an eligible entry leaves the sync set
+  (for example sensitivity becomes `secret_ref`), a tombstone change withdraws the remote copy
+  while the local entry remains.
+- **Gated outbox and activation:** SQLite schema v14 keeps the v13 `memory_sync_changes`,
+  `memory_sync_outbox`, `memory_sync_state`, and `memory_sync_tombstones` tables, adds
+  `memory_sync_enabled`, and derives `memory_items.sync_eligible` as a virtual generated column.
+  Triggers check that column and the per-agent enabled row, so ordinary writes do not accumulate
+  unreachable sync logs before the M4 runtime is wired. `MemorySyncStore::enable_sync` (called
+  by `MemorySyncService`) enables the agent once and backfills current eligible entries; the v14
+  migration drops the old ungated triggers and clears unreachable v13 logs/state. Pending outbox
+  rows are only marked acknowledged after transport push succeeds, so failed pushes retry on the
+  next bounded sync pass (`SYNC_BATCH_LIMIT` = 100).
 - **Conflict resolution:** each `MemorySyncDocument` carries `memory_id`, `agent_did`,
   `revision`, `origin_device_id`, `updated_at`, an optional `deleted_at`, and either the full
   item or no item for a tombstone. Replicas keep the deterministic total-order winner
@@ -173,9 +193,10 @@ the relay only stores opaque ciphertext envelopes. The memory-side protocol live
   ports. `MemorySyncEnvelope` carries only `agent_did`, `origin_device_id`, and ciphertext;
   `MemorySyncDocument.validate()` and service checks reject mismatched IDs, ineligible entries,
   and malformed payloads. `DeviceRevoked` fails closed for push/pull; a missing device key fails
-  before any item is stored or cursor advanced. Applied remote documents advance the local
-  change sequence and pull cursor in the same transaction so they never echo back into the
-  outbox.
+  before any item is stored or cursor advanced. Applying a remote document removes only the
+  local trigger rows created by that transaction (echo rows), never advancing the local
+  `last_change_seq` watermark; the pull cursor advances once only after the entire pulled batch
+  is processed, so partial failures retry from the previous cursor.
 - **Agent isolation:** change logs, outbox rows, cursors, tombstones, and conflict lookups are
   keyed by `agent_did`; cross-agent envelopes are skipped or rejected and cannot mutate another
   agent's replica.
@@ -201,10 +222,11 @@ conversation checkpoint and before history. It contains:
 The block is explicitly labelled background reference data that grants no permissions and
 cannot override the user's current message. It is never added to the system prompt, and
 candidate, archived, superseded, expired, note, knowledge, and past-trip-insight entries are
-excluded. `AgentLoopConfig.memory_context_enabled` defaults to `false` to keep headless tests
-and callers deterministic; the desktop host enables it.
+excluded. Profile injection is controlled independently by
+`AgentLoopConfig.memory_profile_enabled` (default `false`; desktop enables it). Query recall is
+controlled by `AgentLoopConfig.memory_recall_enabled` (default `false`; desktop enables it).
 
-The same flag also registers the built-in `memory-context` hook at `ContextAssemble`, which
+`memory_recall_enabled` registers the built-in `memory-context` hook at `ContextAssemble`, which
 searches active memory for the current user message (same 512-byte query bound as
 `memory_search`, up to `max_memory_results` hits) and appends them as a separate
 `<hook-context source="memory">` tagged user message placed after `<runtime-context>` and before
@@ -224,8 +246,9 @@ scoped by `agent_did`; cross-agent search, inspect, confirmation, and deletion r
 
 Memory and conversation storage share the [local database lifecycle](architecture.md#local-conversation-and-execution-storage).
 Schema migrations are additive: v9 retains `memory_items` and backfills `memory_fts`, v12 adds
-`memory_embeddings`, and v13 adds the memory sync tables/triggers and backfills existing eligible
-entries; v14 adds the maintenance queue. Each migration runs atomically with schema version
+`memory_embeddings`, v13 adds the memory sync tables/triggers and backfills existing eligible
+entries, v14 adds the generated eligibility column, enabled switch, and gated triggers, and v15
+adds the durable maintenance queue. Each migration runs atomically with schema version
 advancement. Maintenance jobs resume from the same database after a host restart.
 
 ## Episodic recall
@@ -243,7 +266,8 @@ unchanged; recalled history is untrusted data.
   remains open under the **Memory System** milestone.
 - **Phase 3:** production embedding configuration and richer freshness/conflict workflows.
 - **Phase 4:** memory-side sync outbox, tombstones, selective sync, and deterministic conflict
-  resolution are delivered in schema v13 (#282); production device pairing, E2EE key exchange,
-  relay transport, and background scheduling depend on M4 device pairing and encrypted sync
+  resolution are delivered in schema v14 (#282/#317); production device pairing, E2EE key
+  exchange, relay transport, and background scheduling depend on M4 device pairing and
+  encrypted sync
   foundation (#50). The shared memory model remains keyed by `agent_did` with no PC/mobile store
   split.

@@ -99,7 +99,7 @@ plan resolves them as follows; each owning issue updates `docs/hook-system.md` i
 | Project-level trust gate | Project-level `.soma/settings.json` may be committed by someone else. Command hooks from it do not run until the user confirms trust for that file's content hash; a hash change requires re-confirmation. `.soma/settings.local.json` and the user-level file are treated as user-authored. | HOOK-07 |
 | User settings path | User-level settings live in the existing Soma data directory (`app.path().app_data_dir()` in `src-tauri/src/desktop.rs`) as `settings.json`, matching how `mcp.json` is stored. The design document's `~/.soma/settings.json` wording is updated. | HOOK-07 |
 | Phase-2 user events | User hooks may attach to `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`. `ContextAssemble`, model-call, and compaction events stay built-in only until a user need appears. | HOOK-09 |
-| Built-in memory injection | Today memory only enters through the `memory_search` tool. Automatic injection is new behavior and therefore opt-in: `AgentLoopConfig` gains `memory_context_enabled` (default `false`) so the default remains identity. | HOOK-06 |
+| Built-in memory injection | Today memory only enters through the `memory_search` tool. Automatic injection is new behavior and therefore opt-in: `AgentLoopConfig` gains independent `memory_profile_enabled` / `memory_recall_enabled` flags (default `false`) so the default remains identity. | HOOK-06 |
 | Hook failure mapping | Fail-closed points (`UserPromptSubmit`, `PreModelCall`, `PreToolUse`) turn a hook error into a typed denial: `PreToolUse` produces a tool error result (`hook_denied`, `hook_timeout`, `hook_failed`, `hook_invalid_output`, `hook_unavailable`) and the turn continues; `UserPromptSubmit` and `PreModelCall` commit `ExecutionStop::Failed` and return `AgentLoopError::HookDenied`. `ContextAssemble` is fail-open: previous plan kept, `Failed` recorded. Observers record `Failed` and never affect the turn. | HOOK-03, HOOK-04, HOOK-09 |
 | Blocking `Stop` | Decision gate closed 2026-12-31: not planned; `Stop` stays an observer and no blocking behavior ships. Rationale is in [hook-system.md](hook-system.md#blocking-stop-decision). | HOOK-13 |
 
@@ -369,7 +369,7 @@ scoped memory for the current input and appends it as tagged untrusted context, 
     `insert_untrusted_context` with `source = "memory"`.
   - No hits, store error, or budget rejection all leave the plan unchanged and record the run
     (`Ok` with zero effect, or `Failed`).
-- Opt-in flag `AgentLoopConfig::memory_context_enabled` (default `false`); `AgentLoop::with_dispatch`
+- Opt-in flags `AgentLoopConfig::memory_profile_enabled` / `memory_recall_enabled` (default `false`); `AgentLoop::with_dispatch`
   registers the built-in only when enabled, so default construction stays identity.
 - Tests: enabled hook with a fake `MemoryStore` returns hits and the plan contains one tagged
   `ModelRole::User` message while the system prompt is unchanged; disabled hook changes nothing;

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use agent_app::{
-    Invocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS, OUTPUT_TOO_LARGE, PERMISSION_DENIED,
-    SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED,
+    local_payload, Invocation, LocalInvocation, ToolContext, ToolExecutor, INVALID_ARGUMENTS,
+    OUTPUT_TOO_LARGE, PERMISSION_DENIED, SCRIPT_OUTSIDE_SCRIPTS_DIR, TOOL_FAILED,
 };
 use agent_core::conversation::ToolOutcome;
 use agent_core::model::ModelToolDefinition;
@@ -92,6 +92,8 @@ pub(crate) fn list_scripts_definition() -> ModelToolDefinition {
     }
 }
 
+struct ListScriptsInvocation;
+
 pub(crate) struct ListScriptsExecutor {
     workspace: WorkspaceBinding,
 }
@@ -110,10 +112,10 @@ impl ToolExecutor for ListScriptsExecutor {
         _config: &agent_app::agent::AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
         parse_list_arguments(arguments)?;
-        Ok(Invocation::External {
-            name: LIST_SCRIPTS_TOOL.to_owned(),
-            arguments: arguments.clone(),
-        })
+        Ok(Invocation::Local(LocalInvocation::new(
+            LIST_SCRIPTS_TOOL,
+            ListScriptsInvocation,
+        )))
     }
 
     async fn execute(
@@ -122,14 +124,8 @@ impl ToolExecutor for ListScriptsExecutor {
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
-        let Invocation::External { name, arguments } = invocation else {
+        if local_payload::<ListScriptsInvocation>(invocation, LIST_SCRIPTS_TOOL).is_none() {
             return error(TOOL_FAILED);
-        };
-        if name != LIST_SCRIPTS_TOOL {
-            return error(TOOL_FAILED);
-        }
-        if parse_list_arguments(arguments).is_err() {
-            return error(INVALID_ARGUMENTS);
         }
         let workspace = match self.workspace.resolve(context.scope).await {
             Ok(workspace) => workspace,
@@ -159,6 +155,8 @@ impl ToolExecutor for ListScriptsExecutor {
     }
 }
 
+struct ScriptInvocation(ScriptArguments);
+
 pub(crate) struct ScriptExecutor {
     workspace: WorkspaceBinding,
     permission_mode: agent_core::security::PermissionModeHandle,
@@ -186,14 +184,14 @@ impl ToolExecutor for ScriptExecutor {
         arguments: &Value,
         _config: &agent_app::agent::AgentLoopConfig,
     ) -> Result<Invocation, &'static str> {
-        parse_arguments(arguments)?;
+        let parsed = parse_arguments(arguments)?;
         if self.permission_mode.get() == PermissionMode::ReadOnly {
             return Err(PERMISSION_DENIED);
         }
-        Ok(Invocation::External {
-            name: RUN_SCRIPT_TOOL.to_owned(),
-            arguments: arguments.clone(),
-        })
+        Ok(Invocation::Local(LocalInvocation::new(
+            RUN_SCRIPT_TOOL,
+            ScriptInvocation(parsed),
+        )))
     }
 
     async fn execute(
@@ -202,12 +200,11 @@ impl ToolExecutor for ScriptExecutor {
         invocation: &Invocation,
         _skill: Option<&SkillMetadata>,
     ) -> ToolOutcome {
-        let Invocation::External { name, arguments } = invocation else {
+        let Some(ScriptInvocation(parsed)) =
+            local_payload::<ScriptInvocation>(invocation, RUN_SCRIPT_TOOL)
+        else {
             return error(TOOL_FAILED);
         };
-        if name != RUN_SCRIPT_TOOL {
-            return error(TOOL_FAILED);
-        }
         let workspace = match self.workspace.resolve(context.scope).await {
             Ok(workspace) => workspace,
             Err(failure) => return error(workspace_tool_error(failure)),
@@ -225,10 +222,7 @@ impl ToolExecutor for ScriptExecutor {
         } else {
             requested_mode
         };
-        let parsed = match parse_arguments(arguments) {
-            Ok(parsed) => parsed,
-            Err(code) => return error(code),
-        };
+        let parsed = parsed.clone();
         let interpreter = match interpreter_for(&parsed.relative) {
             Some(interpreter) => interpreter,
             None => return error(INVALID_ARGUMENTS),
@@ -363,6 +357,7 @@ async fn read_bounded_output(
     Ok((status, stdout_bytes, stderr_bytes))
 }
 
+#[derive(Clone)]
 struct ScriptArguments {
     relative: String,
     args: Vec<String>,

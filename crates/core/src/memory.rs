@@ -100,7 +100,21 @@ pub enum MemoryScopeKind {
     Session,
 }
 
+/// 工具、IPC 与 UI 暴露的作用域；Session 保留为内部/local-only 域，不通过公共入口寻址。
+pub const ADDRESSABLE_MEMORY_SCOPES: [MemoryScopeKind; 3] = [
+    MemoryScopeKind::Global,
+    MemoryScopeKind::Project,
+    MemoryScopeKind::Trip,
+];
+
 impl MemoryScopeKind {
+    pub fn is_addressable(self) -> bool {
+        matches!(
+            self,
+            MemoryScopeKind::Global | MemoryScopeKind::Project | MemoryScopeKind::Trip
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Global => "global",
@@ -616,15 +630,13 @@ pub enum MemorySyncError {
     StorageUnavailable,
 }
 
-/// 选择性同步规则：只同步用户/确认的记忆，排除敏感引用和会话私有作用域。
+/// 选择性同步规则：项目/行程容器尚未同步前只同步全局范围，避免产生孤立作用域数据。
 pub fn memory_sync_eligible(item: &MemoryItem) -> bool {
     matches!(
         item.provenance,
         MemoryProvenance::UserAuthored | MemoryProvenance::AgentConfirmed
-    ) && matches!(
-        item.scope_kind,
-        MemoryScopeKind::Global | MemoryScopeKind::Project | MemoryScopeKind::Trip
-    ) && item.sensitivity != MemorySensitivity::SecretRef
+    ) && matches!(item.scope_kind, MemoryScopeKind::Global)
+        && item.sensitivity != MemorySensitivity::SecretRef
         && matches!(
             item.status,
             MemoryStatus::Active | MemoryStatus::Archived | MemoryStatus::Superseded
@@ -795,6 +807,12 @@ pub trait MemorySyncTransport: Send + Sync {
 
 #[async_trait]
 pub trait MemorySyncStore: Send + Sync {
+    /// 显式开启同步触发器并回填当前可同步条目；未接入同步运行时的设备不应累积变更日志。
+    async fn enable_sync(
+        &self,
+        agent_did: &AgentDid,
+        now: DateTime<Utc>,
+    ) -> Result<(), MemoryStoreError>;
     async fn sync_state(
         &self,
         agent_did: &AgentDid,
@@ -835,9 +853,7 @@ pub trait MemorySyncStore: Send + Sync {
     async fn apply_remote_sync_document(
         &self,
         agent_did: &AgentDid,
-        device_id: &str,
         document: MemorySyncDocument,
-        cursor: u64,
         now: DateTime<Utc>,
     ) -> Result<(), MemoryStoreError>;
     async fn advance_sync_cursor(
@@ -915,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn selective_sync_eligibility_excludes_candidates_sessions_and_secret_refs() {
+    fn selective_sync_eligibility_excludes_candidates_non_global_scopes_and_secret_refs() {
         let now = DateTime::from_timestamp(1_768_435_200, 0).unwrap();
         let active = item(now);
         assert!(memory_sync_eligible(&active));
@@ -925,10 +941,16 @@ mod tests {
         candidate.provenance = MemoryProvenance::AgentInferred;
         assert!(!memory_sync_eligible(&candidate));
 
-        let mut session = active.clone();
-        session.scope_kind = MemoryScopeKind::Session;
-        session.scope_id = Some("conversation".to_owned());
-        assert!(!memory_sync_eligible(&session));
+        for scope in [
+            MemoryScopeKind::Project,
+            MemoryScopeKind::Trip,
+            MemoryScopeKind::Session,
+        ] {
+            let mut scoped = active.clone();
+            scoped.scope_kind = scope;
+            scoped.scope_id = Some("scope-id".to_owned());
+            assert!(!memory_sync_eligible(&scoped), "{scope:?}");
+        }
 
         let mut secret = active.clone();
         secret.sensitivity = MemorySensitivity::SecretRef;

@@ -15,6 +15,7 @@ use agent_core::model::{
     ModelContext, ModelProvider, ModelProviderError, ModelRequest, ModelResponse, ModelRole,
     ModelStopReason, ModelStreamObserver, ModelToolCall,
 };
+use agent_core::security::policy::{DesktopPolicyBuilder, DESKTOP_DEV_MODEL_DESTINATION};
 use agent_core::security::{ActionId, HttpsEndpoint};
 use agent_infra::credentials::{
     CredentialSecretStore, CredentialTransport, HostCredentialBoundary,
@@ -35,9 +36,6 @@ internal operation behind it. Explain failures plainly and include raw error cod
 details only when the user asks for them or needs them for their own code. Use technical terms \
 only when the user's request or domain requires them, and name files and sources by their \
 user-facing names when useful.";
-
-const DEV_POLICY: &str = include_str!("dev-policy.json");
-const DEV_PROVIDER_DESTINATION: &str = "https://provider.example/chat";
 
 /// 宿主可用的模型配置来源。桌面层只负责读取环境变量与构造平台适配器。
 pub enum ModelSetup {
@@ -68,14 +66,24 @@ pub struct ModelAssembly {
     pub max_output_tokens: Option<usize>,
 }
 
+fn desktop_policy(destination: &HttpsEndpoint) -> Result<String, HostError> {
+    DesktopPolicyBuilder::base()
+        .with_model_destination(destination)
+        .and_then(DesktopPolicyBuilder::into_json)
+        .map_err(|_| HostError::InvalidConfig)
+}
+
 impl ModelAssembly {
     fn development(fell_back_to_development: bool) -> Self {
+        let destination =
+            HttpsEndpoint::try_from(DESKTOP_DEV_MODEL_DESTINATION).expect("stable destination");
         Self {
             provider: Some(Arc::new(DevelopmentProvider::from_env()) as Arc<dyn ModelProvider>),
             credential: None,
-            destination: HttpsEndpoint::try_from(DEV_PROVIDER_DESTINATION)
-                .expect("stable development destination"),
-            policy_document: Some(DEV_POLICY.to_owned()),
+            destination: destination.clone(),
+            policy_document: Some(
+                desktop_policy(&destination).expect("development policy must be valid"),
+            ),
             fell_back_to_development,
             context_window_tokens: None,
             max_output_tokens: None,
@@ -165,7 +173,7 @@ pub fn assemble_model(
             model_name,
         }),
         destination: destination.clone(),
-        policy_document: Some(DEV_POLICY.replace(DEV_PROVIDER_DESTINATION, destination.as_str())),
+        policy_document: Some(desktop_policy(&destination)?),
         fell_back_to_development: false,
         context_window_tokens,
         max_output_tokens,
@@ -327,6 +335,7 @@ mod tests {
     use super::*;
     use agent_core::identity::{DeviceId, TaskId};
     use agent_core::model::{ModelMessage, ModelToolDefinition};
+    use agent_core::security::policy::DESKTOP_POLICY_BASE_REVISION;
     use serde_json::json;
 
     #[test]
@@ -337,8 +346,14 @@ mod tests {
             PolicyDecision, PolicyReason, PreparedAction,
         };
 
-        let policy = LocalPolicy::load(Some(DEV_POLICY));
-        assert_eq!(policy.revision().unwrap().get(), 12);
+        let dev_policy =
+            desktop_policy(&HttpsEndpoint::try_from(DESKTOP_DEV_MODEL_DESTINATION).unwrap())
+                .unwrap();
+        let policy = LocalPolicy::load(Some(&dev_policy));
+        assert_eq!(
+            policy.revision().unwrap().get(),
+            DESKTOP_POLICY_BASE_REVISION
+        );
         let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
         let facts = ActionFacts {
             action_id: ActionId::try_from("workspace.script".to_owned()).unwrap(),
@@ -357,7 +372,7 @@ mod tests {
                 destination: ActionDestination::Local,
                 plugin: None,
             },
-            policy_revision: 12.try_into().unwrap(),
+            policy_revision: DESKTOP_POLICY_BASE_REVISION.try_into().unwrap(),
         };
         let action = PreparedAction::new(facts, json!({})).unwrap();
         let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);
@@ -390,7 +405,7 @@ mod tests {
                     destination: ActionDestination::Local,
                     plugin: None,
                 },
-                policy_revision: 12.try_into().unwrap(),
+                policy_revision: DESKTOP_POLICY_BASE_REVISION.try_into().unwrap(),
             };
             let read_action = PreparedAction::new(read_facts, json!({})).unwrap();
             let read_evaluation = policy.evaluate(&read_action, SubjectTrust::Verified, None);
@@ -538,7 +553,10 @@ mod tests {
             PolicyDecision, PolicyReason, PreparedAction,
         };
 
-        let policy = LocalPolicy::load(Some(DEV_POLICY));
+        let dev_policy =
+            desktop_policy(&HttpsEndpoint::try_from(DESKTOP_DEV_MODEL_DESTINATION).unwrap())
+                .unwrap();
+        let policy = LocalPolicy::load(Some(&dev_policy));
         let agent_did = AgentDid::try_from("did:web:agent.example".to_owned()).unwrap();
         let facts = ActionFacts {
             action_id: ActionId::try_from("hook.run".to_owned()).unwrap(),
@@ -557,7 +575,7 @@ mod tests {
                 destination: ActionDestination::Local,
                 plugin: None,
             },
-            policy_revision: 12.try_into().unwrap(),
+            policy_revision: DESKTOP_POLICY_BASE_REVISION.try_into().unwrap(),
         };
         let action = PreparedAction::new(facts, json!({})).unwrap();
         let evaluation = policy.evaluate(&action, SubjectTrust::Verified, None);

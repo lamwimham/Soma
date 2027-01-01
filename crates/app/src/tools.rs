@@ -3,26 +3,30 @@
 //! 工具定义随每次请求发送，不是持久注册表。参数使用手工校验以保持与 JSON schema
 //! 完全一致的行为，并避免把未知字段悄悄传给处理器。
 
+use std::any::Any;
+use std::fmt;
 use std::sync::Arc;
 
 use agent_core::conversation::{ConversationScope, ToolOutcome};
 use agent_core::identity::{AgentDid, TaskId};
 use agent_core::memory::{
     redact_memory_content, MemoryEmbedder, MemoryId, MemoryItem, MemoryKind, MemoryMatch,
-    MemoryQuery, MemoryScopeKind, MemorySensitivity, MemoryStore, MemoryStoreError,
+    MemoryProvenance, MemoryQuery, MemoryScopeKind, MemorySensitivity, MemoryStore,
+    MemoryStoreError,
 };
 use agent_core::model::ModelToolDefinition;
 use agent_core::security::ActionId;
 use agent_core::skill::{SkillId, SkillMetadata, SkillScope};
-use agent_core::trip::{TripId, TripStatus, TripStore, TripStoreError};
+use agent_core::trip::{TripStore, TripStoreError};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::agent::AgentLoopConfig;
-use crate::memory::MemoryService;
+use crate::memory::{MemoryDraft, MemoryRetrievalService, MemoryService, MEMORY_QUERY_MAX_BYTES};
 use crate::skill::{SkillLoadError, SkillSource};
+use crate::trip::{TripService, TripServiceError};
 
 pub(crate) const MEMORY_SEARCH: &str = "memory_search";
 pub(crate) const MEMORY_PROPOSE: &str = "memory_propose";
@@ -77,7 +81,6 @@ pub const SESSION_ENTRY_NOT_FOUND: &str = "session_entry_not_found";
 /// memory_get 引用的记忆不存在、不属于当前 Agent 或不是 active。
 pub const MEMORY_NOT_FOUND: &str = "memory_not_found";
 
-pub(crate) const MEMORY_QUERY_MAX_BYTES: usize = 512;
 const MAX_SKILL_ID_BYTES: usize = 128;
 const MAX_MEMORY_CONTENT_BYTES: usize = 4096;
 
@@ -117,7 +120,59 @@ pub struct MemoryScopeTarget {
     pub id: Option<String>,
 }
 
-/// 工具可执行的输入；外部执行器沿用同一枚举，后续网关按变体准备动作。
+#[derive(Clone)]
+struct LocalPayload(Arc<dyn Any + Send + Sync>);
+
+impl fmt::Debug for LocalPayload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LocalPayload")
+    }
+}
+
+impl PartialEq for LocalPayload {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LocalPayload {}
+
+/// 宿主本地工具的 typed 调用载荷：`prepare` 解析一次，`execute` 直接取回强类型参数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalInvocation {
+    name: &'static str,
+    payload: LocalPayload,
+}
+
+impl LocalInvocation {
+    pub fn new<T: Any + Send + Sync>(name: &'static str, payload: T) -> Self {
+        Self {
+            name,
+            payload: LocalPayload(Arc::new(payload)),
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn payload<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.payload.0.downcast_ref::<T>()
+    }
+}
+
+/// 从本地 invocation 取回指定工具、指定类型的载荷；名称或类型不匹配时返回 None。
+pub fn local_payload<'a, T: Any + Send + Sync>(
+    invocation: &'a Invocation,
+    name: &str,
+) -> Option<&'a T> {
+    match invocation {
+        Invocation::Local(local) if local.name() == name => local.payload::<T>(),
+        _ => None,
+    }
+}
+
+/// 工具可执行的输入；内置/本地工具在 `prepare` 阶段完成强类型解析，外部执行器沿用 JSON。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     MemorySearch {
@@ -145,6 +200,8 @@ pub enum Invocation {
         id: SkillId,
         scope: Option<SkillScope>,
     },
+    /// 宿主本地工具：载荷在 `prepare` 阶段已解析并校验，执行时无需再次解析 JSON。
+    Local(LocalInvocation),
     /// 外部执行器校验后的调用；参数保持 JSON，由执行器按自己的 schema 解释。
     External {
         name: String,
@@ -417,7 +474,7 @@ fn validate_schema(schema: &Value) -> Result<(), ToolRegistryError> {
 pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition {
     ModelToolDefinition {
         name: MEMORY_SEARCH.to_owned(),
-        description: "Search retained, agent-scoped memory. Read-only. Optionally restrict results to the global scope or a specific trip by passing scope_kind and scope_id.".to_owned(),
+        description: "Search retained, agent-scoped memory. Read-only. Optionally restrict results to global, project, or trip scope by passing scope_kind and scope_id.".to_owned(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false,
@@ -429,8 +486,8 @@ pub(crate) fn memory_definition(config: &AgentLoopConfig) -> ModelToolDefinition
                     "minimum": 1,
                     "maximum": config.max_memory_results,
                 },
-                "scope_kind": {"type": "string", "enum": ["global", "trip"]},
-                "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Trip ID when scope_kind is trip."},
+                "scope_kind": {"type": "string", "enum": ["global", "project", "trip"]},
+                "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Scope ID when scope_kind is project or trip."},
                 "kind": {
                     "type": "string",
                     "enum": [
@@ -503,8 +560,8 @@ fn memory_entry_schema() -> Value {
                 "minLength": 1,
                 "maxLength": MAX_MEMORY_CONTENT_BYTES,
             },
-            "scope_kind": {"type": "string", "enum": ["global", "trip"]},
-            "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Trip ID when scope_kind is trip."},
+            "scope_kind": {"type": "string", "enum": ["global", "project", "trip"]},
+            "scope_id": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Scope ID when scope_kind is project or trip."},
             "sensitivity": {"type": "string", "enum": ["normal", "sensitive", "secret_ref"]},
         },
     })
@@ -669,11 +726,9 @@ fn parse_optional_memory_scope(
         }
         return Ok(None);
     };
-    let kind = match kind_value.as_str().ok_or(INVALID_ARGUMENTS)? {
-        "global" => MemoryScopeKind::Global,
-        "trip" => MemoryScopeKind::Trip,
-        _ => return Err(INVALID_ARGUMENTS),
-    };
+    let kind = MemoryScopeKind::parse(kind_value.as_str().ok_or(INVALID_ARGUMENTS)?)
+        .filter(|kind| kind.is_addressable())
+        .ok_or(INVALID_ARGUMENTS)?;
     let id = match object.get("scope_id") {
         None => None,
         Some(Value::String(value)) => {
@@ -696,6 +751,10 @@ fn parse_optional_memory_scope(
                 id: Some(id),
             }))
         }
+        (MemoryScopeKind::Project, Some(id)) => Ok(Some(MemoryScopeTarget {
+            kind: MemoryScopeKind::Project,
+            id: Some(id),
+        })),
         _ => Err(INVALID_ARGUMENTS),
     }
 }
@@ -756,9 +815,12 @@ pub(crate) async fn execute(
             if let Some(kind) = kind {
                 query = query.with_kind(*kind);
             }
-            match MemoryService::new(context.memory)
-                .search_with_embedder(context.agent_did, query, context.memory_embedder.as_deref())
-                .await
+            match MemoryRetrievalService::with_embedder(
+                context.memory,
+                context.memory_embedder.as_deref(),
+            )
+            .search(context.agent_did, query)
+            .await
             {
                 Ok(matches) => ToolOutcome::Result {
                     value: memory_search_value(&matches),
@@ -780,36 +842,21 @@ pub(crate) async fn execute(
                     return error(code);
                 }
             }
-            let service = MemoryService::new(context.memory);
-            let source_ref = Some("tool:memory_propose".to_owned());
-            let result = if MemoryService::should_auto_activate(*kind, *sensitivity) {
-                service
-                    .capture_inferred_scoped_with_sensitivity(
+            match MemoryService::new(context.memory)
+                .capture_inferred(
+                    MemoryDraft::new(
                         context.agent_did.clone(),
-                        scope.kind,
-                        scope.id.clone(),
                         *kind,
                         content.clone(),
-                        *sensitivity,
-                        source_ref,
+                        MemoryProvenance::AgentInferred,
                         context.now,
                     )
-                    .await
-            } else {
-                service
-                    .propose_scoped_with_sensitivity(
-                        context.agent_did.clone(),
-                        scope.kind,
-                        scope.id.clone(),
-                        *kind,
-                        content.clone(),
-                        *sensitivity,
-                        source_ref,
-                        context.now,
-                    )
-                    .await
-            };
-            match result {
+                    .with_scope(scope.kind, scope.id.clone())
+                    .with_sensitivity(*sensitivity)
+                    .with_source_ref(Some("tool:memory_propose".to_owned())),
+                )
+                .await
+            {
                 Ok(item) => ToolOutcome::Result {
                     value: memory_entry_value(&item),
                 },
@@ -831,15 +878,17 @@ pub(crate) async fn execute(
                 }
             }
             match MemoryService::new(context.memory)
-                .write_scoped_with_sensitivity(
-                    context.agent_did.clone(),
-                    scope.kind,
-                    scope.id.clone(),
-                    *kind,
-                    content.clone(),
-                    *sensitivity,
-                    Some("tool:memory_write".to_owned()),
-                    context.now,
+                .write(
+                    MemoryDraft::new(
+                        context.agent_did.clone(),
+                        *kind,
+                        content.clone(),
+                        MemoryProvenance::AgentConfirmed,
+                        context.now,
+                    )
+                    .with_scope(scope.kind, scope.id.clone())
+                    .with_sensitivity(*sensitivity)
+                    .with_source_ref(Some("tool:memory_write".to_owned())),
                 )
                 .await
             {
@@ -863,7 +912,7 @@ pub(crate) async fn execute(
                 Err(_) => error(TOOL_FAILED),
             }
         }
-        Invocation::External { .. } => error(TOOL_FAILED),
+        Invocation::Local(_) | Invocation::External { .. } => error(TOOL_FAILED),
         Invocation::LoadSkill { .. } => {
             let Some(skill) = skill else {
                 return error(TOOL_FAILED);
@@ -889,13 +938,18 @@ async fn validate_memory_trip(
     let Ok(trip_uuid) = Uuid::parse_str(trip_id) else {
         return Err(INVALID_ARGUMENTS);
     };
-    match trips
-        .get_trip(context.agent_did, TripId::from(trip_uuid))
+    match TripService::new(trips, context.memory)
+        .validate_memory_access(
+            context.agent_did,
+            agent_core::trip::TripId::from(trip_uuid),
+            require_mutable,
+        )
         .await
     {
-        Ok(trip) if require_mutable && trip.status == TripStatus::Archived => Err(TRIP_ARCHIVED),
-        Ok(_) => Ok(()),
-        Err(TripStoreError::NotFound) => Err(TRIP_NOT_FOUND),
+        Ok(()) => Ok(()),
+        Err(TripServiceError::TripArchived) => Err(TRIP_ARCHIVED),
+        Err(TripServiceError::Store(TripStoreError::NotFound)) => Err(TRIP_NOT_FOUND),
+        Err(TripServiceError::Validation(_)) => Err(INVALID_ARGUMENTS),
         Err(_) => Err(TOOL_FAILED),
     }
 }
@@ -1020,6 +1074,40 @@ mod tests {
         AgentLoopConfig::default()
     }
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct PreparedLocal {
+        value: String,
+    }
+
+    #[test]
+    fn local_invocation_keeps_parsed_payload_and_rejects_wrong_name_or_type() {
+        let invocation = Invocation::Local(LocalInvocation::new(
+            "local_echo",
+            PreparedLocal {
+                value: "validated".to_owned(),
+            },
+        ));
+        let payload = local_payload::<PreparedLocal>(&invocation, "local_echo").unwrap();
+        assert_eq!(payload.value, "validated");
+        assert!(local_payload::<PreparedLocal>(&invocation, "other_tool").is_none());
+        assert!(local_payload::<String>(&invocation, "local_echo").is_none());
+        assert!(matches!(
+            Invocation::External {
+                name: "local_echo".to_owned(),
+                arguments: json!({"value": "unvalidated"}),
+            },
+            Invocation::External { .. }
+        ));
+        assert!(local_payload::<PreparedLocal>(
+            &Invocation::External {
+                name: "local_echo".to_owned(),
+                arguments: json!({"value": "unvalidated"}),
+            },
+            "local_echo"
+        )
+        .is_none());
+    }
+
     #[test]
     fn validates_memory_search_arguments_against_the_schema() {
         let config = config();
@@ -1119,12 +1207,28 @@ mod tests {
                 sensitivity: MemorySensitivity::Normal,
             })
         );
+        assert_eq!(
+            parse_arguments(
+                BuiltinTool::MemoryPropose,
+                &json!({"content": "Project note", "scope_kind": "project", "scope_id": "p1"}),
+                &config
+            ),
+            Ok(Invocation::MemoryPropose {
+                kind: MemoryKind::Fact,
+                content: "Project note".to_owned(),
+                scope: MemoryScopeTarget {
+                    kind: MemoryScopeKind::Project,
+                    id: Some("p1".to_owned()),
+                },
+                sensitivity: MemorySensitivity::Normal,
+            })
+        );
         for invalid in [
             json!({"content": "x", "scope_kind": "trip"}),
             json!({"content": "x", "scope_kind": "trip", "scope_id": "not-a-uuid"}),
             json!({"content": "x", "scope_kind": "global", "scope_id": trip_id}),
             json!({"content": "x", "scope_id": trip_id}),
-            json!({"content": "x", "scope_kind": "project", "scope_id": "p1"}),
+            json!({"content": "x", "scope_kind": "project"}),
             json!({"content": "x", "scope_kind": "session", "scope_id": "s1"}),
             json!({"content": "x", "scope_kind": "trip", "scope_id": 7}),
         ] {

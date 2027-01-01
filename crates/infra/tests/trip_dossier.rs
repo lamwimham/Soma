@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use agent_app::memory::MemoryService;
-use agent_app::trip::{TripService, TripServiceError};
+use agent_app::memory::{MemoryDraft, MemoryService};
+use agent_app::trip::{TripOperation, TripOperationResult, TripService, TripServiceError};
 use agent_core::identity::AgentDid;
 use agent_core::memory::{
     MemoryItemError, MemoryKind, MemoryProvenance, MemoryQuery, MemoryScopeKind, MemoryStatus,
@@ -9,8 +9,8 @@ use agent_core::memory::{
 };
 use agent_core::trip::{
     TripBooking, TripBookingKind, TripEvent, TripEventKind, TripItineraryItem,
-    TripItineraryItemStatus, TripStore, TripStoreError, TripTask, TripTaskStatus, TripTraveler,
-    TripValidationError, MAX_TRIP_LIST_LIMIT,
+    TripItineraryItemStatus, TripStatus, TripStore, TripStoreError, TripTask, TripTaskStatus,
+    TripTraveler, TripTravelerId, TripValidationError, MAX_TRIP_LIST_LIMIT,
 };
 use agent_infra::local::SqliteAgentStore;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -338,12 +338,14 @@ async fn trip_memory_survives_archive_is_deleted_with_trip_and_stays_agent_scope
         .unwrap();
     let global = memory
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Prefers tea".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Prefers tea".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -428,15 +430,19 @@ async fn trip_memory_survives_archive_is_deleted_with_trip_and_stays_agent_scope
     same_id_other_agent.agent_did = other.clone();
     store.create_trip(same_id_other_agent).await.unwrap();
     let other_memory = memory
-        .capture_scoped(
-            other.clone(),
-            MemoryScopeKind::Trip,
-            Some(Uuid::from(trip.trip_id).to_string()),
-            MemoryKind::Note,
-            "Other agent trip note".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+        .capture(
+            MemoryDraft::new(
+                other.clone(),
+                MemoryKind::Note,
+                "Other agent trip note".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_scope(
+                MemoryScopeKind::Trip,
+                Some(Uuid::from(trip.trip_id).to_string()),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -537,12 +543,14 @@ async fn schema_v10_migrates_v9_and_preserves_existing_memory_and_trips_tables()
         let memory = MemoryService::new(&store);
         let item = memory
             .capture(
-                agent.clone(),
-                MemoryKind::Preference,
-                "Green tea".to_owned(),
-                MemoryProvenance::UserAuthored,
-                None,
-                now(),
+                MemoryDraft::new(
+                    agent.clone(),
+                    MemoryKind::Preference,
+                    "Green tea".to_owned(),
+                    MemoryProvenance::UserAuthored,
+                    now(),
+                )
+                .with_source_ref(None),
             )
             .await
             .unwrap();
@@ -577,7 +585,7 @@ async fn schema_v10_migrates_v9_and_preserves_existing_memory_and_trips_tables()
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let event_table: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'trip_events'",
@@ -602,12 +610,14 @@ async fn scoped_memory_search_filters_global_and_trip_scopes_without_cross_agent
         .unwrap();
     let global = memory
         .capture(
-            owner.clone(),
-            MemoryKind::Preference,
-            "Window seat globally".to_owned(),
-            MemoryProvenance::UserAuthored,
-            None,
-            now(),
+            MemoryDraft::new(
+                owner.clone(),
+                MemoryKind::Preference,
+                "Window seat globally".to_owned(),
+                MemoryProvenance::UserAuthored,
+                now(),
+            )
+            .with_source_ref(None),
         )
         .await
         .unwrap();
@@ -672,4 +682,150 @@ async fn scoped_memory_search_filters_global_and_trip_scopes_without_cross_agent
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn trip_service_apply_operation_handles_patch_lookup_and_memory_mutability() {
+    let db = Database::new();
+    let store = db.open();
+    let owner = did("did:example:trip-service-owner");
+    let other = did("did:example:trip-service-other");
+    let service = TripService::new(&store, &store);
+    let created = service
+        .apply_operation(
+            owner.clone(),
+            now(),
+            TripOperation::CreateTrip {
+                title: "Tokyo".to_owned(),
+                destination: Some("Tokyo".to_owned()),
+                starts_at: Some(now() + TimeDelta::days(1)),
+                ends_at: Some(now() + TimeDelta::days(5)),
+                timezone: Some("Asia/Tokyo".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    let TripOperationResult::Trip(trip) = created else {
+        panic!("expected trip result");
+    };
+    let updated = service
+        .apply_operation(
+            owner.clone(),
+            now() + TimeDelta::seconds(1),
+            TripOperation::UpdateTrip {
+                trip_id: trip.trip_id,
+                title: Some("Tokyo spring".to_owned()),
+                destination: None,
+                starts_at: None,
+                ends_at: None,
+                timezone: None,
+                status: Some(TripStatus::Active),
+            },
+        )
+        .await
+        .unwrap();
+    let TripOperationResult::Trip(updated) = updated else {
+        panic!("expected trip result");
+    };
+    assert_eq!(updated.title, "Tokyo spring");
+    assert_eq!(updated.destination.as_deref(), Some("Tokyo"));
+    assert_eq!(updated.status, TripStatus::Active);
+
+    let traveler = service
+        .apply_operation(
+            owner.clone(),
+            now() + TimeDelta::seconds(2),
+            TripOperation::SaveTraveler {
+                trip_id: trip.trip_id,
+                traveler_id: None,
+                name: Some("Aya".to_owned()),
+                relationship: Some("friend".to_owned()),
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+    let TripOperationResult::Traveler(traveler) = traveler else {
+        panic!("expected traveler result");
+    };
+    let patched = service
+        .apply_operation(
+            owner.clone(),
+            now() + TimeDelta::seconds(3),
+            TripOperation::SaveTraveler {
+                trip_id: trip.trip_id,
+                traveler_id: Some(traveler.traveler_id),
+                name: Some("Aya Sato".to_owned()),
+                relationship: None,
+                notes: Some("Vegetarian".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    let TripOperationResult::Traveler(patched) = patched else {
+        panic!("expected traveler result");
+    };
+    assert_eq!(patched.name, "Aya Sato");
+    assert_eq!(patched.relationship.as_deref(), Some("friend"));
+    assert_eq!(patched.notes.as_deref(), Some("Vegetarian"));
+    let saved_traveler_id = patched.traveler_id;
+
+    let missing = TripTravelerId::from(Uuid::now_v7());
+    assert!(matches!(
+        service
+            .apply_operation(
+                owner.clone(),
+                now() + TimeDelta::seconds(4),
+                TripOperation::SaveTraveler {
+                    trip_id: trip.trip_id,
+                    traveler_id: Some(missing),
+                    name: Some("Nobody".to_owned()),
+                    relationship: None,
+                    notes: None,
+                },
+            )
+            .await,
+        Err(TripServiceError::RecordNotFound)
+    ));
+    assert!(service
+        .validate_memory_access(&owner, trip.trip_id, true)
+        .await
+        .is_ok());
+    assert!(matches!(
+        service
+            .validate_memory_access(&other, trip.trip_id, true)
+            .await,
+        Err(TripServiceError::Store(TripStoreError::NotFound))
+    ));
+
+    service
+        .archive_trip(&owner, trip.trip_id, now() + TimeDelta::seconds(5))
+        .await
+        .unwrap();
+    assert!(matches!(
+        service
+            .apply_operation(
+                owner.clone(),
+                now() + TimeDelta::seconds(6),
+                TripOperation::SaveTraveler {
+                    trip_id: trip.trip_id,
+                    traveler_id: Some(saved_traveler_id),
+                    name: Some("Blocked".to_owned()),
+                    relationship: None,
+                    notes: None,
+                },
+            )
+            .await,
+        Err(TripServiceError::TripArchived)
+    ));
+    assert!(matches!(
+        service
+            .validate_memory_access(&owner, trip.trip_id, true)
+            .await,
+        Err(TripServiceError::TripArchived)
+    ));
+    assert!(service
+        .validate_memory_access(&owner, trip.trip_id, false)
+        .await
+        .is_ok());
 }
